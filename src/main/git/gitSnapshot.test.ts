@@ -58,6 +58,90 @@ afterEach(async () => {
 
 // Windows 并行运行编译与真实 Git 子进程时，进程启动耗时可能超过默认单测时限。
 describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () => {
+  it.each([
+    {
+      name: "autocrlf=true / CRLF",
+      autocrlf: "true",
+      attributes: "",
+      original: "before\r\nlast\r\n",
+    },
+    { name: "autocrlf=true / LF", autocrlf: "true", attributes: "", original: "before\nlast\n" },
+    {
+      name: "autocrlf=input / CRLF",
+      autocrlf: "input",
+      attributes: "",
+      original: "before\r\nlast\r\n",
+    },
+    {
+      name: "attributes / CRLF",
+      autocrlf: "false",
+      attributes: "*.txt text eol=crlf\n",
+      original: "before\r\nlast\r\n",
+    },
+    {
+      name: "attributes / mixed endings and BOM",
+      autocrlf: "false",
+      attributes: "*.txt text eol=lf\n",
+      original: "\uFEFFbefore\r\nsecond\nlast",
+    },
+  ])("快照与撤销逐字节保留原始换行（$name）", async ({ autocrlf, attributes, original }) => {
+    const file = "新 [文件].txt";
+    const repo = await createRepo({ [file]: original, ".gitattributes": attributes });
+    await repo.git("config", "core.autocrlf", autocrlf);
+    const index = (await repo.git("ls-files", "--stage")).stdout;
+    const treeOid = await repo.snapshot();
+    const unchanged = await compareWorktreeToSnapshot(repo.cwd, {
+      cwd: repo.cwd,
+      treeOid,
+      paths: [file],
+    });
+    expect(unchanged.items[0]?.differs).toBe(false);
+    await repo.write(file, "agent\n");
+    await rollbackToSnapshot(repo.cwd, {
+      cwd: repo.cwd,
+      treeOid,
+      expectedHeadOid: repo.headOid,
+      paths: [file],
+    });
+    expect(await repo.read(file)).toBe(original);
+    expect((await repo.git("ls-files", "--stage")).stdout).toBe(index);
+  });
+
+  it("Git 归一换行时仍审阅原始换行差异并拦截确认后的换行修改", async () => {
+    const repo = await createRepo({ "a.txt": "same\r\n", ".gitattributes": "*.txt text\n" });
+    await repo.git("config", "core.autocrlf", "true");
+    const before = await repo.snapshot();
+    await repo.write("a.txt", "same\n");
+    const after = await repo.snapshot();
+    const result = await getChanges(repo.cwd, before, after);
+    expect((await repo.git("diff", "--", "a.txt")).stdout).toBe("");
+    expect(result.snapshotChanges).toHaveLength(1);
+    const change = result.snapshotChanges?.[0];
+    expect(change).toBeDefined();
+    if (!change) return;
+    const diff = await getFileDiff(repo.cwd, { cwd: repo.cwd, ...change });
+    expect(diff.hunks.flatMap((hunk) => hunk.lines)).toEqual([
+      expect.objectContaining({ kind: "del", text: "same", lineEnding: "crlf" }),
+      expect.objectContaining({ kind: "add", text: "same", lineEnding: "lf" }),
+    ]);
+    const checked = await compareWorktreeToSnapshot(repo.cwd, {
+      cwd: repo.cwd,
+      treeOid: after,
+      paths: ["a.txt"],
+    });
+    await repo.write("a.txt", "same\r\n");
+    await expect(
+      rollbackToSnapshot(repo.cwd, {
+        cwd: repo.cwd,
+        treeOid: before,
+        expectedHeadOid: repo.headOid,
+        expectedWorktree: checked.items.map((item) => ({ path: item.path, oid: item.worktreeOid })),
+        paths: ["a.txt"],
+      }),
+    ).rejects.toThrow();
+    expect(await repo.read("a.txt")).toBe("same\r\n");
+  });
+
   it("同一文件连续修改且增删行数不变时仍检测到本轮改动", async () => {
     const repo = await createRepo();
     await repo.write("a.txt", "earlier turn\n");

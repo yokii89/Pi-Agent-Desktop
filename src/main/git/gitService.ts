@@ -657,8 +657,8 @@ function assertTreeOid(treeOid: string): void {
 }
 
 /**
- * 拍摄工作区完整快照（含未跟踪文件）：用临时 index 走
- * read-tree → add -A → write-tree，不改动真实 index / HEAD。
+ * 拍摄工作区完整快照（含未跟踪文件）：临时 index 只决定路径与模式，
+ * 普通文件保存未经 Git clean filter 转换的原始字节，不改动真实 index / HEAD。
  * 返回 tree OID 与拍摄时的 HEAD；cwd 不是仓库时 treeOid=null。
  */
 export async function createSnapshot(cwd: string): Promise<GitSnapshotResult> {
@@ -704,6 +704,28 @@ export async function createSnapshot(cwd: string): Promise<GitSnapshotResult> {
         },
       );
     }
+    // add 会按 autocrlf / attributes 清洗内容；回滚需要原始字节，不能从清洗后的 blob 猜换行。
+    const staged = await runGit(repoRoot, ["ls-files", "--stage", "-z"], { env });
+    const files = staged.split("\0").flatMap((entry) => {
+      const match = /^(100644|100755) [0-9a-f]+ 0\t([\s\S]+)$/.exec(entry);
+      return match ? [{ mode: match[1], path: match[2] }] : [];
+    });
+    if (files.length > 0) {
+      const output = await runGit(
+        repoRoot,
+        ["hash-object", "-w", "--no-filters", "--stdin-paths"],
+        {
+          input: `${files.map((file) => JSON.stringify(file.path)).join("\n")}\n`,
+        },
+      );
+      const oids = output.trim().split(/\r?\n/);
+      if (oids.length !== files.length) throw new GitError("工作区快照不可用");
+      for (const oid of oids) assertTreeOid(oid);
+      await runGit(repoRoot, ["update-index", "-z", "--index-info"], {
+        env,
+        input: files.map((file, index) => `${file.mode} ${oids[index]}\t${file.path}\0`).join(""),
+      });
+    }
     const treeOid = (await runGit(repoRoot, ["write-tree"], { env })).trim();
     return { treeOid: treeOid || null, headOid };
   } finally {
@@ -748,7 +770,7 @@ async function worktreeOid(repoRoot: string, relPath: string): Promise<string | 
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
     throw error;
   }
-  return (await runGit(repoRoot, ["hash-object", "--path", relPath, "--", relPath])).trim();
+  return (await runGit(repoRoot, ["hash-object", "--no-filters", "--", relPath])).trim();
 }
 
 /**
