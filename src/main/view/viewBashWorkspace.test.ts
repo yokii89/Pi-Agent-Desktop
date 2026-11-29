@@ -94,14 +94,20 @@ describe("bash-workspace Host sanitizer", () => {
   });
 
   it("keeps optional migration metadata without granting process or filesystem authority", () => {
-    const root = sanitized(workspace({ jobs: [job({
-      sourceToolCallId: "call-1",
-      processIdentity: "win:123",
-      processStartedAt: 123,
-      processState: "alive",
-      logSessionId: "session-1",
-      logAvailable: true,
-    })] }));
+    const root = sanitized(
+      workspace({
+        jobs: [
+          job({
+            sourceToolCallId: "call-1",
+            processIdentity: "win:123",
+            processStartedAt: 123,
+            processState: "alive",
+            logSessionId: "session-1",
+            logAvailable: true,
+          }),
+        ],
+      }),
+    );
     expect(root.jobs[0]).toMatchObject({
       sourceToolCallId: "call-1",
       processIdentity: "win:123",
@@ -113,16 +119,29 @@ describe("bash-workspace Host sanitizer", () => {
   });
 
   it("drops malformed optional migration metadata and keeps the otherwise valid job", () => {
-    const root = sanitized(workspace({ jobs: [job({
-      sourceToolCallId: {},
-      processIdentity: " ",
-      processStartedAt: Number.NaN,
-      processState: "running",
-      logSessionId: 10,
-      logAvailable: "yes",
-    })] }));
+    const root = sanitized(
+      workspace({
+        jobs: [
+          job({
+            sourceToolCallId: {},
+            processIdentity: " ",
+            processStartedAt: Number.NaN,
+            processState: "running",
+            logSessionId: 10,
+            logAvailable: "yes",
+          }),
+        ],
+      }),
+    );
     expect(root.jobs).toHaveLength(1);
-    for (const key of ["sourceToolCallId", "processIdentity", "processStartedAt", "processState", "logSessionId", "logAvailable"]) {
+    for (const key of [
+      "sourceToolCallId",
+      "processIdentity",
+      "processStartedAt",
+      "processState",
+      "logSessionId",
+      "logAvailable",
+    ]) {
       expect(root.jobs[0]).not.toHaveProperty(key);
     }
   });

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../github/authStore", () => ({ readToken: () => null }));
 
+import type { GitDiffRequest } from "../../shared/ipc";
 import {
   compareWorktreeToSnapshot,
   createSnapshot,
@@ -36,13 +37,15 @@ async function createRepo(initial: Record<string, string | Buffer> = { "a.txt": 
     await git("add", "-A");
     await git("-c", "commit.gpgsign=false", "commit", "-qm", "baseline");
   }
+  const headOid =
+    Object.keys(initial).length > 0 ? (await git("rev-parse", "HEAD")).stdout.trim() : null;
   const snapshot = async () => {
     const result = await createSnapshot(cwd);
     expect(result.treeOid).not.toBeNull();
     return result.treeOid as string;
   };
   const read = (file: string) => fs.readFile(path.join(cwd, file), "utf8");
-  return { cwd, git, write, read, snapshot };
+  return { cwd, git, write, read, snapshot, headOid };
 }
 
 afterEach(async () => {
@@ -69,6 +72,7 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
     const result = await rollbackToSnapshot(repo.cwd, {
       cwd: repo.cwd,
       treeOid,
+      expectedHeadOid: repo.headOid,
       paths: after.snapshotChanges?.map((change) => change.path) ?? [],
     });
     expect(result).toEqual({ restored: 1, deleted: 0 });
@@ -93,7 +97,12 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
         expect.objectContaining({ kind: "add", text: "base" }),
       ]),
     );
-    await rollbackToSnapshot(repo.cwd, { cwd: repo.cwd, treeOid, paths: [change.path] });
+    await rollbackToSnapshot(repo.cwd, {
+      cwd: repo.cwd,
+      treeOid,
+      expectedHeadOid: repo.headOid,
+      paths: [change.path],
+    });
     expect(await repo.read("a.txt")).toBe("earlier turn\n");
   });
 
@@ -115,6 +124,7 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
     const result = await rollbackToSnapshot(repo.cwd, {
       cwd: repo.cwd,
       treeOid,
+      expectedHeadOid: repo.headOid,
       paths: changes?.map((change) => change.path) ?? [],
     });
     expect(result).toEqual({ restored: 2, deleted: 2 });
@@ -134,7 +144,12 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
     await repo.write("a.txt", "agent\n");
     const result = await getChanges(repo.cwd, treeOid);
     expect(result.snapshotChanges?.map((change) => change.path)).toEqual(["a.txt"]);
-    await rollbackToSnapshot(repo.cwd, { cwd: repo.cwd, treeOid, paths: ["a.txt"] });
+    await rollbackToSnapshot(repo.cwd, {
+      cwd: repo.cwd,
+      treeOid,
+      expectedHeadOid: repo.headOid,
+      paths: ["a.txt"],
+    });
     expect(await repo.read("a.txt")).toBe("before turn\n");
     expect(await repo.read("untouched.txt")).toBe("keep my changes\n");
     expect((await repo.git("ls-files", "--stage")).stdout).toBe(indexBefore.stdout);
@@ -153,6 +168,7 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
     await rollbackToSnapshot(repo.cwd, {
       cwd: repo.cwd,
       treeOid,
+      expectedHeadOid: repo.headOid,
       paths: [change.path, change.oldPath as string],
     });
     expect(await repo.read("old name.txt")).toBe("one\ntwo\nthree\n");
@@ -168,7 +184,12 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
       expect.objectContaining({ path: "first.txt", status: "added" }),
     ]);
     expect(
-      await rollbackToSnapshot(repo.cwd, { cwd: repo.cwd, treeOid, paths: ["first.txt"] }),
+      await rollbackToSnapshot(repo.cwd, {
+        cwd: repo.cwd,
+        treeOid,
+        expectedHeadOid: repo.headOid,
+        paths: ["first.txt"],
+      }),
     ).toEqual({
       restored: 0,
       deleted: 1,
@@ -192,6 +213,7 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
     await rollbackToSnapshot(repo.cwd, {
       cwd: repo.cwd,
       treeOid,
+      expectedHeadOid: repo.headOid,
       paths: result.snapshotChanges?.map((change) => change.path) ?? [],
     });
     expect(await repo.read("existing.log")).toBe("before\n");
@@ -212,15 +234,268 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
       paths: ["a.txt", "new.txt"],
     });
     expect(result.items).toEqual([
-      { path: "a.txt", inSnapshot: true, inWorktree: true, differs: true },
-      { path: "new.txt", inSnapshot: true, inWorktree: true, differs: true },
+      {
+        path: "a.txt",
+        inSnapshot: true,
+        inWorktree: true,
+        worktreeOid: expect.any(String),
+        differs: true,
+      },
+      {
+        path: "new.txt",
+        inSnapshot: true,
+        inWorktree: true,
+        worktreeOid: expect.any(String),
+        differs: true,
+      },
     ]);
+  });
+
+  it("轮末固定范围不混入之后的手改，部分撤销不影响其他路径", async () => {
+    const repo = await createRepo({ "a.txt": "base\n", "manual.txt": "original\n" });
+    const before = await repo.snapshot();
+    await repo.write("a.txt", "agent\n");
+    const after = await repo.snapshot();
+    await repo.write("manual.txt", "user edit\n");
+    await repo.write("user-new.txt", "user new file\n");
+    const result = await getChanges(repo.cwd, before, after);
+    expect(result.snapshotChanges?.map((change) => change.path)).toEqual(["a.txt"]);
+    expect(result.changes.map((change) => change.path)).toEqual(
+      expect.arrayContaining(["a.txt", "manual.txt", "user-new.txt"]),
+    );
+    await rollbackToSnapshot(repo.cwd, {
+      cwd: repo.cwd,
+      treeOid: before,
+      expectedHeadOid: repo.headOid,
+      paths: ["a.txt"],
+    });
+    expect(await repo.read("a.txt")).toBe("base\n");
+    expect(await repo.read("manual.txt")).toBe("user edit\n");
+    expect(await repo.read("user-new.txt")).toBe("user new file\n");
+    await expect(getChanges(repo.cwd, undefined, after)).rejects.toThrow("无效的快照标识");
+    await repo.git("add", "-A");
+    await repo.git("-c", "commit.gpgsign=false", "commit", "-qm", "later commit");
+    const committed = await getChanges(repo.cwd, before, after);
+    expect(committed.headOid).not.toBe(repo.headOid);
+    expect(committed.snapshotChanges?.map((change) => change.path)).toEqual(["a.txt"]);
+    expect(committed.changes).toEqual([]);
+  });
+
+  it("外部提交后拒绝旧快照，覆盖与删除路径都不写入", async () => {
+    const repo = await createRepo();
+    const treeOid = await repo.snapshot();
+    await repo.write("a.txt", "agent\n");
+    await repo.write("new.txt", "created by agent\n");
+    await repo.git("add", "-A");
+    await repo.git("-c", "commit.gpgsign=false", "commit", "-qm", "external commit");
+    await repo.write("a.txt", "manual after commit\n");
+    const index = (await repo.git("ls-files", "--stage")).stdout;
+    await expect(
+      rollbackToSnapshot(repo.cwd, {
+        cwd: repo.cwd,
+        treeOid,
+        expectedHeadOid: repo.headOid,
+        paths: ["a.txt", "new.txt"],
+      }),
+    ).rejects.toThrow();
+    expect(await repo.read("a.txt")).toBe("manual after commit\n");
+    expect(await repo.read("new.txt")).toBe("created by agent\n");
+    expect((await repo.git("ls-files", "--stage")).stdout).toBe(index);
+  });
+
+  it("空仓库首个提交同样使 null HEAD 的快照失效", async () => {
+    const repo = await createRepo({});
+    const treeOid = await repo.snapshot();
+    await repo.write("first.txt", "committed first file\n");
+    await repo.git("add", "-A");
+    await repo.git("-c", "commit.gpgsign=false", "commit", "-qm", "first commit");
+    await expect(
+      rollbackToSnapshot(repo.cwd, {
+        cwd: repo.cwd,
+        treeOid,
+        expectedHeadOid: null,
+        paths: ["first.txt"],
+      }),
+    ).rejects.toThrow();
+    expect(await repo.read("first.txt")).toBe("committed first file\n");
+  });
+
+  it("diff 路径按字面匹配，拒绝仓库外、绝对和空路径", async () => {
+    const repo = await createRepo({ "a[1].txt": "base\n", "a1.txt": "base\n" });
+    await repo.write("a[1].txt", "staged target\n");
+    await repo.write("a1.txt", "staged decoy\n");
+    await repo.git("add", "-A");
+    const staged = await getFileDiff(repo.cwd, {
+      cwd: repo.cwd,
+      path: "a[1].txt",
+      layer: "staged",
+    });
+    expect(staged.hunks.flatMap((hunk) => hunk.lines).map((line) => line.text)).toContain(
+      "staged target",
+    );
+    expect(staged.hunks.flatMap((hunk) => hunk.lines).map((line) => line.text)).not.toContain(
+      "staged decoy",
+    );
+    await repo.write("a[1].txt", "unstaged target\n");
+    await repo.write("a1.txt", "unstaged decoy\n");
+    const unstaged = await getFileDiff(repo.cwd, {
+      cwd: repo.cwd,
+      path: "a[1].txt",
+      layer: "unstaged",
+    });
+    expect(unstaged.hunks.flatMap((hunk) => hunk.lines).map((line) => line.text)).toContain(
+      "unstaged target",
+    );
+    expect(unstaged.hunks.flatMap((hunk) => hunk.lines).map((line) => line.text)).not.toContain(
+      "unstaged decoy",
+    );
+    await repo.write("新 [文件].txt", "untracked target\n");
+    const untracked = await getFileDiff(repo.cwd, {
+      cwd: repo.cwd,
+      path: "新 [文件].txt",
+      layer: "untracked",
+    });
+    expect(untracked.hunks[0]?.lines[0]?.text).toBe("untracked target");
+    const outside = path.join(os.tmpdir(), `${path.basename(repo.cwd)}-outside.txt`);
+    directories.push(outside);
+    await fs.writeFile(outside, "outside secret\n");
+    for (const invalid of [
+      `../${path.basename(outside)}`,
+      "..\\outside.txt",
+      "",
+      ".",
+      path.join(repo.cwd, "a1.txt"),
+      "C:relative.txt",
+    ]) {
+      await expect(
+        getFileDiff(repo.cwd, { cwd: repo.cwd, path: invalid, layer: "untracked" }),
+      ).rejects.toThrow("非法路径");
+    }
+    await expect(
+      getFileDiff(repo.cwd, {
+        cwd: repo.cwd,
+        path: "a[1].txt",
+        oldPath: "../outside.txt",
+        layer: "staged",
+      }),
+    ).rejects.toThrow("非法路径");
+  });
+
+  it("拒绝 junction 父目录中的覆盖和删除，并在任何路径写入前停止", async () => {
+    const repo = await createRepo({ "a.txt": "base\n", "dir/restore.txt": "original\n" });
+    const treeOid = await repo.snapshot();
+    await repo.write("a.txt", "agent\n");
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "pidesk-rollback-outside-"));
+    directories.push(outside);
+    await fs.writeFile(path.join(outside, "restore.txt"), "outside original\n");
+    await fs.writeFile(path.join(outside, "new.txt"), "outside new\n");
+    await fs.rm(path.join(repo.cwd, "dir"), { recursive: true });
+    await fs.symlink(
+      outside,
+      path.join(repo.cwd, "dir"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await expect(
+      rollbackToSnapshot(repo.cwd, {
+        cwd: repo.cwd,
+        treeOid,
+        expectedHeadOid: repo.headOid,
+        paths: ["a.txt", "dir/restore.txt", "dir/new.txt"],
+      }),
+    ).rejects.toThrow();
+    expect(await repo.read("a.txt")).toBe("agent\n");
+    expect(await fs.readFile(path.join(outside, "restore.txt"), "utf8")).toBe("outside original\n");
+    expect(await fs.readFile(path.join(outside, "new.txt"), "utf8")).toBe("outside new\n");
+    await expect(
+      compareWorktreeToSnapshot(repo.cwd, { cwd: repo.cwd, treeOid, paths: ["dir/restore.txt"] }),
+    ).rejects.toThrow();
+  });
+
+  it("原子恢复硬链接文件，不改动其指向的外部副本", async () => {
+    const repo = await createRepo();
+    const treeOid = await repo.snapshot();
+    const outside = path.join(os.tmpdir(), `${path.basename(repo.cwd)}-linked.txt`);
+    directories.push(outside);
+    await fs.writeFile(outside, "keep outside\n");
+    await fs.unlink(path.join(repo.cwd, "a.txt"));
+    await fs.link(outside, path.join(repo.cwd, "a.txt"));
+    await rollbackToSnapshot(repo.cwd, {
+      cwd: repo.cwd,
+      treeOid,
+      expectedHeadOid: repo.headOid,
+      paths: ["./a.txt"],
+    });
+    expect(await repo.read("a.txt")).toBe("base\n");
+    expect(await fs.readFile(outside, "utf8")).toBe("keep outside\n");
+  });
+
+  it("确认后内容或存在性变化则拒绝整批回滚，重新核对后可撤销已确认的手改", async () => {
+    const repo = await createRepo();
+    const treeOid = await repo.snapshot();
+    await repo.write("a.txt", "agent\n");
+    await repo.write("new.txt", "agent new\n");
+    const inspect = () =>
+      compareWorktreeToSnapshot(repo.cwd, { cwd: repo.cwd, treeOid, paths: ["a.txt", "new.txt"] });
+    const checked = await inspect();
+    const expectedWorktree = checked.items.map((item) => ({
+      path: item.path,
+      oid: item.worktreeOid,
+    }));
+    await repo.write("new.txt", "manual new\n");
+    await expect(
+      rollbackToSnapshot(repo.cwd, {
+        cwd: repo.cwd,
+        treeOid,
+        expectedHeadOid: repo.headOid,
+        expectedWorktree,
+        paths: ["a.txt", "new.txt"],
+      }),
+    ).rejects.toThrow();
+    expect(await repo.read("a.txt")).toBe("agent\n");
+    expect(await repo.read("new.txt")).toBe("manual new\n");
+    const current = await inspect();
+    expect(
+      await rollbackToSnapshot(repo.cwd, {
+        cwd: repo.cwd,
+        treeOid,
+        expectedHeadOid: repo.headOid,
+        expectedWorktree: current.items.map((item) => ({ path: item.path, oid: item.worktreeOid })),
+        paths: ["a.txt", "new.txt"],
+      }),
+    ).toEqual({ restored: 1, deleted: 1 });
+    expect(await repo.read("a.txt")).toBe("base\n");
+  });
+
+  it("差异范围与快照结构非法时拒绝请求，读取失效快照不伪装成不存在", async () => {
+    const repo = await createRepo();
+    for (const extra of [
+      { layer: "bogus" },
+      { snapshot: null },
+      { snapshot: { before: "HEAD", after: "HEAD" } },
+      { snapshot: {} },
+    ]) {
+      const request = {
+        cwd: repo.cwd,
+        path: "a.txt",
+        layer: "unstaged",
+        ...extra,
+      } as unknown as GitDiffRequest;
+      await expect(getFileDiff(repo.cwd, request)).rejects.toThrow();
+    }
+    await expect(
+      compareWorktreeToSnapshot(repo.cwd, { cwd: repo.cwd, treeOid: "deadbeef", paths: ["a.txt"] }),
+    ).rejects.toThrow();
   });
 
   it("快照对象失效时拒绝撤销，不能把读取失败当成新文件删除", async () => {
     const repo = await createRepo();
     await expect(
-      rollbackToSnapshot(repo.cwd, { cwd: repo.cwd, treeOid: "deadbeef", paths: ["a.txt"] }),
+      rollbackToSnapshot(repo.cwd, {
+        cwd: repo.cwd,
+        treeOid: "deadbeef",
+        expectedHeadOid: repo.headOid,
+        paths: ["a.txt"],
+      }),
     ).rejects.toThrow();
     expect(await repo.read("a.txt")).toBe("base\n");
   });

@@ -80,6 +80,29 @@ export const uiMessages = defineMessages({
   },
   "ui.review.copySelection": { "zh-CN": "复制选中内容", "en-US": "Copy selection" },
   "ui.review.copyLine": { "zh-CN": "复制这一行", "en-US": "Copy this line" },
+  "ui.review.invalidDiffRequest": {
+    "zh-CN": "无效的差异范围",
+    "en-US": "Invalid diff scope",
+  },
+  "ui.review.addedLine": {
+    "zh-CN": "新增，现第 {line} 行",
+    "en-US": "Added, new line {line}",
+  },
+  "ui.review.deletedLine": {
+    "zh-CN": "删除，原第 {line} 行",
+    "en-US": "Deleted, original line {line}",
+  },
+  "ui.review.oldLine": { "zh-CN": "原第 {line} 行", "en-US": "Original line {line}" },
+  "ui.review.newLine": { "zh-CN": "现第 {line} 行", "en-US": "New line {line}" },
+  "ui.review.bothLines": {
+    "zh-CN": "原第 {oldLine} / 现第 {newLine} 行",
+    "en-US": "Original line {oldLine} / new line {newLine}",
+  },
+  "ui.review.noNewline": {
+    "zh-CN": "{location}：无末尾换行",
+    "en-US": "{location}: no newline at end of file",
+  },
+  "ui.review.lineEnding": { "zh-CN": "{location}：{ending}", "en-US": "{location}: {ending}" },
 
   // 撤销本轮文件改动
   "ui.rollback.title": {
@@ -119,6 +142,14 @@ export const uiMessages = defineMessages({
   "ui.rollback.successRestore": {
     "zh-CN": "已撤销：还原 {restored} 个文件",
     "en-US": "Undone: restored {restored} files",
+  },
+  "ui.rollback.worktreeChanged": {
+    "zh-CN": "文件在确认后发生了变化，请重新核对后撤销。",
+    "en-US": "Files changed after confirmation. Review the changes before undoing again.",
+  },
+  "ui.rollback.unsupportedPath": {
+    "zh-CN": "无法撤销符号链接、目录或特殊文件：{path}",
+    "en-US": "Cannot undo a symbolic link, directory, or special file: {path}",
   },
   "ui.rollback.failed": { "zh-CN": "撤销失败", "en-US": "Undo failed" },
   "ui.rollback.confirm": { "zh-CN": "撤销", "en-US": "Undo" },

@@ -140,7 +140,7 @@ describe("Bash workspace scoped Host access", () => {
     );
   });
 
-  it.each(["../escape", "a/b", "a\\b", ".", ""]) (
+  it.each(["../escape", "a/b", "a\\b", ".", ""])(
     "rejects non-identifier log owners: %s",
     (logSessionId) => {
       expect(() => savedBashLogPath("/agent", { ...job, logSessionId })).toThrow();

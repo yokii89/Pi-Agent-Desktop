@@ -13,17 +13,6 @@ export const agentWorkspaceMessages = defineMessages({
   "agentWorkspace.filter.running": { "zh-CN": "运行中", "en-US": "Running" },
   "agentWorkspace.filter.attention": { "zh-CN": "需关注", "en-US": "Attention" },
   "agentWorkspace.compact": { "zh-CN": "紧凑视图", "en-US": "Compact" },
-  "agentWorkspace.locateRunning": { "zh-CN": "定位运行", "en-US": "Running" },
-  "agentWorkspace.locateAttention": { "zh-CN": "定位异常", "en-US": "Attention" },
-  "agentWorkspace.nextRunning": {
-    "zh-CN": "定位下一个运行任务，自动展开所属分支",
-    "en-US": "Find the next running task and expand its ancestors",
-  },
-  "agentWorkspace.nextAttention": {
-    "zh-CN": "定位下一个失败或停止的任务",
-    "en-US": "Find the next failed or stopped task",
-  },
-  "agentWorkspace.locateSelected": { "zh-CN": "回到所选节点", "en-US": "Center selected task" },
   "agentWorkspace.noMatches": {
     "zh-CN": "当前没有符合条件的任务",
     "en-US": "No tasks match this filter",
@@ -35,14 +24,6 @@ export const agentWorkspaceMessages = defineMessages({
   },
   "agentWorkspace.delegate": { "zh-CN": "委派", "en-US": "Delegate" },
   "agentWorkspace.return": { "zh-CN": "回传", "en-US": "Return" },
-  "agentWorkspace.activeCount": {
-    "zh-CN": "{count} 个代理正在执行",
-    "en-US": "{count} agents working",
-  },
-  "agentWorkspace.completionCount": {
-    "zh-CN": "{done} / {total} 已完成",
-    "en-US": "{done} / {total} complete",
-  },
   "agentWorkspace.coordination": { "zh-CN": "统筹", "en-US": "Orchestration" },
   "agentWorkspace.delegation": { "zh-CN": "直接委派", "en-US": "Delegation" },
   "agentWorkspace.rootDescription": {

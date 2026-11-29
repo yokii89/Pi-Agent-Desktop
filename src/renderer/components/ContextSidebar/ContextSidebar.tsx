@@ -10,11 +10,7 @@ import {
 import { useT } from "../../hooks/useT";
 import { useExtensionViewStore } from "../../stores/extensionViewStore";
 import { useSessionMeta } from "../../stores/sessionStore";
-import {
-  RIGHT_SIDEBAR_DEFAULT_WIDTH,
-  type RightSidebarTab,
-  useUiStore,
-} from "../../stores/uiStore";
+import { RIGHT_SIDEBAR_DEFAULT_WIDTH, useUiStore } from "../../stores/uiStore";
 import { prefersReducedMotion } from "../../utils/animation";
 import { type GlideCancel, glide, mix } from "../../utils/glideMotion";
 import { NAV_MOTION } from "../../utils/motionTokens";
@@ -97,6 +93,7 @@ export function ContextSidebar() {
     reviewMode,
     reviewWindowOpen,
     openSidebarTab,
+    closeSidebarTab,
     openReview,
     shortcuts,
     dispatch,
@@ -199,13 +196,6 @@ export function ContextSidebar() {
       }
     },
     [activateCatalogPanel, openReview, openSidebarTab],
-  );
-
-  const closeTab = useCallback(
-    (tab: RightSidebarTab): void => {
-      dispatch({ type: "closeSidebarTab", tab });
-    },
-    [dispatch],
   );
 
   // 扩展 live 消失时不自动关页签：SDK 断线重连会短暂经过「无 live」状态，
@@ -426,7 +416,7 @@ export function ContextSidebar() {
             activeTab={activeTab}
             features={features}
             onSelect={openSidebarTab}
-            onClose={closeTab}
+            onClose={closeSidebarTab}
           />
         ) : (
           <div className={styles.headerSpacer} />

@@ -65,21 +65,24 @@ export function isAbsolutePath(p: string): boolean {
  * 不可用 `replace(/^[.\\/]+/, "")`——那会把 `../foo` 误剥成 `foo`。
  */
 export function joinPath(base: string, rel: string): string {
-  const baseParts = toPosix(base).replace(/\/+$/, "").split("/").filter(Boolean);
-  const stack = [...baseParts];
-  for (const part of toPosix(rel).split("/")) {
+  const normalizedBase = toPosix(base);
+  const prefix = normalizedBase.match(/^(?:[a-z]:\/|\/\/|\/)/i)?.[0] ?? "";
+  const stack: string[] = [];
+  // UNC 的 server/share 都属于根，不能被 .. 吃掉。
+  const rootParts = prefix === "//" ? 2 : 0;
+  for (const part of [
+    ...normalizedBase.slice(prefix.length).split("/"),
+    ...toPosix(rel).split("/"),
+  ]) {
     if (!part || part === ".") continue;
     if (part === "..") {
-      // 保留盘符/根，避免相对上溯吃掉 `C:`
-      if (stack.length > 1) stack.pop();
+      if (stack.length > rootParts && stack.at(-1) !== "..") stack.pop();
+      else if (!prefix) stack.push(part);
       continue;
     }
     stack.push(part);
   }
-  if (base.startsWith("\\\\")) {
-    return `//${stack.join("/")}`;
-  }
-  return stack.join("/");
+  return `${prefix}${stack.join("/")}`;
 }
 
 /**
@@ -137,7 +140,7 @@ async function searchUniqueFile(root: string, name: string): Promise<SearchOutco
 /**
  * 会话区 FileLink → 文件面板预览的路径解析链：
  * 1. 绝对路径 / 会话 cwd / 项目根 直开
- * 2. 项目根、会话 cwd（若不同）basename 搜索：唯一命中直开，多命中交回列表
+ * 2. 相对路径直开失败时，在项目根、会话 cwd 按 basename 搜索；绝对目标失败不替换为同名文件。
  * 直开成功时一并返回读取结果，避免 FilePanel 再读一次。
  */
 export async function resolveForPreview(
@@ -167,6 +170,9 @@ export async function resolveForPreview(
     const result = await tryRead(candidate);
     if (result) return { status: "ok", path: candidate, result };
   }
+
+  // 显式目标不可被同名搜索替换，否则历史卡可能打开另一个目录里的文件。
+  if (isAbsolutePath(withoutLoc)) return { status: "missing" };
 
   const name = pathBasename(withoutLoc);
   if (!name || name === "." || name === "..") return { status: "missing" };

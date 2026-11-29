@@ -62,7 +62,10 @@ describe("extension Bash job monitor projection", () => {
 
   it("uses bound legacy ownership but never an unbound global View", () => {
     const result = projectBashJobs(
-      [entry({ sessionId: undefined, boundSessionId: "session-1" }), entry({ sessionId: undefined })],
+      [
+        entry({ sessionId: undefined, boundSessionId: "session-1" }),
+        entry({ sessionId: undefined }),
+      ],
       "session-1",
     );
     expect(result.jobs).toHaveLength(1);
@@ -71,7 +74,14 @@ describe("extension Bash job monitor projection", () => {
 
   it("bounds rows while retaining the extension total and workspace navigation", () => {
     const result = projectBashJobs(
-      [entry({ root: workspace(Array.from({ length: 8 }, (_, index) => `J-${index}`), 100) })],
+      [
+        entry({
+          root: workspace(
+            Array.from({ length: 8 }, (_, index) => `J-${index}`),
+            100,
+          ),
+        }),
+      ],
       "session-1",
     );
     expect(result.jobs).toHaveLength(5);

@@ -1968,7 +1968,7 @@ export interface GitStatusResult {
   /** 仓库根目录（绝对路径）；cwd 不是 git 仓库时为 null 且 changes 为空。 */
   repoRoot: string | null;
   changes: GitChange[];
-  /** 请求指定轮前 tree 时返回内容差异（含当前已恢复到 HEAD 的路径）。 */
+  /** 指定轮前 tree 时返回内容差异；同时指定轮末 tree 则固定比较两端，不混入轮后编辑。 */
   snapshotChanges?: GitChange[];
   /** 当前 HEAD commit OID；空仓库或非仓库为 null。用于识别提交后作废回滚快照。 */
   headOid: string | null;
@@ -1992,6 +1992,10 @@ export interface GitDiffLine {
   text: string;
   oldLine: number | null;
   newLine: number | null;
+  /** 该内容行后是否出现 Git 的 `\\ No newline at end of file` 标记。 */
+  noNewline?: boolean;
+  /** 原文件该行的换行风格；无末尾换行的行不设置。 */
+  lineEnding?: "lf" | "crlf";
 }
 
 export interface GitDiffHunk {
@@ -2025,6 +2029,10 @@ export interface GitRollbackRequest {
   cwd: string;
   /** snapshot 返回的 tree OID。 */
   treeOid: string;
+  /** 执行回滚前必须仍等于快照创建时的 HEAD；空仓库快照为 null。 */
+  expectedHeadOid: string | null;
+  /** 确认时读取的工作区内容；提供时必须覆盖全部 paths，执行前逐项复核。 */
+  expectedWorktree?: { path: string; oid: string | null }[];
   /** 需要还原的仓库相对路径（rename 应同时包含新旧路径）。 */
   paths: string[];
 }
@@ -2051,6 +2059,8 @@ export interface GitCompareItem {
   inSnapshot: boolean;
   /** 工作区当前是否存在该文件。 */
   inWorktree: boolean;
+  /** 按 Git clean filter 读取的当前内容标识；文件不存在时为 null。 */
+  worktreeOid: string | null;
   /** 工作区与快照在存在性或内容上是否不同。 */
   differs: boolean;
 }

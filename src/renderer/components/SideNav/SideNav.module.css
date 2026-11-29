@@ -792,9 +792,25 @@
   position: relative;
   z-index: 1;
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 2px;
+  /* 隐藏时连同按钮间距一起收回，让项目名用到右侧箭头；保留 DOM 供键盘聚焦。 */
+  width: 0;
+  overflow: hidden;
+}
+
+.projectRow:where(:hover, :focus-within, :has(.hoverReveal[data-locked])) .projectActions {
+  width: auto;
+  overflow: visible;
   padding-right: 2px;
+}
+
+/* 拖拽期间按钮被隐藏，名称也应收回操作区的宽度。 */
+.reorderList[data-reordering] .projectActions {
+  width: 0;
+  overflow: hidden;
+  padding-right: 0;
 }
 
 .projectRow:hover .projectMain,

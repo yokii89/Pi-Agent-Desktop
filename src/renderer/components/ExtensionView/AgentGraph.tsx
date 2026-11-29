@@ -3,11 +3,9 @@ import {
   ArrowRight,
   ArrowUpRight,
   CornersOut,
-  Crosshair,
   GitBranch,
   ListBullets,
   Minus,
-  Play,
   Plus,
   TreeStructure,
   WarningCircle,
@@ -50,8 +48,7 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
   const [filter, setFilter] = useState<AgentGraphFilter>("all");
   const [compact, setCompact] = useState(agents.length > 13);
   const [traceOnly, setTraceOnly] = useState(false);
-  const [locateTick, setLocateTick] = useState(0);
-  const centerNext = useRef(false);
+  const [selectionTick, setSelectionTick] = useState(0);
   const focusNext = useRef(false);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const layout = useMemo(
@@ -68,9 +65,6 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
   const hasSelection = path.length > 0 && path[path.length - 1].kind !== "main";
   const focusBranch = traceOnly && hasSelection;
   const tasks = agents.filter((agent) => agent.kind !== "main");
-  const running = tasks.filter((agent) => matchesAgentFilter(agent, "running"));
-  const attention = tasks.filter((agent) => matchesAgentFilter(agent, "attention"));
-  const completed = tasks.filter((agent) => agent.state === "completed").length;
   const height = Math.max(layout.height, bounds.height);
   const nodes = layout.nodes.map((node) =>
     node.agent.kind === "main" &&
@@ -111,7 +105,6 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
   useEffect(() => {
     if (hasSelection) return;
     setTraceOnly(false);
-    centerNext.current = false;
     focusNext.current = false;
   }, [hasSelection]);
   const previousSelection = useRef(selectedId);
@@ -122,7 +115,7 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
     if (selected && !layout.visibleIds.has(selected.id)) setFilter("all");
   }, [agents, selectedId, layout.visibleIds]);
 
-  const select = (id: string, center = false): void => {
+  const select = (id: string): void => {
     const agent = agents.find((item) => item.id === id);
     if (!agent || agent.kind === "main") return;
     if (!layout.visibleIds.has(agent.id)) setFilter("all");
@@ -132,17 +125,9 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
       for (const ancestor of ancestors) next.delete(ancestor.id);
       return next.size === previous.size ? previous : next;
     });
-    centerNext.current = center;
     focusNext.current = true;
-    setLocateTick((value) => value + 1);
+    setSelectionTick((value) => value + 1);
     onSelect(id);
-  };
-  const locate = (targets: ViewAgentNode[]): void => {
-    if (!targets.length) return;
-    const index = targets.findIndex((agent) => agent.id === selectedId);
-    const target = targets[(index + 1) % targets.length];
-    if (!matchesAgentFilter(target, filter)) setFilter("all");
-    select(target.id, true);
   };
   const navigate = (event: KeyboardEvent<HTMLButtonElement>, node: AgentGraphPosition): void => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -170,13 +155,12 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
   const selectedY = selectedPosition?.y;
   const selectedHeight = selectedPosition?.height;
   // Scroll requests depend on final layout coordinates, never a tween's intermediate rectangle.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: locateTick intentionally repeats a request at unchanged coordinates.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: selectionTick intentionally repeats a request at unchanged coordinates.
   useEffect(() => {
     if (selectedX === undefined || selectedY === undefined || !selectedHeight || !selectedId)
       return;
     const frame = requestAnimationFrame(() => {
-      reveal({ x: selectedX, y: selectedY, height: selectedHeight }, centerNext.current);
-      centerNext.current = false;
+      reveal({ x: selectedX, y: selectedY, height: selectedHeight }, false);
       if (focusNext.current) buttons.current.get(selectedId)?.focus({ preventScroll: true });
       focusNext.current = false;
     });
@@ -186,7 +170,7 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
     selectedX,
     selectedY,
     selectedHeight,
-    locateTick,
+    selectionTick,
     reveal,
     bounds.paneWidth,
     bounds.paneHeight,
@@ -223,15 +207,6 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
           </IconButton>
         </div>
       </div>
-      <div className={styles.graphSummary}>
-        <span>{t("agentWorkspace.activeCount", { count: running.length })}</span>
-        <span>
-          {t("agentWorkspace.completionCount", { done: completed, total: tasks.length })}
-          <span className={styles.completionTrack} aria-hidden="true">
-            <span style={{ width: `${tasks.length ? (completed / tasks.length) * 100 : 0}%` }} />
-          </span>
-        </span>
-      </div>
       <div className={styles.canvasTools}>
         <Segmented<AgentGraphFilter>
           ariaLabel={t("agentWorkspace.filter")}
@@ -266,41 +241,6 @@ export function AgentGraph({ agents, selectedId, onSelect }: Props) {
         >
           <GitBranch size={16} />
         </button>
-        <div className={styles.canvasLocators}>
-          <button
-            type="button"
-            className={styles.canvasTool}
-            data-action="locate-running"
-            disabled={!running.length}
-            title={t("agentWorkspace.nextRunning")}
-            onClick={() => locate(running)}
-          >
-            <Play size={16} />
-            {t("agentWorkspace.locateRunning")}
-            <span>{running.length}</span>
-          </button>
-          <button
-            type="button"
-            className={styles.canvasTool}
-            data-action="locate-attention"
-            disabled={!attention.length}
-            title={t("agentWorkspace.nextAttention")}
-            onClick={() => locate(attention)}
-          >
-            <WarningCircle size={16} />
-            {t("agentWorkspace.locateAttention")}
-            <span>{attention.length}</span>
-          </button>
-          <IconButton
-            title={t("agentWorkspace.locateSelected")}
-            disabled={!hasSelection}
-            onClick={() => {
-              if (selectedId) select(selectedId, true);
-            }}
-          >
-            <Crosshair size={16} />
-          </IconButton>
-        </div>
       </div>
       <div className={styles.canvasRuler} ref={ruler}>
         <div

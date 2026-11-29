@@ -29,7 +29,14 @@ export function useOpenBashJob() {
       });
       openSidebarTab(extensionPanelTabId(current.entry.panelId ?? `ext-${current.entry.id}`));
     },
-    [activeSessionId, changeValue, dockWorkspace, floatingWorkspaceIds, openSidebarTab, visiblePanels],
+    [
+      activeSessionId,
+      changeValue,
+      dockWorkspace,
+      floatingWorkspaceIds,
+      openSidebarTab,
+      visiblePanels,
+    ],
   );
 
   const openWorkspace = useCallback(
@@ -40,12 +47,19 @@ export function useOpenBashJob() {
           (candidate.sessionId ?? candidate.boundSessionId) === activeSessionId &&
           candidate.root.type === "bash-workspace",
       );
-      if (!entry || entry.root.type !== "bash-workspace") return;
+      if (entry?.root.type !== "bash-workspace") return;
       if (floatingWorkspaceIds.has(entry.id)) dockWorkspace(entry.id);
       changeValue(entry.id, entry.root.id, { query: "", filter: "all", page: 0 });
       openSidebarTab(extensionPanelTabId(entry.panelId ?? `ext-${entry.id}`));
     },
-    [activeSessionId, changeValue, dockWorkspace, floatingWorkspaceIds, openSidebarTab, visiblePanels],
+    [
+      activeSessionId,
+      changeValue,
+      dockWorkspace,
+      floatingWorkspaceIds,
+      openSidebarTab,
+      visiblePanels,
+    ],
   );
 
   return { openJob, openWorkspace };

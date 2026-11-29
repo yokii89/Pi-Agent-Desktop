@@ -63,7 +63,7 @@ export function findVisibleBashJob(
   const entry = entries.find(
     (candidate) => candidate.id === entryId && isBashWorkspaceEntry(candidate, activeSessionId),
   );
-  if (!entry || entry.root.type !== "bash-workspace") return null;
+  if (entry?.root.type !== "bash-workspace") return null;
   const node = entry.root;
   const job = node.jobs.find((candidate) => candidate.id === jobId);
   return job ? { entry, node, job } : null;

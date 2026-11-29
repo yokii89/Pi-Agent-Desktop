@@ -773,20 +773,20 @@ export function UiProvider({ children }: { children: ReactNode }) {
     [],
   );
   const toggleRightSidebar = useCallback(() => {
-    const toggle = () => dispatch({ type: "toggleRightSidebar" });
-    // 收起侧栏会卸载面板（含未保存的文件草稿）：先过一道离开守卫
+    // 延后放行必须仍是「收起」，不能把确认期间的另一次打开反转为展开。
     if (!state.rightSidebarOpen) {
-      toggle();
+      dispatch({ type: "setRightSidebar", open: true });
       return;
     }
+    const close = () => dispatch({ type: "setRightSidebar", open: false });
     const guard = leaveGuardRef.current;
-    if (guard) guard(toggle);
-    else toggle();
+    if (guard) guard(close);
+    else close();
   }, [state.rightSidebarOpen]);
   const closeSidebarTab = useCallback((tab: RightSidebarTab) => {
     const close = () => dispatch({ type: "closeSidebarTab", tab });
-    // 关掉文件页签同样会卸载面板：与收起侧栏走同一个守卫
-    const guard = leaveGuardRef.current;
+    // 其他页签关闭不卸载保活文件面板，也不应打断草稿。
+    const guard = tab === "files" ? leaveGuardRef.current : null;
     if (guard) guard(close);
     else close();
   }, []);

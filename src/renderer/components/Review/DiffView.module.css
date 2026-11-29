@@ -47,8 +47,36 @@
   user-select: none;
 }
 
+.sign {
+  flex: none;
+  width: 1ch;
+  text-align: center;
+  user-select: none;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.lineHint {
+  flex: none;
+  align-self: center;
+  padding: 0 var(--spacing-sm);
+  font-family: var(--font-family-ui);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
 .code {
   flex: none;
+  min-width: 1ch;
   padding: 0 var(--spacing-md) 0 var(--spacing-sm);
   white-space: pre;
   tab-size: 4;

@@ -34,6 +34,24 @@ export function ContextMenu({ position, items, onClose }: ContextMenuProps) {
     overlay.exit(onClose);
   }, [onClose, overlay]);
 
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const previousFocus = document.activeElement;
+    const firstItem = panel.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)');
+    (firstItem ?? panel).focus({ preventScroll: true });
+    return () => {
+      // 点击别处或打开新对话框时，不把用户的新焦点抢回原处。
+      if (
+        previousFocus instanceof HTMLElement &&
+        previousFocus.isConnected &&
+        (panel.contains(document.activeElement) || document.activeElement === document.body)
+      ) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
   // 绘制前按菜单实际尺寸修正坐标，避免越出视口（useLayoutEffect 同步于首次绘制）
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -57,18 +75,31 @@ export function ContextMenu({ position, items, onClose }: ContextMenuProps) {
     const onPointerDown = (event: MouseEvent): void => {
       if (panelRef.current && !panelRef.current.contains(event.target as Node)) beginClose();
     };
+    const onFocusIn = (event: FocusEvent): void => {
+      if (event.target instanceof Node && !panelRef.current?.contains(event.target)) beginClose();
+    };
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        // 菜单消费了 Esc：阻断冒泡，避免同时触发更内层的全局快捷键（如「Esc 停止」）
-        event.stopPropagation();
-        beginClose();
+      if (
+        event.key !== "Escape" ||
+        event.isComposing ||
+        event.defaultPrevented ||
+        !panelRef.current?.contains(document.activeElement)
+      ) {
+        return;
       }
+      // window 捕获先于 Popover 的 document 捕获与浮窗的 React 冒泡；
+      // 只由持有焦点的菜单消费，后来打开的 Menu / Modal 仍能独立处理 Esc。
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      beginClose();
     };
     document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("focusin", onFocusIn);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [beginClose]);
 
@@ -77,6 +108,7 @@ export function ContextMenu({ position, items, onClose }: ContextMenuProps) {
       ref={panelRef}
       className={styles.panel}
       data-overlay-panel=""
+      tabIndex={-1}
       style={{ left: position.x, top: position.y }}
     >
       <MenuList items={items} afterSelect={beginClose} />

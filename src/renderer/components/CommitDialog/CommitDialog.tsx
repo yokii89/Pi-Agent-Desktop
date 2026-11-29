@@ -1,8 +1,9 @@
 import { GitBranch, X } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { GitPushPlan } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
 import { useReviewStore } from "../../stores/reviewStore";
+import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import { pathBasename } from "../../utils/paths";
 import { IconButton } from "../ui/IconButton";
@@ -56,18 +57,29 @@ export function CommitDialog({ open, onClose, branch, onRepoChange }: CommitDial
     fetchPushPlan,
     push,
   } = useReviewStore();
+  const { activeSessionId } = useSessionMeta();
   const [message, setMessage] = useState("");
   const [includeUnstaged, setIncludeUnstaged] = useState(true);
   const [busy, setBusy] = useState<BusyState | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const cwdRef = useRef(cwd);
+  const scope = useMemo(() => ({ cwd, activeSessionId, open }), [cwd, activeSessionId, open]);
+  const scopeRef = useRef<typeof scope | null>(scope);
+  scopeRef.current = scope;
+  const isCurrent = (): boolean => scope.open && scopeRef.current === scope;
 
-  // 换项目后不把上一个仓库的提交说明带过去
+  // 逐步提交/推送在每个 await 后核对来源；切换回来也不能恢复旧流程。
   useEffect(() => {
-    if (cwdRef.current === cwd) return;
-    cwdRef.current = cwd;
+    scopeRef.current = scope;
+    return () => {
+      scopeRef.current = null;
+    };
+  }, [scope]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 目录或会话切换必须清掉旧输入与步骤，不能继承在途流程
+  useEffect(() => {
     setMessage("");
-  }, [cwd]);
+    setBusy(null);
+  }, [cwd, activeSessionId]);
 
   useEffect(() => {
     if (!open) return;
@@ -100,11 +112,13 @@ export function CommitDialog({ open, onClose, branch, onRepoChange }: CommitDial
   /** 提交（含按需暂存）；成功后由调用方决定是否继续推送。 */
   const runCommit = async (): Promise<boolean> => {
     const text = message.trim();
-    if (!committable || !text) return false;
+    if (!isCurrent() || !committable || !text) return false;
     if (includeUnstaged && (unstaged.length > 0 || untracked.length > 0)) {
       await stageChanges([...unstaged, ...untracked]);
+      if (!isCurrent()) return false;
     }
     const result = await commit(text);
+    if (!isCurrent()) return false;
     setMessage("");
     showToast(t("panels.review.committedToast", { shortOid: result.shortOid }));
     onRepoChange();
@@ -119,38 +133,42 @@ export function CommitDialog({ open, onClose, branch, onRepoChange }: CommitDial
         if (!(await runCommit())) return;
         onClose();
       } catch (err) {
-        fail(err);
+        if (isCurrent()) fail(err);
       } finally {
-        setBusy(null);
+        if (isCurrent()) setBusy(null);
       }
     })();
   };
 
   const handlePush = (): void => {
-    if (busyNow || phase !== "ready") return;
+    if (!isCurrent() || busyNow || writing || phase !== "ready") return;
     setBusy({ action: "push", step: "push" });
     void (async () => {
       let plan: GitPushPlan;
       try {
         plan = await fetchPushPlan();
       } catch (err) {
-        showToast(t("panels.review.pushPlanFailed", { message: errMessage(err) }));
-        setBusy(null);
+        if (isCurrent()) {
+          showToast(t("panels.review.pushPlanFailed", { message: errMessage(err) }));
+          setBusy(null);
+        }
         return;
       }
+      if (!isCurrent()) return;
       try {
         if (plan.hasUpstream && plan.ahead === 0) {
           showToast(t("commitDialog.nothingToPush"));
           return;
         }
         await push(plan);
+        if (!isCurrent()) return;
         showToast(t("panels.review.pushedToast", { remote: plan.remote, branch: plan.branch }));
         onRepoChange();
         onClose();
       } catch (err) {
-        fail(err);
+        if (isCurrent()) fail(err);
       } finally {
-        setBusy(null);
+        if (isCurrent()) setBusy(null);
       }
     })();
   };
@@ -160,17 +178,19 @@ export function CommitDialog({ open, onClose, branch, onRepoChange }: CommitDial
     setBusy({ action: "commitPush", step: "commit" });
     void (async () => {
       try {
-        if (!(await runCommit())) return;
+        if (!(await runCommit()) || !isCurrent()) return;
         setBusy({ action: "commitPush", step: "push" });
         const plan = await fetchPushPlan();
+        if (!isCurrent()) return;
         await push(plan);
+        if (!isCurrent()) return;
         showToast(t("panels.review.pushedToast", { remote: plan.remote, branch: plan.branch }));
         onRepoChange();
         onClose();
       } catch (err) {
-        fail(err);
+        if (isCurrent()) fail(err);
       } finally {
-        setBusy(null);
+        if (isCurrent()) setBusy(null);
       }
     })();
   };
@@ -264,7 +284,7 @@ export function CommitDialog({ open, onClose, branch, onRepoChange }: CommitDial
         <button
           type="button"
           className={`${styles.btn} ${styles.ghostBtn}`}
-          disabled={busyNow || phase !== "ready"}
+          disabled={busyNow || writing || phase !== "ready"}
           onClick={handlePush}
         >
           {pushLabel}

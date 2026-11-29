@@ -74,13 +74,19 @@ function normalizeDiffRequest(req: GitDiffRequest): GitDiffRequest {
 export function registerGitIpc(): void {
   ipcMain.handle(
     GIT_IPC.status,
-    (_event, req: { cwd: string; beforeTreeOid?: string }): Promise<IpcResult<GitStatusResult>> =>
+    (
+      _event,
+      req: { cwd: string; beforeTreeOid?: string; afterTreeOid?: string },
+    ): Promise<IpcResult<GitStatusResult>> =>
       envelopeAsync(async () => {
         if (typeof req?.cwd !== "string" || !req.cwd) throw new Error("参数不完整");
         if (req.beforeTreeOid !== undefined && typeof req.beforeTreeOid !== "string") {
           throw new Error("无效的快照标识");
         }
-        return getChanges(req.cwd, req.beforeTreeOid);
+        if (req.afterTreeOid !== undefined && typeof req.afterTreeOid !== "string") {
+          throw new Error("无效的快照标识");
+        }
+        return getChanges(req.cwd, req.beforeTreeOid, req.afterTreeOid);
       }),
   );
 
@@ -108,13 +114,16 @@ export function registerGitIpc(): void {
           !req.cwd ||
           typeof req?.treeOid !== "string" ||
           !req.treeOid ||
-          !Array.isArray(req?.paths)
+          !Array.isArray(req?.paths) ||
+          (req.expectedHeadOid !== null && typeof req.expectedHeadOid !== "string")
         ) {
           throw new Error("参数不完整");
         }
         return rollbackToSnapshot(req.cwd, {
           cwd: req.cwd,
           treeOid: req.treeOid,
+          expectedHeadOid: req.expectedHeadOid,
+          expectedWorktree: req.expectedWorktree,
           paths: req.paths.filter((p): p is string => typeof p === "string"),
         });
       }),

@@ -3,6 +3,7 @@ import type { GitDiffHunk } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
 import { useUiStore } from "../../stores/uiStore";
 import { copyTextToClipboard } from "../../utils/clipboard";
+import { presentDiffLines } from "../../utils/diffLinePresentation";
 import { ContextMenu } from "../ui/ContextMenu";
 import type { MenuItem } from "../ui/Menu";
 import styles from "./DiffView.module.css";
@@ -43,6 +44,28 @@ interface DiffViewProps {
   filePath?: string;
 }
 
+/** 只序列化正文节点，保留空白行；浏览器会跳过没有可选文本的空行。 */
+function selectedDiffText(root: HTMLElement | null): string | null {
+  const selection = root?.ownerDocument.getSelection();
+  if (!root || !selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const selected = selection.getRangeAt(0);
+  if (!root.contains(selected.commonAncestorContainer)) return null;
+  const parts: string[] = [];
+  for (const code of root.querySelectorAll<HTMLElement>("[data-diff-code]")) {
+    if (!selected.intersectsNode(code)) continue;
+    const content = code.ownerDocument.createRange();
+    content.selectNodeContents(code);
+    if (selected.compareBoundaryPoints(Range.START_TO_START, content) > 0) {
+      content.setStart(selected.startContainer, selected.startOffset);
+    }
+    if (selected.compareBoundaryPoints(Range.END_TO_END, content) < 0) {
+      content.setEnd(selected.endContainer, selected.endOffset);
+    }
+    parts.push(content.toString());
+  }
+  return parts.length > 0 ? parts.join("\n") : null;
+}
+
 /**
  * 统一 diff 视图（侧栏内联展开用）：hunks 间折叠为「N unmodified lines」，
  * 行号单列 + 左侧色条标识增删（参照 docs/审查页面ui）。
@@ -65,20 +88,11 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
 
   const openMenu = (event: React.MouseEvent, line: string): void => {
     event.preventDefault();
-    const selection = window.getSelection();
-    const root = rootRef.current;
-    const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
-    const insideSelection =
-      root !== null &&
-      range !== null &&
-      root.contains(range.commonAncestorContainer) &&
-      selection !== null &&
-      !selection.isCollapsed;
     setMenu({
       x: event.clientX,
       y: event.clientY,
       line,
-      selected: insideSelection ? (selection?.toString() ?? "") : "",
+      selected: selectedDiffText(rootRef.current) ?? "",
     });
   };
 
@@ -87,13 +101,13 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
         {
           key: "selection",
           label: t("ui.review.copySelection"),
-          disabled: menu.selected.trim().length === 0,
+          disabled: menu.selected.length === 0,
           onSelect: () => copy(menu.selected),
         },
         {
           key: "line",
           label: t("ui.review.copyLine"),
-          disabled: menu.line.trim().length === 0,
+          disabled: menu.line.length === 0,
           onSelect: () => copy(menu.line),
         },
         ...(filePath
@@ -110,11 +124,22 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
     : [];
 
   return (
-    <div ref={rootRef} className={styles.diff} data-selectable-text="">
+    <div
+      ref={rootRef}
+      className={styles.diff}
+      data-selectable-text=""
+      onCopy={(event) => {
+        const text = selectedDiffText(rootRef.current);
+        if (text === null) return;
+        event.preventDefault();
+        event.clipboardData.setData("text/plain", text);
+      }}
+    >
       {hunks.map((hunk, index) => {
         const first = hunk.lines[0];
         const hunkKey = `${hunk.header}#${first ? `${first.oldLine ?? "x"}:${first.newLine ?? "x"}` : "empty"}`;
         const gap = unmodifiedBefore(hunk, index > 0 ? hunks[index - 1] : null);
+        const presentations = presentDiffLines(hunk.lines);
         return (
           <div key={hunkKey}>
             {gap !== null && gap > 0 && (
@@ -127,8 +152,18 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
                   : t("ui.review.unmodifiedMany", { count: gap })}
               </div>
             )}
-            {hunk.lines.map((line) => {
+            {hunk.lines.map((line, lineIndex) => {
               const lineNo = line.kind === "del" ? line.oldLine : line.newLine;
+              const presentation = presentations[lineIndex];
+              const location =
+                line.kind === "context"
+                  ? t("ui.review.bothLines", {
+                      oldLine: line.oldLine ?? "",
+                      newLine: line.newLine ?? "",
+                    })
+                  : t(line.kind === "del" ? "ui.review.oldLine" : "ui.review.newLine", {
+                      line: lineNo ?? "",
+                    });
               return (
                 // biome-ignore lint/a11y/noStaticElementInteractions: diff 行是只读文本，右键只用来开复制菜单
                 <div
@@ -139,8 +174,36 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
                   ].join(" ")}
                   onContextMenu={(event) => openMenu(event, line.text)}
                 >
-                  <span className={styles.num}>{lineNo ?? ""}</span>
-                  <span className={styles.code}>{line.text.length > 0 ? line.text : " "}</span>
+                  <span className={styles.num} aria-hidden="true">
+                    {lineNo ?? ""}
+                  </span>
+                  <span className={styles.sign} aria-hidden="true">
+                    {presentation.sign}
+                  </span>
+                  <span className={styles.srOnly}>
+                    {line.kind === "context"
+                      ? location
+                      : t(line.kind === "del" ? "ui.review.deletedLine" : "ui.review.addedLine", {
+                          line: lineNo ?? "",
+                        })}
+                    {": "}
+                  </span>
+                  <span className={styles.code} data-diff-code="">
+                    {line.text}
+                  </span>
+                  {presentation.noNewline && (
+                    <span className={styles.lineHint}>
+                      {t("ui.review.noNewline", { location })}
+                    </span>
+                  )}
+                  {presentation.lineEnding && (
+                    <span className={styles.lineHint}>
+                      {t("ui.review.lineEnding", {
+                        location,
+                        ending: presentation.lineEnding === "crlf" ? "CRLF" : "LF",
+                      })}
+                    </span>
+                  )}
                 </div>
               );
             })}

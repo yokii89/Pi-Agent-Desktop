@@ -81,16 +81,6 @@
   background: var(--color-accent-subtle);
   color: var(--color-accent-fg);
 }
-.canvasTool > span {
-  font-family: var(--font-family-mono);
-  color: var(--color-text-muted);
-}
-.canvasLocators {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-xs);
-  margin-left: auto;
-}
 .canvasEmpty {
   position: sticky;
   z-index: 4;
@@ -512,9 +502,6 @@
     padding-left: var(--spacing-md);
     padding-right: var(--spacing-md);
   }
-  .canvasLocators {
-    margin-left: 0;
-  }
   .canvasTraceToggle {
     font-size: calc(var(--font-size-sm) - 2px);
   }
@@ -553,33 +540,6 @@
   color: var(--color-text-muted);
   font: var(--font-size-sm) var(--font-family-mono);
 }
-.graphSummary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-xs) var(--spacing-md);
-  padding: var(--spacing-sm) var(--spacing-md);
-  font-size: var(--font-size-sm);
-  color: var(--color-text-muted);
-}
-.graphSummary > span {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--spacing-xs);
-}
-.completionTrack {
-  width: 48px;
-  height: 3px;
-  border-radius: var(--radius-pill);
-  background: var(--color-border);
-  overflow: hidden;
-}
-.completionTrack > span {
-  display: block;
-  height: 100%;
-  background: var(--color-success);
-}
 .graphHeading {
   flex-wrap: wrap;
 }
@@ -594,22 +554,13 @@
     gap: var(--spacing-xs);
     padding: var(--spacing-xs) var(--spacing-sm);
   }
-  .graphSummary {
-    padding: var(--spacing-xs) var(--spacing-sm);
-  }
   .canvasRuler {
     height: 36px;
-  }
-  .canvasLocators {
-    margin-left: 0;
   }
 }
 
 @container agent-graph (max-height: 320px) {
   .canvasSelectedCaption {
-    display: none;
-  }
-  .graphSummary {
     display: none;
   }
   .canvasTools {
@@ -620,9 +571,6 @@
   }
   .canvasTools > * {
     flex: none;
-  }
-  .canvasLocators {
-    margin-left: auto;
   }
   .canvasRuler {
     height: 34px;

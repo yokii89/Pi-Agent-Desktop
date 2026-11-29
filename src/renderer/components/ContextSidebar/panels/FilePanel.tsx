@@ -38,6 +38,7 @@ import { useSessionMeta } from "../../../stores/sessionStore";
 import { useUiStore } from "../../../stores/uiStore";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import { countCodeLines } from "../../../utils/codeLines";
+import { createFileLeaveGuard } from "../../../utils/fileLeaveGuard";
 import {
   normalizePathKey,
   parseLineCol,
@@ -147,8 +148,15 @@ function toEditorText(text: string): string {
 /** 右侧"文件"Tab：快速打开搜索 + 项目文件树 + 只读预览 / 就地编辑（docs/design/03 §5）。 */
 export function FilePanel({ active = true }: { active?: boolean }) {
   const t = useT();
-  const { showToast, fileSearchTick, fileOpenRequest, fileRevealRequest, browserEnabled } =
-    useUiStore();
+  const {
+    showToast,
+    fileSearchTick,
+    fileOpenRequest,
+    fileRevealRequest,
+    browserEnabled,
+    registerLeaveGuard,
+    openSidebarTab,
+  } = useUiStore();
   const browserStore = useBrowserStore();
   const { currentProject } = useProjectStore();
   const { sessionWorkingDir, activeSessionId, switchingTo, phase } = useSessionMeta();
@@ -172,6 +180,8 @@ export function FilePanel({ active = true }: { active?: boolean }) {
   /** 预览回退/前进历史：项目切换即整体失效。 */
   const [history, setHistory] = useState<PreviewHistory>(emptyPreviewHistory);
   const searchRef = useRef<HTMLInputElement>(null);
+  const [searchFocusTick, setSearchFocusTick] = useState(1);
+  const lastSearchTickRef = useRef(fileSearchTick);
   const searchSeqRef = useRef(0);
   /** 源码读写共用 CodeMirror 实例，草稿归编辑器所有。 */
   const [editing, setEditing] = useState(false);
@@ -187,8 +197,6 @@ export function FilePanel({ active = true }: { active?: boolean }) {
   const [saveBusy, setSaveBusy] = useState(false);
   const editorRef = useRef<CodeEditorHandle | null>(null);
   const previewScrollAnchorRef = useRef<CodeScrollAnchor | undefined>(undefined);
-  /** 脏内容离开时暂存的动作：放弃 / 保存并继续后再执行。 */
-  const pendingLeaveRef = useRef<(() => void) | null>(null);
   /** 自己刚写盘的时刻：目录 watch 会回推同一次改动，别把自家保存读成外部改动。 */
   const selfWriteAtRef = useRef(0);
   /** 预览内容落在 panelBody 里：划选工具条容器、全选与右键菜单都按它取范围。 */
@@ -284,14 +292,6 @@ export function FilePanel({ active = true }: { active?: boolean }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, searchablePreview, openFind]);
 
-  // Ctrl+P 打开/重复触发时聚焦搜索框（fileSearchTick 每次触发都递增）
-  useEffect(() => {
-    if (fileSearchTick >= 0) {
-      searchRef.current?.focus();
-      searchRef.current?.select();
-    }
-  }, [fileSearchTick]);
-
   // 搜索防抖（快速打开：主进程递归文件名匹配）
   useEffect(() => {
     if (!rootDir) return;
@@ -365,33 +365,41 @@ export function FilePanel({ active = true }: { active?: boolean }) {
     return editor.isDirty();
   }, []);
 
-  /**
-   * 离开当前编辑（换文件 / 收起预览 / 回文件树 / 退出编辑）：
-   * 有脏内容先把动作挂起，交给确认框决定「放弃」「保存并继续」还是「继续编辑」。
-   */
-  const guardLeave = useCallback(
-    (action: () => void): boolean => {
-      if (!hasUnsavedDraft()) {
-        action();
-        return true;
-      }
-      pendingLeaveRef.current = action;
-      setLeaveOpen(true);
-      return false;
-    },
-    [hasUnsavedDraft],
-  );
-
   /** 退出编辑态、保留预览（不带确认的那一步）。 */
   const dropEditing = useCallback((): void => {
     const target = activePreviewRef.current;
     if (editingRef.current && target?.result.kind === "text") {
       editorRef.current?.resetDocument(toEditorText(target.result.content));
     }
+    editingRef.current = false;
     setEditing(false);
     setDirty(false);
     setExternalChanged(false);
   }, []);
+
+  const leaveGuard = useMemo(
+    () =>
+      createFileLeaveGuard({
+        hasUnsavedDraft,
+        discardDraft: dropEditing,
+        onPrompt: setLeaveOpen,
+      }),
+    [hasUnsavedDraft, dropEditing],
+  );
+  const guardLeave = leaveGuard.request;
+
+  useLayoutEffect(() => {
+    registerLeaveGuard((action) =>
+      guardLeave(() => {
+        dropEditing();
+        action();
+      }),
+    );
+    return () => {
+      registerLeaveGuard(null);
+      leaveGuard.cancel();
+    };
+  }, [registerLeaveGuard, guardLeave, dropEditing, leaveGuard]);
 
   // 项目切换后浏览历史整体失效；有脏草稿时必须先确认再清掉旧预览
   useEffect(() => {
@@ -402,12 +410,12 @@ export function FilePanel({ active = true }: { active?: boolean }) {
     setHistory(emptyPreviewHistory);
 
     if (editingRef.current && hasUnsavedDraft()) {
-      pendingLeaveRef.current = () => {
+      leaveGuard.cancel();
+      guardLeave(() => {
         dropEditing();
         setPreview(null);
         setExternalChanged(false);
-      };
-      setLeaveOpen(true);
+      });
       return;
     }
 
@@ -415,11 +423,11 @@ export function FilePanel({ active = true }: { active?: boolean }) {
     setDirty(false);
     setExternalChanged(false);
     setPreview(null);
-  }, [rootKey, dropEditing, hasUnsavedDraft]);
+  }, [rootKey, dropEditing, hasUnsavedDraft, guardLeave, leaveGuard]);
 
   /** 保存草稿。 */
   const saveDraft = useCallback(
-    async (force = false): Promise<boolean> => {
+    async (force = false): Promise<boolean | "conflict"> => {
       const editor = editorRef.current;
       const target = activePreviewRef.current;
       if (
@@ -443,7 +451,7 @@ export function FilePanel({ active = true }: { active?: boolean }) {
         });
         if (result.status === "conflict") {
           setConflictOpen(true);
-          return false;
+          return "conflict";
         }
         selfWriteAtRef.current = Date.now();
         if (editorRef.current !== editor) return false;
@@ -687,6 +695,25 @@ export function FilePanel({ active = true }: { active?: boolean }) {
     setHistory(emptyPreviewHistory);
     dropEditing();
   }, [dropEditing]);
+
+  // 消费命令 tick 后再改变预览；取消确认不会因组件重渲染重放同一次 Ctrl+P。
+  useEffect(() => {
+    if (!active || fileSearchTick === lastSearchTickRef.current) return;
+    lastSearchTickRef.current = fileSearchTick;
+    const showSearch = (): void => {
+      if (!openBesideTreeRef.current) closePreview();
+      setSearchFocusTick((tick) => tick + 1);
+    };
+    if (openBesideTreeRef.current) showSearch();
+    else guardLeave(showSearch);
+  }, [active, fileSearchTick, closePreview, guardLeave]);
+
+  // 预览关闭后的下一次提交才有搜索框；后台确认框也不能被这次聚焦打断。
+  useLayoutEffect(() => {
+    if (!active || leaveOpen || searchFocusTick === 0) return;
+    searchRef.current?.focus();
+    searchRef.current?.select();
+  }, [active, leaveOpen, searchFocusTick]);
 
   /** 多命中时退回快速打开列表，不瞎开第一个。 */
   const showSearchMatches = useCallback(
@@ -1272,24 +1299,11 @@ export function FilePanel({ active = true }: { active?: boolean }) {
         cancelLabel={t("panels.files.keepEditing")}
         tone="danger"
         busy={saveBusy}
-        onConfirm={() => {
-          const action = pendingLeaveRef.current;
-          pendingLeaveRef.current = null;
-          setLeaveOpen(false);
-          dropEditing();
-          action?.();
-        }}
-        onSecondary={() => {
-          const action = pendingLeaveRef.current;
-          pendingLeaveRef.current = null;
-          setLeaveOpen(false);
-          void saveDraft().then((saved) => {
-            if (saved && action) guardLeave(action);
-          });
-        }}
+        onConfirm={leaveGuard.discard}
+        onSecondary={() => void leaveGuard.save(() => saveDraft())}
         onCancel={() => {
-          pendingLeaveRef.current = null;
-          setLeaveOpen(false);
+          leaveGuard.cancel();
+          openSidebarTab("files");
         }}
       />
       <ConfirmDialog
@@ -1302,10 +1316,17 @@ export function FilePanel({ active = true }: { active?: boolean }) {
         busy={saveBusy}
         onConfirm={() => {
           setConflictOpen(false);
-          void saveDraft(true);
+          if (leaveGuard.isPending()) void leaveGuard.save(() => saveDraft(true));
+          else void saveDraft(true);
         }}
-        onSecondary={() => void reloadFromDisk()}
-        onCancel={() => setConflictOpen(false)}
+        onSecondary={() => {
+          leaveGuard.cancel();
+          void reloadFromDisk();
+        }}
+        onCancel={() => {
+          leaveGuard.cancel();
+          setConflictOpen(false);
+        }}
       />
     </>
   );

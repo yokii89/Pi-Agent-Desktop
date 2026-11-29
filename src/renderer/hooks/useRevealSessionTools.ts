@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useSessionMeta } from "../stores/sessionStore";
-import type { AssistantBlock } from "../stores/sessionTranscript";
 import { useSessionToolReveal } from "../stores/sessionToolReveal";
+import type { AssistantBlock } from "../stores/sessionTranscript";
 
 /** Expand only after an explicit source-navigation request for this session and tool. */
 export function useRevealSessionTools(

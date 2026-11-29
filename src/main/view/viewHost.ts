@@ -1100,7 +1100,10 @@ export function reportViewLayout(viewId: string, width: unknown, height?: unknow
 
 /** 渲染层用户事件 → 对应连接上的 Client；dismiss 会同步销毁视图。 */
 /** Resolve diagnostics against the live authenticated owner, never renderer-supplied PIDs or paths. */
-export function getBashJobContext(viewId: string, jobId: string): {
+export function getBashJobContext(
+  viewId: string,
+  jobId: string,
+): {
   sessionId: string;
   job: import("../../shared/view").ViewBashJob;
 } {

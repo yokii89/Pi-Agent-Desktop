@@ -4,6 +4,7 @@ import { useT } from "../../../hooks/useT";
 import { useReviewStore } from "../../../stores/reviewStore";
 import { parseUnifiedDiff } from "../../../stores/toolPayload";
 import { useUiStore } from "../../../stores/uiStore";
+import { findChangeFocus } from "../../../utils/reviewFocus";
 import { FileLink } from "../FileLink";
 import styles from "./DiffResult.module.css";
 
@@ -23,24 +24,21 @@ export function DiffResult({
 }) {
   const t = useT();
   const [showAll, setShowAll] = useState(false);
-  const { changes, selectChange, phase } = useReviewStore();
+  const { changes, lastRound, repoRoot, cwd, focusChange, phase } = useReviewStore();
   const { openReview, showToast } = useUiStore();
   const hunks = useMemo(() => parseUnifiedDiff(diff), [diff]);
 
   const openInReview = () => {
-    const normalized = path.replace(/\\/g, "/");
-    const hit = changes.find(
-      (change) => change.path === normalized || change.path.endsWith(normalized),
-    );
+    const hit = findChangeFocus(path, lastRound, changes, repoRoot, cwd, "cwd");
     if (!hit) {
       showToast(t("session.review.fileNotFound"));
       return;
     }
+    focusChange(hit);
     openReview();
-    selectChange(hit);
   };
 
-  const reviewDisabled = phase !== "ready" || changes.length === 0;
+  const reviewDisabled = phase !== "ready" || (changes.length === 0 && lastRound.length === 0);
   const openTitle = reviewDisabled ? t("session.review.noChanges") : t("session.review.openIn");
 
   if (hunks.length === 0) {

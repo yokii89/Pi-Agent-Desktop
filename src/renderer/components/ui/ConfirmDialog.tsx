@@ -19,6 +19,8 @@ export interface ConfirmDialogProps {
   tone?: ConfirmTone;
   /** 确认操作进行中：禁用关闭与按钮。 */
   busy?: boolean;
+  /** 仅禁用确认，仍允许取消（例如前置核对尚未完成或失败）。 */
+  confirmDisabled?: boolean;
   /** busy 时确认按钮文案，默认与 confirmLabel 相同。 */
   busyLabel?: string;
   /**
@@ -49,6 +51,7 @@ export function ConfirmDialog({
   cancelLabel,
   tone = "default",
   busy = false,
+  confirmDisabled = false,
   busyLabel,
   nested = false,
   secondaryLabel,
@@ -66,9 +69,9 @@ export function ConfirmDialog({
   // 破坏性操作默认焦点在取消，降低误触
   useEffect(() => {
     if (!open) return;
-    const target = tone === "danger" ? cancelRef.current : confirmRef.current;
+    const target = tone === "danger" || confirmDisabled ? cancelRef.current : confirmRef.current;
     target?.focus();
-  }, [open, tone]);
+  }, [open, tone, confirmDisabled]);
 
   const handleCancel = (): void => {
     if (busy) return;
@@ -104,9 +107,9 @@ export function ConfirmDialog({
           <Button
             ref={confirmRef}
             variant={tone === "danger" ? "danger" : "primary"}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={() => {
-              if (busy) return;
+              if (busy || confirmDisabled) return;
               onConfirm();
             }}
           >

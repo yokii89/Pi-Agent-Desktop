@@ -8,8 +8,8 @@ import {
   CircleNotch,
   Copy,
   DownloadSimple,
-  Info,
   FolderOpen,
+  Info,
   LinkBreak,
   ListBullets,
   LockSimple,
@@ -99,8 +99,7 @@ export function BashWorkspaceView({
   const stopping = job !== undefined && node.stoppingJobId === job.id;
   const canStop =
     ready &&
-    (job.status === "running" ||
-      (job.status === "orphaned" && job.processState === "alive")) &&
+    (job.status === "running" || (job.status === "orphaned" && job.processState === "alive")) &&
     !stopping &&
     Boolean(node.stopActionId) &&
     bridge.actions?.some((action) => action.id === node.stopActionId && !action.disabled) === true;

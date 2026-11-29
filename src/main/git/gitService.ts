@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { t } from "../../shared/i18n";
 import type {
   GitBranchesResult,
   GitBranchInfo,
@@ -34,6 +35,7 @@ import type {
 } from "../../shared/ipc";
 import { readToken } from "../github/authStore";
 import { fetchGitHubAuthorAvatars, parseGitHubRepo } from "./gitAvatar";
+import { assertRollbackPath, writeRollbackFile } from "./gitRollbackFile";
 
 /**
  * Git 审查数据层（docs/design/04）：
@@ -327,14 +329,14 @@ async function countUntrackedLines(
   }
 }
 
-/** 读取当前 HEAD OID；无 HEAD（空仓库）返回 null。 */
+/** 读取当前 HEAD OID；空仓库（无 HEAD）返回 null。 */
 async function resolveHeadOid(repoRoot: string): Promise<string | null> {
-  try {
-    const oid = (await runGit(repoRoot, ["rev-parse", "HEAD"])).trim();
-    return oid || null;
-  } catch {
-    return null;
-  }
+  const oid = (
+    await runGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+      allowedExitCodes: [1],
+    })
+  ).trim();
+  return oid || null;
 }
 
 /** 以真实内容比较两端工作区快照；不依赖相对 HEAD 的状态或增删行数指纹。 */
@@ -379,8 +381,16 @@ async function getSnapshotChanges(
  * 指定轮前 tree 时附带两端工作区快照之间的差异，真实 index / HEAD 全程不变。
  * cwd 不是 git 仓库时返回 repoRoot=null（非错误）。
  */
-export async function getChanges(cwd: string, beforeTreeOid?: string): Promise<GitStatusResult> {
+export async function getChanges(
+  cwd: string,
+  beforeTreeOid?: string,
+  afterTreeOid?: string,
+): Promise<GitStatusResult> {
+  if (afterTreeOid !== undefined && beforeTreeOid === undefined) {
+    throw new GitError("无效的快照标识");
+  }
   if (beforeTreeOid !== undefined) assertTreeOid(beforeTreeOid);
+  if (afterTreeOid !== undefined) assertTreeOid(afterTreeOid);
   const repoRoot = await resolveRepoRoot(cwd);
   if (!repoRoot) return { repoRoot: null, changes: [], headOid: null };
 
@@ -426,13 +436,17 @@ export async function getChanges(cwd: string, beforeTreeOid?: string): Promise<G
   );
 
   if (beforeTreeOid !== undefined) {
-    const snapshot = await createSnapshot(repoRoot);
-    if (!snapshot.treeOid) throw new GitError("工作区快照不可用");
+    let snapshotAfter = afterTreeOid;
+    if (snapshotAfter === undefined) {
+      const snapshot = await createSnapshot(repoRoot);
+      if (!snapshot.treeOid) throw new GitError("工作区快照不可用");
+      snapshotAfter = snapshot.treeOid;
+    }
     return {
       repoRoot,
       changes,
-      headOid: snapshot.headOid,
-      snapshotChanges: await getSnapshotChanges(repoRoot, beforeTreeOid, snapshot.treeOid, changes),
+      headOid,
+      snapshotChanges: await getSnapshotChanges(repoRoot, beforeTreeOid, snapshotAfter, changes),
     };
   }
   return { repoRoot, changes, headOid };
@@ -443,10 +457,25 @@ export async function getChanges(cwd: string, beforeTreeOid?: string): Promise<G
  * untracked 用 `diff --no-index /dev/null`；rename 需同时传新写路径以便 git 配对。
  */
 export async function getFileDiff(cwd: string, req: GitDiffRequest): Promise<GitFileDiff> {
+  if (!["staged", "unstaged", "untracked"].includes(req.layer)) {
+    throw new GitError(t("ui.review.invalidDiffRequest"));
+  }
+  if (req.snapshot !== undefined) {
+    if (!req.snapshot || typeof req.snapshot !== "object") {
+      throw new GitError("无效的快照标识");
+    }
+    assertTreeOid(req.snapshot.before);
+    assertTreeOid(req.snapshot.after);
+  }
   const repoRoot = await resolveRepoRoot(cwd);
   if (!repoRoot) throw new GitError("当前目录不是 Git 仓库");
 
-  const pathspecs = req.oldPath ? [req.path, req.oldPath] : [req.path];
+  const pathspecs = [
+    req.path,
+    ...(req.oldPath !== undefined && req.oldPath !== null ? [req.oldPath] : []),
+  ];
+  for (const pathspec of pathspecs) resolveRepoPath(repoRoot, pathspec);
+  const absolutePath = resolveRepoPath(repoRoot, req.path);
   let output: string;
   if (req.snapshot) {
     assertTreeOid(req.snapshot.before);
@@ -468,6 +497,7 @@ export async function getFileDiff(cwd: string, req: GitDiffRequest): Promise<Git
     output = await runGit(
       repoRoot,
       [
+        "--literal-pathspecs",
         "diff",
         "--no-index",
         "--no-color",
@@ -476,12 +506,13 @@ export async function getFileDiff(cwd: string, req: GitDiffRequest): Promise<Git
         "--unified=3",
         "--",
         "/dev/null",
-        path.join(repoRoot, req.path),
+        absolutePath,
       ],
       { allowedExitCodes: [1] },
     );
   } else if (req.layer === "staged") {
     output = await runGit(repoRoot, [
+      "--literal-pathspecs",
       "diff",
       "--cached",
       "--no-color",
@@ -494,6 +525,7 @@ export async function getFileDiff(cwd: string, req: GitDiffRequest): Promise<Git
     ]);
   } else {
     output = await runGit(repoRoot, [
+      "--literal-pathspecs",
       "diff",
       "--no-color",
       "--no-ext-diff",
@@ -547,10 +579,6 @@ export function parseUnifiedDiff(
     }
     const hunkMatch = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (hunkMatch) {
-      if (contentLines >= MAX_DIFF_LINES) {
-        diff.truncated = true;
-        break;
-      }
       current = { header: line, lines: [] };
       diff.hunks.push(current);
       oldLine = Number.parseInt(hunkMatch[1], 10);
@@ -558,6 +586,14 @@ export function parseUnifiedDiff(
       continue;
     }
     if (!current || diff.conflicted) continue;
+    if (line.startsWith("\\ No newline at end of file")) {
+      const previous = current.lines.at(-1);
+      if (previous) {
+        previous.noNewline = true;
+        delete previous.lineEnding;
+      }
+      continue;
+    }
     if (line.startsWith("\\")) continue;
     let kind: GitDiffLine["kind"];
     if (line.startsWith("+")) kind = "add";
@@ -565,31 +601,49 @@ export function parseUnifiedDiff(
     else if (line.startsWith(" ")) kind = "context";
     else continue; // 头部行（diff --git / index / --- / +++ 等）只出现在首个 hunk 之前
 
+    if (contentLines >= MAX_DIFF_LINES) {
+      diff.truncated = true;
+      break;
+    }
     const entry: GitDiffLine = {
       kind,
       text: line.slice(1),
       oldLine: kind === "add" ? null : oldLine,
       newLine: kind === "del" ? null : newLine,
+      lineEnding: rawLine.endsWith("\r") ? "crlf" : "lf",
     };
     if (kind !== "add") oldLine += 1;
     if (kind !== "del") newLine += 1;
     current.lines.push(entry);
     contentLines += 1;
-    if (contentLines >= MAX_DIFF_LINES) {
-      diff.truncated = true;
-      break;
-    }
   }
 
+  diff.hunks = diff.hunks.filter((hunk) => hunk.lines.length > 0);
   if (diff.binary || diff.conflicted) diff.hunks = [];
   return diff;
 }
 
 /** 仓库相对路径 → 绝对路径，并拒绝越出仓库根（防 `..` / 绝对路径注入）。 */
 function resolveRepoPath(repoRoot: string, relPath: string): string {
-  const abs = path.resolve(repoRoot, relPath);
+  if (
+    typeof relPath !== "string" ||
+    !relPath ||
+    relPath.includes("\0") ||
+    path.posix.isAbsolute(relPath) ||
+    path.win32.isAbsolute(relPath) ||
+    /^[a-z]:/i.test(relPath)
+  ) {
+    throw new GitError(`非法路径：${relPath}`);
+  }
   const root = path.resolve(repoRoot);
-  if (abs !== root && !abs.startsWith(root + path.sep)) {
+  const abs = path.resolve(root, relPath.replace(/\\/g, "/"));
+  const relative = path.relative(root, abs);
+  if (
+    !relative ||
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
     throw new GitError(`非法路径：${relPath}`);
   }
   return abs;
@@ -597,7 +651,7 @@ function resolveRepoPath(repoRoot: string, relPath: string): string {
 
 /** 校验 tree OID 格式（hex），避免拼进 git 参数被当成路径/选项。 */
 function assertTreeOid(treeOid: string): void {
-  if (!/^[0-9a-f]{7,64}$/i.test(treeOid)) {
+  if (typeof treeOid !== "string" || !/^[0-9a-f]{7,64}$/i.test(treeOid)) {
     throw new GitError("无效的快照标识");
   }
 }
@@ -657,6 +711,46 @@ export async function createSnapshot(cwd: string): Promise<GitSnapshotResult> {
   }
 }
 
+/** 一次读取字面路径对应的普通文件，树/对象读取失败必须向上传递。 */
+async function snapshotBlobs(
+  repoRoot: string,
+  treeOid: string,
+  paths: string[],
+): Promise<Map<string, string>> {
+  const entries = await runGit(repoRoot, [
+    "--literal-pathspecs",
+    "ls-tree",
+    "-r",
+    "-z",
+    "--full-tree",
+    treeOid,
+    "--",
+    ...paths,
+  ]);
+  const blobs = new Map<string, string>();
+  for (const entry of entries.split("\0")) {
+    const match = /^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+    if (!match) continue;
+    if (match[2] !== "blob" || !["100644", "100755"].includes(match[1])) {
+      throw new GitError(t("ui.rollback.unsupportedPath", { path: match[4] }));
+    }
+    blobs.set(match[4], match[3]);
+  }
+  return blobs;
+}
+
+async function worktreeOid(repoRoot: string, relPath: string): Promise<string | null> {
+  const abs = resolveRepoPath(repoRoot, relPath);
+  await assertRollbackPath(repoRoot, abs);
+  try {
+    await fs.promises.lstat(abs);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  return (await runGit(repoRoot, ["hash-object", "--path", relPath, "--", relPath])).trim();
+}
+
 /**
  * 将 paths 还原到快照时刻的文件内容。
  * - 快照中存在 → 从 tree blob 写回工作区（不动 index，保留用户已有暂存）
@@ -670,38 +764,57 @@ export async function rollbackToSnapshot(
   const repoRoot = await resolveRepoRoot(cwd);
   if (!repoRoot) throw new GitError("当前目录不是 Git 仓库");
   assertTreeOid(req.treeOid);
+  if (req.expectedHeadOid !== null) {
+    if (typeof req.expectedHeadOid !== "string") throw new GitError("无效的快照标识");
+    assertTreeOid(req.expectedHeadOid);
+  }
 
   let restored = 0;
   let deleted = 0;
-  // 去重：rename 新旧路径、同文件多层变更只处理一次
-  const uniquePaths = [...new Set(req.paths.filter((p) => typeof p === "string" && p.length > 0))];
+  // 路径先归一，避免 ./a.txt 与树中的 a.txt 失配而被误判成新文件。
+  const uniquePaths = [
+    ...new Set(
+      req.paths.map((relPath) =>
+        path.relative(repoRoot, resolveRepoPath(repoRoot, relPath)).split(path.sep).join("/"),
+      ),
+    ),
+  ];
   const targets = uniquePaths.map((relPath) => ({
     relPath,
     abs: resolveRepoPath(repoRoot, relPath),
   }));
-  // 一次确认 tree 与路径存在性。读取 blob 失败必须报错，不能被误判为「本轮新建」而删除。
-  const entries = await runGit(repoRoot, [
-    "--literal-pathspecs",
-    "ls-tree",
-    "-r",
-    "-z",
-    "--full-tree",
-    req.treeOid,
-    "--",
-    ...uniquePaths,
-  ]);
-  const blobs = new Map<string, string>();
-  for (const entry of entries.split("\0")) {
-    const match = /^\d+ blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
-    if (match) blobs.set(match[2], match[1]);
+  for (const { abs } of targets) await assertRollbackPath(repoRoot, abs);
+  const blobs = await snapshotBlobs(repoRoot, req.treeOid, uniquePaths);
+  const expected = req.expectedWorktree === undefined ? null : new Map<string, string | null>();
+  if (expected) {
+    if (!Array.isArray(req.expectedWorktree)) throw new GitError("参数不完整");
+    for (const entry of req.expectedWorktree) {
+      if (!entry || typeof entry.path !== "string") throw new GitError("参数不完整");
+      if (entry.oid !== null) assertTreeOid(entry.oid);
+      expected.set(entry.path, entry.oid);
+    }
+    if (expected.size !== targets.length || targets.some(({ relPath }) => !expected.has(relPath))) {
+      throw new GitError("参数不完整");
+    }
+  }
+  const verifyTarget = async (relPath: string): Promise<void> => {
+    if (expected && (await worktreeOid(repoRoot, relPath)) !== expected.get(relPath)) {
+      throw new GitError(t("ui.rollback.worktreeChanged"));
+    }
+  };
+  for (const { relPath } of targets) await verifyTarget(relPath);
+  // 确认后仍可能发生外部提交：必须在任何写盘之前重新核对 HEAD。
+  if ((await resolveHeadOid(repoRoot)) !== req.expectedHeadOid) {
+    throw new GitError(t("ui.rollback.block.committed"));
   }
 
   for (const { relPath, abs } of targets) {
+    await assertRollbackPath(repoRoot, abs);
+    await verifyTarget(relPath);
     const oid = blobs.get(relPath);
-    if (oid) {
+    if (oid !== undefined) {
       const blob = await runGitBuffer(repoRoot, ["cat-file", "blob", oid]);
-      await fs.promises.mkdir(path.dirname(abs), { recursive: true });
-      await fs.promises.writeFile(abs, blob);
+      await writeRollbackFile(repoRoot, abs, blob, () => verifyTarget(relPath));
       restored += 1;
       continue;
     }
@@ -720,8 +833,8 @@ export async function rollbackToSnapshot(
         await fs.promises.rmdir(dir).catch(() => undefined);
         dir = path.dirname(dir);
       }
-    } catch {
-      // 文件已不存在：无需删除
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
   }
 
@@ -740,48 +853,20 @@ export async function compareWorktreeToSnapshot(
   if (!repoRoot) throw new GitError("当前目录不是 Git 仓库");
   assertTreeOid(req.treeOid);
 
-  const uniquePaths = [...new Set(req.paths.filter((p) => typeof p === "string" && p.length > 0))];
+  const uniquePaths = [...new Set(req.paths)];
+  for (const relPath of uniquePaths) resolveRepoPath(repoRoot, relPath);
+  const blobs = await snapshotBlobs(repoRoot, req.treeOid, uniquePaths);
   const items: GitCompareItem[] = [];
-
   for (const relPath of uniquePaths) {
-    let inSnapshot = false;
-    let snapshotOid: string | null = null;
-    try {
-      snapshotOid =
-        (await runGit(repoRoot, ["rev-parse", `${req.treeOid}:${relPath}`])).trim() || null;
-      inSnapshot = snapshotOid !== null;
-    } catch {
-      inSnapshot = false;
-      snapshotOid = null;
-    }
-
-    let inWorktree = false;
-    let worktreeOid: string | null = null;
-    try {
-      const abs = resolveRepoPath(repoRoot, relPath);
-      const stat = await fs.promises.lstat(abs);
-      if (stat.isFile()) {
-        inWorktree = true;
-        // --path：按与 snapshot `add` 相同的 clean filter 哈希，避免 CRLF 导致全量误报冲突
-        worktreeOid =
-          (await runGit(repoRoot, ["hash-object", "--path", relPath, "--", relPath])).trim() ||
-          null;
-      }
-    } catch {
-      inWorktree = false;
-      worktreeOid = null;
-    }
-
-    let differs = false;
-    if (inSnapshot && inWorktree) {
-      differs = Boolean(snapshotOid && worktreeOid && snapshotOid !== worktreeOid);
-      // 有一侧 hash 失败时保守视为不同，避免漏报冲突
-      if (inSnapshot && inWorktree && (!snapshotOid || !worktreeOid)) differs = true;
-    } else {
-      differs = inSnapshot !== inWorktree;
-    }
-
-    items.push({ path: relPath, inSnapshot, inWorktree, differs });
+    const snapshotOid = blobs.get(relPath) ?? null;
+    const currentOid = await worktreeOid(repoRoot, relPath);
+    items.push({
+      path: relPath,
+      inSnapshot: snapshotOid !== null,
+      inWorktree: currentOid !== null,
+      worktreeOid: currentOid,
+      differs: snapshotOid !== currentOid,
+    });
   }
 
   return { items };

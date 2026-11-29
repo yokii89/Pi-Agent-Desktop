@@ -10,6 +10,7 @@ import {
   useExtensionViewStore,
 } from "../../stores/extensionViewStore";
 import { useSessionEntries, useSessionMeta } from "../../stores/sessionStore";
+import { completeSessionToolReveal, useSessionToolReveal } from "../../stores/sessionToolReveal";
 import {
   type AssistantBlock,
   findRetrySurfaceId,
@@ -18,7 +19,6 @@ import {
   type SnapshotEntry,
 } from "../../stores/sessionTranscript";
 import { useUiStore } from "../../stores/uiStore";
-import { completeSessionToolReveal, useSessionToolReveal } from "../../stores/sessionToolReveal";
 import { prefersReducedMotion } from "../../utils/animation";
 import { NAV_MOTION } from "../../utils/motionTokens";
 import { StreamMount } from "../ExtensionView/StreamMount";
@@ -127,21 +127,24 @@ export function SessionView() {
     if (!reveal || reveal.sessionId !== activeSessionId || !scroll) return;
     // Leave follow mode before expanding nested groups, or their height changes pull us to the end.
     jumpToOffset(scroll.scrollTop, "auto");
-    const timer = setTimeout(() => {
-      const target = Array.from(scroll.querySelectorAll<HTMLElement>("[data-tool-call-id]")).find(
-        (element) => element.dataset.toolCallId === reveal.toolCallId,
-      );
-      if (target) {
-        const offset =
-          scroll.scrollTop +
-          target.getBoundingClientRect().top -
-          scroll.getBoundingClientRect().top -
-          scroll.clientHeight / 3;
-        jumpToOffset(offset, prefersReducedMotion() ? "auto" : "smooth");
-        target.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
-      }
-      completeSessionToolReveal(reveal.revision);
-    }, prefersReducedMotion() ? 0 : NAV_MOTION.collapseEnter * 3000);
+    const timer = setTimeout(
+      () => {
+        const target = Array.from(scroll.querySelectorAll<HTMLElement>("[data-tool-call-id]")).find(
+          (element) => element.dataset.toolCallId === reveal.toolCallId,
+        );
+        if (target) {
+          const offset =
+            scroll.scrollTop +
+            target.getBoundingClientRect().top -
+            scroll.getBoundingClientRect().top -
+            scroll.clientHeight / 3;
+          jumpToOffset(offset, prefersReducedMotion() ? "auto" : "smooth");
+          target.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+        }
+        completeSessionToolReveal(reveal.revision);
+      },
+      prefersReducedMotion() ? 0 : NAV_MOTION.collapseEnter * 3000,
+    );
     return () => clearTimeout(timer);
   }, [reveal, activeSessionId, jumpToOffset]);
   const showSkeleton = switchingTo !== null && !transcriptReady;

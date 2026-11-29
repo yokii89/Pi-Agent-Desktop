@@ -47,22 +47,27 @@ export function RollbackLastRoundDialog({
   const conflictDelete = inspect?.conflictDelete ?? [];
   const hasConflict = conflictOverwrite.length > 0 || conflictDelete.length > 0;
   const loading = inspect?.loading === true;
-  const dialogBusy = busy || loading;
+  const error = inspect?.error;
 
   return (
     <ConfirmDialog
       open={open}
       title={t("ui.rollback.title")}
       tone="danger"
-      confirmLabel={t("ui.rollback.confirm")}
-      busy={dialogBusy}
-      busyLabel={loading && !busy ? t("ui.rollback.checking") : t("ui.rollback.undoing")}
+      confirmLabel={t(loading ? "ui.rollback.checking" : "ui.rollback.confirm")}
+      busy={busy}
+      confirmDisabled={!inspect || loading || !!error}
+      busyLabel={t("ui.rollback.undoing")}
       onCancel={onCancel}
       onConfirm={onConfirm}
       message={
         <div className={styles.message}>
           {loading ? (
             <p className={styles.lead}>{t("ui.rollback.checkingLead")}</p>
+          ) : error ? (
+            <p className={styles.risk} role="alert">
+              {error}
+            </p>
           ) : (
             <>
               <p className={styles.lead}>{t("ui.rollback.lead", { count: total })}</p>

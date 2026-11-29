@@ -1,8 +1,8 @@
 import { ipcMain } from "electron";
+import type { BashJobRequest } from "../../shared/bashWorkspace";
 import type { IpcResult } from "../../shared/ipc";
 import type { ViewEvent } from "../../shared/view";
 import { VIEW_IPC } from "../../shared/view";
-import type { BashJobRequest } from "../../shared/bashWorkspace";
 import { envelope, envelopeAsync } from "../ipc/envelope";
 import { getMainWindow } from "../window/createMainWindow";
 import { bashJobAccess } from "./viewBashServices";

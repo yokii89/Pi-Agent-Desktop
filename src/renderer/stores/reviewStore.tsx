@@ -20,11 +20,17 @@ import { sessionService } from "../services/sessionService";
 import type { ChangeFocusHit } from "../utils/reviewFocus";
 import { createReviewRefreshScheduler } from "../utils/reviewRefreshScheduler";
 import {
+  type ReviewRollbackPlan,
+  ReviewRoundState,
+  selectedVisibleChange,
+} from "../utils/reviewRoundState";
+import {
   emptyRollbackInspect,
+  inspectRollbackPlan,
   type RollbackBlockReason,
   type RollbackInspect,
   rollbackBlockReasonText,
-  rollbackTargetPaths,
+  rollbackInspectionChanged,
 } from "../utils/rollbackLastRound";
 import { useSessionMeta } from "./sessionStore";
 
@@ -123,25 +129,12 @@ interface ReviewStoreValue {
   /** 回滚进行中。 */
   rollingBack: boolean;
   /**
-   * 将上一轮 Agent 触碰过的文件还原到任务开始前的快照：
-   * 快照中存在的写回内容，快照中不存在的（本轮新建）删除。
-   */
-  rollbackLastRound: () => Promise<{
-    restored: number;
-    deleted: number;
-  } | null>;
-  /**
-   * 撤销确认前核对：还原/删除分类 + 轮末之后手工修改的冲突路径。
-   * 供 FileEditsSummary 与审查浮窗（ReviewWindow/ChangesPane）共用确认框。
-   */
-  inspectRollback: () => Promise<RollbackInspect>;
-  /**
    * 回滚确认弹窗（状态提升：全局快捷键与两处按钮触发同一确认流）。
    * requestRollbackPrompt 打开弹窗并异步核对；confirm 执行回滚并收起。
    */
   rollbackPromptOpen: boolean;
   rollbackPromptInspect: RollbackInspect | null;
-  requestRollbackPrompt: () => void;
+  requestRollbackPrompt: (targets?: GitChange[]) => void;
   dismissRollbackPrompt: () => void;
   confirmRollbackPrompt: () => Promise<{ restored: number; deleted: number } | null>;
   /** 写操作进行中（暂存/取消暂存/丢弃/提交/推送）。 */
@@ -150,7 +143,7 @@ interface ReviewStoreValue {
   stageChanges: (targets: GitChange[]) => Promise<void>;
   /** 取消暂存指定变更。 */
   unstageChanges: (targets: GitChange[]) => Promise<void>;
-  /** 丢弃指定变更；快照条目只还原本轮，普通条目丢弃工作区改动。 */
+  /** 丢弃普通工作区变更；快照条目必须走统一撤销确认。 */
   discardChanges: (targets: GitChange[]) => Promise<GitDiscardResult>;
   /** 提交已暂存改动（手写提交信息）。 */
   commit: (message: string) => Promise<GitCommitResult>;
@@ -177,15 +170,15 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   const [reviewView, setReviewView] = useState<ReviewView>("changes");
   const [graphRefreshSeq, setGraphRefreshSeq] = useState(0);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  /** agent 一轮开始前的工作区快照 tree OID；null = 本轮无法回滚。 */
-  const [preRoundTreeOid, setPreRoundTreeOid] = useState<string | null>(null);
-  const preRoundTreeOidRef = useRef<string | null>(null);
+  const [roundReady, setRoundReady] = useState(false);
+  const roundRef = useRef(new ReviewRoundState());
   const [rollingBack, setRollingBack] = useState(false);
   const [rollbackPromptOpen, setRollbackPromptOpen] = useState(false);
   const [rollbackPromptInspect, setRollbackPromptInspect] = useState<RollbackInspect | null>(null);
-  /** 弹窗打开时归属的会话：确认前校验，防止弹窗打开期间切换会话后回滚错仓库。 */
-  const rollbackPromptSessionIdRef = useRef<string | null>(null);
-  const rollbackPromptRoundSeqRef = useRef(0);
+  const rollbackPromptRef = useRef<ReviewRollbackPlan | null>(null);
+  const rollbackPromptInspectRef = useRef<RollbackInspect | null>(null);
+  const promptSeqRef = useRef(0);
+  const mutationBusyRef = useRef(false);
   /** Git 写操作进行中（暂存/取消暂存/丢弃/提交/推送）。 */
   const [writing, setWriting] = useState(false);
   /** clearRollbackState 记录的原因；canRollback 时覆盖为 ready。 */
@@ -193,28 +186,21 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
 
   const cwdRef = useRef<string | null>(sessionWorkingDir);
   cwdRef.current = sessionWorkingDir;
-  /** 本轮是否已锚定（agent_start 后、清理前）。 */
-  const roundActiveRef = useRef(false);
-  const roundSettledRef = useRef(false);
-  /** 锚定时的 HEAD；与当前 HEAD 不同说明已提交。 */
-  const roundHeadRef = useRef<string | null>(null);
-  /** 本轮 agent 结束时的工作区快照；用于撤销前冲突检测（轮末后手工修改）。 */
-  const roundEndTreeOidRef = useRef<string | null>(null);
-  const roundEndSeqRef = useRef(0);
-  /** 在途快照序号：换目录/新轮次后丢弃旧结果。 */
-  const snapshotSeqRef = useRef(0);
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
   const lastUpdatedRef = useRef<number | null>(null);
   const seqRef = useRef(0);
   const refreshSchedulerRef = useRef<ReturnType<typeof createReviewRefreshScheduler> | null>(null);
 
   /** 作废「上一轮」回滚能力：丢掉快照、HEAD 锚点与本轮差异。 */
   const clearRollbackState = useCallback((reason: RollbackBlockReason = "empty"): void => {
-    roundActiveRef.current = false;
-    roundSettledRef.current = false;
-    roundHeadRef.current = null;
-    roundEndTreeOidRef.current = null;
-    preRoundTreeOidRef.current = null;
-    setPreRoundTreeOid(null);
+    roundRef.current.reset(cwdRef.current, activeSessionIdRef.current);
+    promptSeqRef.current += 1;
+    rollbackPromptRef.current = null;
+    rollbackPromptInspectRef.current = null;
+    setRollbackPromptOpen(false);
+    setRollbackPromptInspect(null);
+    setRoundReady(false);
     setLastRound([]);
     setStoredBlockReason(reason);
   }, []);
@@ -240,14 +226,14 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       setChangesVersion((v) => v + 1);
 
       // 用户（或 agent）已提交：HEAD 相对本轮锚点变了 → 回滚语义失效，立刻清理
-      if (
-        roundActiveRef.current &&
-        preRoundTreeOidRef.current !== null &&
-        result.headOid !== roundHeadRef.current
-      ) {
+      const round = roundRef.current;
+      const baseline = round.baseline;
+      if (baseline && result.headOid !== baseline.expectedHeadOid) {
         clearRollbackState("committed");
-      } else if (roundActiveRef.current) {
-        setLastRound(result.snapshotChanges ?? []);
+      } else if (baseline) {
+        const roundChanges = round.applyChanges(round.version, result.snapshotChanges ?? []);
+        if (roundChanges) setLastRound(roundChanges);
+        setRoundReady(true);
       }
 
       // 本轮可能把文件改回 HEAD；这类条目仅存在于快照差异中，仍须保留选中详情。
@@ -265,22 +251,35 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     const cwd = cwdRef.current;
     if (!cwd) return;
     const seq = ++seqRef.current;
-    const roundSeq = snapshotSeqRef.current;
-    const beforeTreeOid = preRoundTreeOidRef.current;
+    const roundSeq = roundRef.current.version;
+    const baseline = roundRef.current.baseline;
+    const sessionId = activeSessionIdRef.current;
     setRefreshing(true);
     setPhase((prev) =>
       prev === "ready" || prev === "notRepo" || prev === "error" ? prev : "loading",
     );
     try {
-      const result = await gitService.status(cwd, beforeTreeOid ?? undefined);
-      if (seqRef.current !== seq || snapshotSeqRef.current !== roundSeq) return;
-      if (preRoundTreeOidRef.current !== beforeTreeOid) {
+      const result = await gitService.status(cwd, baseline?.before, baseline?.after);
+      if (
+        seqRef.current !== seq ||
+        roundRef.current.version !== roundSeq ||
+        cwdRef.current !== cwd ||
+        activeSessionIdRef.current !== sessionId
+      )
+        return;
+      if (roundRef.current.baseline?.after !== baseline?.after) {
         setRefreshing(false);
         return;
       }
       applyResult(result);
     } catch (err) {
-      if (seqRef.current !== seq || snapshotSeqRef.current !== roundSeq) return;
+      if (
+        seqRef.current !== seq ||
+        roundRef.current.version !== roundSeq ||
+        cwdRef.current !== cwd ||
+        activeSessionIdRef.current !== sessionId
+      )
+        return;
       setPhase("error");
       setRefreshing(false);
       setError(err instanceof Error ? err.message : String(err));
@@ -303,8 +302,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   // 目录或会话变化都切换回滚域；同一仓库的其他会话不能继承本轮快照。
   useEffect(() => {
     seqRef.current += 1;
-    snapshotSeqRef.current += 1;
-    roundEndSeqRef.current += 1;
+    clearRollbackState(activeSessionId ? "noSnapshot" : "noSession");
     refreshSchedulerRef.current?.reset();
     lastUpdatedRef.current = null;
     setLastUpdated(null);
@@ -320,14 +318,12 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       clearRollbackState("noSession");
       return;
     }
-    clearRollbackState(activeSessionId ? "noSnapshot" : "noSession");
+    setPhase("loading");
     void refresh();
   }, [sessionWorkingDir, activeSessionId, refresh, clearRollbackState]);
 
   // agent 一轮：开始时拍快照（供回滚），工具完成时刷新，收口时锁定轮末快照
   // 仅 active 会话的事件驱动回滚域（多会话：后台 agent 不改变 A 的 canRollback）
-  const activeSessionIdRef = useRef(activeSessionId);
-  activeSessionIdRef.current = activeSessionId;
   useEffect(() => {
     return sessionService.subscribe((message) => {
       if (message.sessionId !== activeSessionIdRef.current) return;
@@ -342,32 +338,34 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
         if (type === "agent_start") {
           const cwd = cwdRef.current;
           if (!cwd) continue;
-          const seq = ++snapshotSeqRef.current;
-          roundEndSeqRef.current += 1;
+          clearRollbackState("noSnapshot");
+          const round = roundRef.current;
+          const version = round.start();
+          const sessionId = activeSessionIdRef.current;
           seqRef.current += 1;
           refreshSchedulerRef.current?.reset();
           setRefreshing(false);
-          setRollbackPromptOpen(false);
-          roundActiveRef.current = true;
-          roundSettledRef.current = false;
-          roundHeadRef.current = null;
-          roundEndTreeOidRef.current = null;
-          preRoundTreeOidRef.current = null;
-          setPreRoundTreeOid(null);
-          setLastRound([]);
-          setStoredBlockReason("noSnapshot");
           void gitService
             .snapshot(cwd)
             .then((result) => {
-              if (snapshotSeqRef.current !== seq || !roundActiveRef.current) return;
-              preRoundTreeOidRef.current = result.treeOid;
-              setPreRoundTreeOid(result.treeOid);
-              roundHeadRef.current = result.headOid;
-              // 极短轮次可能先收口、后拍完轮前快照，补刷才能得到本轮内容差异。
-              if (roundSettledRef.current) scheduleRefresh(0);
+              if (cwdRef.current !== cwd || activeSessionIdRef.current !== sessionId) return;
+              if (!round.capture(version, "before", result)) return;
+              if (!result.treeOid || round.headChanged) {
+                clearRollbackState(round.headChanged ? "committed" : "noSnapshot");
+                return;
+              }
+              if (round.baseline) {
+                seqRef.current += 1;
+                scheduleRefresh(0);
+              }
             })
             .catch((err: unknown) => {
-              if (snapshotSeqRef.current !== seq) return;
+              if (
+                round.version !== version ||
+                cwdRef.current !== cwd ||
+                activeSessionIdRef.current !== sessionId
+              )
+                return;
               clearRollbackState("noSnapshot");
               console.warn("[review] Failed to capture turn snapshot", err);
             });
@@ -382,20 +380,32 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
         // 在它上面切轮会把同一轮的文件编辑截成两段（docs/design/76 §6.3）。
         // 中断轮仍出卡与撤销资格（docs/design/11），不因 aborted 跳过。
         const cwd = cwdRef.current;
-        roundSettledRef.current = true;
-        if (cwd && roundActiveRef.current && !roundEndTreeOidRef.current) {
-          const endSeq = ++roundEndSeqRef.current;
+        const round = roundRef.current;
+        if (cwd && round.settle()) {
+          const version = round.version;
+          const sessionId = activeSessionIdRef.current;
           void gitService
             .snapshot(cwd)
             .then((result) => {
-              if (roundEndSeqRef.current !== endSeq || !roundActiveRef.current) return;
-              if (!result.treeOid) return;
-              if (preRoundTreeOidRef.current !== null && result.headOid !== roundHeadRef.current) {
+              if (cwdRef.current !== cwd || activeSessionIdRef.current !== sessionId) return;
+              if (!round.capture(version, "after", result)) return;
+              if (!result.treeOid || round.headChanged) {
+                clearRollbackState(round.headChanged ? "committed" : "noSnapshot");
                 return;
               }
-              roundEndTreeOidRef.current = result.treeOid;
+              if (round.baseline) {
+                seqRef.current += 1;
+                scheduleRefresh(0);
+              }
             })
             .catch((err: unknown) => {
+              if (
+                round.version !== version ||
+                cwdRef.current !== cwd ||
+                activeSessionIdRef.current !== sessionId
+              )
+                return;
+              clearRollbackState("noSnapshot");
               console.warn("[review] Failed to capture settled snapshot", err);
             });
         }
@@ -407,6 +417,8 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   useEffect(
     () => () => {
       seqRef.current += 1;
+      roundRef.current.reset();
+      promptSeqRef.current += 1;
       refreshSchedulerRef.current?.reset();
     },
     [],
@@ -438,6 +450,17 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     setGraphRefreshSeq((n) => n + 1);
   }, []);
 
+  const beginMutation = useCallback((): void => {
+    if (mutationBusyRef.current) throw new Error(rollbackBlockReasonText("rolling"));
+    mutationBusyRef.current = true;
+    setWriting(true);
+  }, []);
+
+  const endMutation = useCallback((): void => {
+    mutationBusyRef.current = false;
+    setWriting(false);
+  }, []);
+
   // --- Git 写操作（docs/design 30 §2.1）：成功后统一 refresh，失败向调用方抛出供 toast ---
   const stageChanges = useCallback(
     async (targets: GitChange[]): Promise<void> => {
@@ -445,15 +468,15 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       if (!cwd) throw new Error("没有可用的工作目录");
       const paths = changesToPaths(targets, true);
       if (paths.length === 0) return;
-      setWriting(true);
+      beginMutation();
       try {
         await gitService.stage({ cwd, paths });
         await refresh();
       } finally {
-        setWriting(false);
+        endMutation();
       }
     },
-    [refresh],
+    [refresh, beginMutation, endMutation],
   );
 
   const unstageChanges = useCallback(
@@ -462,15 +485,15 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       if (!cwd) throw new Error("没有可用的工作目录");
       const paths = changesToPaths(targets, true);
       if (paths.length === 0) return;
-      setWriting(true);
+      beginMutation();
       try {
         await gitService.unstage({ cwd, paths });
         await refresh();
       } finally {
-        setWriting(false);
+        endMutation();
       }
     },
-    [refresh],
+    [refresh, beginMutation, endMutation],
   );
 
   const discardChanges = useCallback(
@@ -479,57 +502,40 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       if (!cwd) throw new Error("没有可用的工作目录");
       const paths = changesToPaths(targets, true);
       if (paths.length === 0) throw new Error("没有需要丢弃的路径");
-      const snapshot = targets[0]?.snapshot;
-      if (
-        targets.some((change) => change.snapshot?.before !== snapshot?.before) ||
-        (snapshot &&
-          (snapshot.before !== preRoundTreeOidRef.current ||
-            targets.some(
-              (change) =>
-                !lastRound.some(
-                  (current) =>
-                    changeKey(current) === changeKey(change) &&
-                    current.snapshot?.after === change.snapshot?.after,
-                ),
-            )))
-      ) {
+      if (targets.some((change) => change.snapshot)) {
         throw new Error(rollbackBlockReasonText("noSnapshot"));
       }
-      setWriting(true);
+      const version = roundRef.current.version;
+      beginMutation();
       try {
-        let result: GitDiscardResult;
-        if (snapshot) {
-          const rollback = await gitService.rollback({ cwd, treeOid: snapshot.before, paths });
-          result = { restored: rollback.restored, removed: rollback.deleted };
-        } else {
-          result = await gitService.discard({ cwd, paths });
-        }
-        setSelectedKey(null);
+        const result = await gitService.discard({ cwd, paths });
+        if (cwdRef.current === cwd && roundRef.current.version === version) setSelectedKey(null);
         await refresh();
         return result;
       } finally {
-        setWriting(false);
+        endMutation();
       }
     },
-    [refresh, lastRound],
+    [refresh, beginMutation, endMutation],
   );
 
   const commit = useCallback(
     async (message: string): Promise<GitCommitResult> => {
       const cwd = cwdRef.current;
       if (!cwd) throw new Error("没有可用的工作目录");
-      setWriting(true);
+      const version = roundRef.current.version;
+      beginMutation();
       try {
         const result = await gitService.commit({ cwd, message });
         // 提交后 HEAD 变了，“上一轮”回滚语义失效（applyResult 会自动清理），清选中并重读
-        setSelectedKey(null);
+        if (cwdRef.current === cwd && roundRef.current.version === version) setSelectedKey(null);
         await refresh();
         return result;
       } finally {
-        setWriting(false);
+        endMutation();
       }
     },
-    [refresh],
+    [refresh, beginMutation, endMutation],
   );
 
   const fetchPushPlan = useCallback(async (): Promise<GitPushPlan> => {
@@ -538,153 +544,151 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     return gitService.pushPlan(cwd);
   }, []);
 
-  const push = useCallback(async (plan: GitPushPlan): Promise<GitPushResult> => {
-    const cwd = cwdRef.current;
-    if (!cwd) throw new Error("没有可用的工作目录");
-    setWriting(true);
-    try {
-      return await gitService.push({
-        cwd,
-        remote: plan.remote,
-        branch: plan.branch,
-        setUpstream: !plan.hasUpstream,
-      });
-    } finally {
-      setWriting(false);
-    }
+  const push = useCallback(
+    async (plan: GitPushPlan): Promise<GitPushResult> => {
+      const cwd = cwdRef.current;
+      if (!cwd) throw new Error("没有可用的工作目录");
+      beginMutation();
+      try {
+        return await gitService.push({
+          cwd,
+          remote: plan.remote,
+          branch: plan.branch,
+          setUpstream: !plan.hasUpstream,
+        });
+      } finally {
+        endMutation();
+      }
+    },
+    [beginMutation, endMutation],
+  );
+
+  const isCurrentPlan = useCallback((plan: ReviewRollbackPlan): boolean => {
+    return (
+      cwdRef.current === plan.cwd &&
+      activeSessionIdRef.current === plan.sessionId &&
+      roundRef.current.accepts(plan)
+    );
   }, []);
 
-  const inspectRollback = useCallback(async (): Promise<RollbackInspect> => {
-    const cwd = cwdRef.current;
-    const treeOid = preRoundTreeOid;
-    const paths = rollbackTargetPaths(lastRound);
-    if (!cwd || !treeOid || paths.length === 0) {
-      return emptyRollbackInspect(paths.length, false);
-    }
+  const inspectRollback = useCallback(
+    (plan: ReviewRollbackPlan): Promise<RollbackInspect> =>
+      inspectRollbackPlan(plan, gitService.compareSnapshot),
+    [],
+  );
 
-    const restorePaths: string[] = [];
-    const deletePaths: string[] = [];
-    try {
-      const pre = await gitService.compareSnapshot({ cwd, treeOid, paths });
-      for (const item of pre.items) {
-        if (item.inSnapshot) restorePaths.push(item.path);
-        else deletePaths.push(item.path);
-      }
-    } catch {
-      return emptyRollbackInspect(paths.length, false);
-    }
-
-    const conflictOverwrite: string[] = [];
-    const conflictDelete: string[] = [];
-    const endOid = roundEndTreeOidRef.current;
-    if (endOid && endOid !== treeOid) {
+  const executeRollback = useCallback(
+    async (
+      plan: ReviewRollbackPlan,
+      expectedWorktree: RollbackInspect["expectedWorktree"],
+    ): Promise<{
+      restored: number;
+      deleted: number;
+    } | null> => {
+      if (!isCurrentPlan(plan)) return null;
+      beginMutation();
+      setRollingBack(true);
+      // 读取中的旧差异不能在部分撤销成功后把已消耗路径重新放回。
+      seqRef.current += 1;
+      setRefreshing(false);
       try {
-        const end = await gitService.compareSnapshot({
-          cwd,
-          treeOid: endOid,
-          paths,
+        const result = await gitService.rollback({
+          cwd: plan.cwd,
+          treeOid: plan.before,
+          expectedHeadOid: plan.expectedHeadOid,
+          expectedWorktree,
+          paths: [...plan.paths],
         });
-        const restoreSet = new Set(restorePaths.map((p) => p.toLowerCase()));
-        const deleteSet = new Set(deletePaths.map((p) => p.toLowerCase()));
-        for (const item of end.items) {
-          if (!item.differs) continue;
-          const key = item.path.toLowerCase();
-          if (deleteSet.has(key)) {
-            conflictDelete.push(item.path);
-          } else if (restoreSet.has(key)) {
-            conflictOverwrite.push(item.path);
-          } else if (item.inWorktree) {
-            conflictOverwrite.push(item.path);
-          } else {
-            conflictDelete.push(item.path);
-          }
+        if (!isCurrentPlan(plan)) return null;
+        const remaining = roundRef.current.complete(plan);
+        seqRef.current += 1;
+        setRefreshing(false);
+        if (plan.wholeRound) clearRollbackState("empty");
+        else if (remaining) setLastRound(remaining);
+        setSelectedKey(null);
+        const completedVersion = roundRef.current.version;
+        await refresh();
+        return cwdRef.current === plan.cwd &&
+          activeSessionIdRef.current === plan.sessionId &&
+          roundRef.current.version === completedVersion
+          ? result
+          : null;
+      } catch (error) {
+        if (cwdRef.current !== plan.cwd || activeSessionIdRef.current !== plan.sessionId) {
+          return null;
         }
-      } catch {
-        // 冲突检测失败不阻断撤销，仅不提示冲突
+        throw error;
+      } finally {
+        setRollingBack(false);
+        endMutation();
       }
-    }
+    },
+    [isCurrentPlan, beginMutation, endMutation, clearRollbackState, refresh],
+  );
 
-    return {
-      total: paths.length,
-      restoreCount: restorePaths.length,
-      deleteCount: deletePaths.length,
-      conflictOverwrite,
-      conflictDelete,
-      loading: false,
-    };
-  }, [preRoundTreeOid, lastRound]);
-
-  const rollbackLastRound = useCallback(async (): Promise<{
-    restored: number;
-    deleted: number;
-  } | null> => {
-    const cwd = cwdRef.current;
-    const treeOid = preRoundTreeOid;
-    if (!cwd || !treeOid || lastRound.length === 0 || rollingBack) return null;
-    setRollingBack(true);
-    try {
-      const paths = rollbackTargetPaths(lastRound);
-      const result = await gitService.rollback({ cwd, treeOid, paths });
-      // 回滚成功后立刻作废快照，避免对已还原的工作区再次回滚
-      clearRollbackState("empty");
-      setSelectedKey(null);
-      await refresh();
-      return result;
-    } finally {
-      setRollingBack(false);
-    }
-  }, [preRoundTreeOid, lastRound, rollingBack, refresh, clearRollbackState]);
-
-  /** 打开回滚确认弹窗并异步核对（按钮与全局快捷键共用；不可回滚时为空操作）。 */
-  const requestRollbackPrompt = useCallback((): void => {
-    if (preRoundTreeOid === null || lastRound.length === 0 || rollingBack) return;
-    rollbackPromptSessionIdRef.current = activeSessionId;
-    const roundSeq = snapshotSeqRef.current;
-    rollbackPromptRoundSeqRef.current = roundSeq;
-    const total = rollbackTargetPaths(lastRound).length;
-    setRollbackPromptInspect(emptyRollbackInspect(total, true));
-    setRollbackPromptOpen(true);
-    void inspectRollback()
-      .then((result) => {
-        if (snapshotSeqRef.current === roundSeq) setRollbackPromptInspect(result);
-      })
-      .catch(() => {
-        if (snapshotSeqRef.current === roundSeq) {
-          setRollbackPromptInspect(emptyRollbackInspect(total, false));
-        }
+  /** 整轮与逐文件共用同一份固定确认范围和冲突核对。 */
+  const requestRollbackPrompt = useCallback(
+    (targets?: GitChange[]): void => {
+      if (mutationBusyRef.current) return;
+      const plan = roundRef.current.plan(targets);
+      if (!plan || !isCurrentPlan(plan)) return;
+      const promptSeq = ++promptSeqRef.current;
+      rollbackPromptRef.current = plan;
+      const loading = emptyRollbackInspect(plan.paths.length, true);
+      rollbackPromptInspectRef.current = loading;
+      setRollbackPromptInspect(loading);
+      setRollbackPromptOpen(true);
+      void inspectRollback(plan).then((result) => {
+        if (promptSeqRef.current !== promptSeq || !isCurrentPlan(plan)) return;
+        rollbackPromptInspectRef.current = result;
+        setRollbackPromptInspect(result);
       });
-  }, [preRoundTreeOid, lastRound, rollingBack, inspectRollback, activeSessionId]);
+    },
+    [inspectRollback, isCurrentPlan],
+  );
 
   const dismissRollbackPrompt = useCallback((): void => {
+    promptSeqRef.current += 1;
+    rollbackPromptRef.current = null;
+    rollbackPromptInspectRef.current = null;
     setRollbackPromptOpen(false);
+    setRollbackPromptInspect(null);
   }, []);
 
   const confirmRollbackPrompt = useCallback(async (): Promise<{
     restored: number;
     deleted: number;
   } | null> => {
-    setRollbackPromptOpen(false);
-    // 弹窗打开期间会话已切换：cwd/快照已换域，核对数据失真，放弃本次回滚而不是错删
-    if (
-      activeSessionId !== rollbackPromptSessionIdRef.current ||
-      snapshotSeqRef.current !== rollbackPromptRoundSeqRef.current
-    ) {
+    const plan = rollbackPromptRef.current;
+    const inspect = rollbackPromptInspectRef.current;
+    if (!plan || !inspect || inspect.loading || inspect.error || mutationBusyRef.current)
+      return null;
+    if (!isCurrentPlan(plan)) {
+      dismissRollbackPrompt();
       return null;
     }
-    return rollbackLastRound();
-  }, [rollbackLastRound, activeSessionId]);
+    const promptSeq = ++promptSeqRef.current;
+    const loading = { ...inspect, loading: true };
+    rollbackPromptInspectRef.current = loading;
+    setRollbackPromptInspect(loading);
+    const checked = await inspectRollback(plan);
+    if (promptSeqRef.current !== promptSeq || !isCurrentPlan(plan)) return null;
+    rollbackPromptInspectRef.current = checked;
+    setRollbackPromptInspect(checked);
+    if (checked.error || rollbackInspectionChanged(inspect, checked) || mutationBusyRef.current) {
+      return null;
+    }
+    dismissRollbackPrompt();
+    return executeRollback(plan, checked.expectedWorktree);
+  }, [dismissRollbackPrompt, executeRollback, inspectRollback, isCurrentPlan]);
 
   const rollbackBlockReason = useMemo<RollbackBlockReason>(() => {
     if (rollingBack) return "rolling";
-    if (preRoundTreeOid !== null && lastRound.length > 0) return "ready";
-    // 有本轮快照但无净变更（Agent 未改盘 / 已改回 / 刷新后为空）
-    if (preRoundTreeOid !== null && lastRound.length === 0) return "empty";
+    if (roundReady) return lastRound.length > 0 ? "ready" : "empty";
     if (!sessionWorkingDir) return "noSession";
     if (phase === "notRepo") return "notRepo";
-    // clearRollbackState 写入的原因（committed / empty / noSnapshot / noSession）
-    if (storedBlockReason !== "ready") return storedBlockReason;
-    return "noSnapshot";
-  }, [rollingBack, preRoundTreeOid, lastRound, storedBlockReason, sessionWorkingDir, phase]);
+    return storedBlockReason === "ready" ? "noSnapshot" : storedBlockReason;
+  }, [rollingBack, roundReady, lastRound, storedBlockReason, sessionWorkingDir, phase]);
 
   const value = useMemo<ReviewStoreValue>(() => {
     const staged = changes.filter((c) => c.layer === "staged");
@@ -728,21 +732,15 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       bumpGraphRefresh,
       visibleChanges,
       selectedKey,
-      selectedChange: selectedKey
-        ? ((filterMode === "lastRound" ? lastRound : changes).find(
-            (c) => changeKey(c) === selectedKey,
-          ) ?? null)
-        : null,
+      selectedChange: selectedVisibleChange(visibleChanges, selectedKey),
       selectChange,
       clearSelection,
       focusChange,
       refresh,
       refreshIfStale,
-      canRollback: preRoundTreeOid !== null && lastRound.length > 0,
+      canRollback: roundReady && lastRound.length > 0 && !writing,
       rollbackBlockReason,
       rollingBack,
-      rollbackLastRound,
-      inspectRollback,
       rollbackPromptOpen,
       rollbackPromptInspect,
       requestRollbackPrompt,
@@ -776,11 +774,9 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     focusChange,
     refresh,
     refreshIfStale,
-    preRoundTreeOid,
+    roundReady,
     rollbackBlockReason,
     rollingBack,
-    rollbackLastRound,
-    inspectRollback,
     rollbackPromptOpen,
     rollbackPromptInspect,
     requestRollbackPrompt,

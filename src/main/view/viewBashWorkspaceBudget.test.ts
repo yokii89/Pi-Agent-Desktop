@@ -60,7 +60,10 @@ describe("SDK measureViewTree and Host sanitizeTree agree for Bash workspaces", 
     const atLimit = workspace(
       Array.from({ length: VIEW_LIMITS.maxNodes - 1 }, (_, i) => job(`j${i}`)),
     ) as unknown as ViewBashWorkspaceNode;
-    const overLimit = workspace([...atLimit.jobs, job("extra")]) as unknown as ViewBashWorkspaceNode;
+    const overLimit = workspace([
+      ...atLimit.jobs,
+      job("extra"),
+    ]) as unknown as ViewBashWorkspaceNode;
     expect(measureViewTree(atLimit, VIEW_LIMITS).nodes).toBe(VIEW_LIMITS.maxNodes);
     expect(sanitizeTree(atLimit)).toHaveProperty("root");
     expect(measureViewTree(overLimit, VIEW_LIMITS).nodes).toBe(VIEW_LIMITS.maxNodes + 1);

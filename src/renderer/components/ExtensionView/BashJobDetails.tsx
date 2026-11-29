@@ -1,8 +1,8 @@
 import type { ViewBashJob, ViewBashWorkspaceNode } from "../../../shared/view";
 import { useT } from "../../hooks/useT";
-import styles from "./BashWorkspace.module.css";
 import { BashJobRuntime } from "./BashJobRuntime";
 import { BashJobSource } from "./BashJobSource";
+import styles from "./BashWorkspace.module.css";
 
 export function BashJobDetails({
   job,

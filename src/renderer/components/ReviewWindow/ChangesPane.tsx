@@ -6,16 +6,15 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useRef, useState, useSyncExternalStore } from "react";
 import type { GitChange, GitPushPlan } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
-import { changeKey, type ReviewFilterMode, useReviewStore } from "../../stores/reviewStore";
+import { reviewCommitDrafts } from "../../stores/reviewCommitDrafts";
+import { type ReviewFilterMode, useReviewStore } from "../../stores/reviewStore";
 import { useUiStore } from "../../stores/uiStore";
-import {
-  buildRollbackSuccessToast,
-  ROLLBACK_BLOCK_REASON_TEXT,
-} from "../../utils/rollbackLastRound";
-import { type CacheEntry, FileDiffInline } from "../Review/FileDiffInline";
+import { ReviewDiffCache } from "../../utils/reviewDiffCache";
+import { ROLLBACK_BLOCK_REASON_TEXT } from "../../utils/rollbackLastRound";
+import { FileDiffInline } from "../Review/FileDiffInline";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Segmented } from "../ui/Segmented";
 import { ChangeList } from "./ChangeList";
@@ -93,23 +92,22 @@ function StateView({
 
 /**
  * 审查的变更区（停靠/浮窗共用）：分段筛选 + 列表/详情自适应双栏 + 提交栏 + 全部确认弹窗。
- * 持有 per-file diff 缓存（键含变更列表版本，刷新后自然失效，见 FileDiffInline）。
+ * 持有有界 per-file diff 缓存，刷新时复用旧结果并后台对账。
  */
 function ChangesPaneImpl() {
   const t = useT();
   const { showToast } = useUiStore();
   const {
+    repoRoot,
     phase,
     error,
     filterMode,
     setFilterMode,
     changes,
-    changesVersion,
     visibleChanges,
     selectedKey,
     selectedChange,
     selectChange,
-    clearSelection,
     lastRound,
     canRollback,
     rollingBack,
@@ -126,24 +124,16 @@ function ChangesPaneImpl() {
     fetchPushPlan,
     push,
   } = useReviewStore();
-  const [message, setMessage] = useState("");
+  const draft = useSyncExternalStore(reviewCommitDrafts.subscribe, () =>
+    reviewCommitDrafts.get(repoRoot),
+  );
+  const message = draft.text;
+  const setMessage = (text: string): void => reviewCommitDrafts.set(repoRoot, text);
   const [discardTargets, setDiscardTargets] = useState<GitChange[] | null>(null);
   const [pushPlan, setPushPlan] = useState<GitPushPlan | null>(null);
   const [pushConfirmOpen, setPushConfirmOpen] = useState(false);
 
-  // 按文件缓存 diff；条目键含仓库与变更列表版本（见 FileDiffInline）
-  const cacheRef = useRef(new Map<string, CacheEntry>());
-
-  // 刷新后跟随选中文件：同路径换层（如暂存动作）则切到新层条目；文件消失（提交/删除）则清空详情
-  // biome-ignore lint/correctness/useExhaustiveDependencies: changesVersion 是「刷新完成」的触发信号，其余均来自 store 稳定引用
-  useEffect(() => {
-    const selected = selectedChange;
-    if (!selected) return;
-    if (visibleChanges.some((c) => changeKey(c) === selectedKey)) return;
-    const moved = changes.find((c) => c.path === selected.path);
-    if (moved) selectChange(moved);
-    else clearSelection();
-  }, [changesVersion]);
+  const cacheRef = useRef(new ReviewDiffCache());
 
   const fail = (err: unknown): void => {
     showToast(t("panels.review.operationFailed", { message: errMessage(err) }));
@@ -167,6 +157,10 @@ function ChangesPaneImpl() {
   // --- 丢弃（破坏性）：先入确认队列，确认后执行 ---
   const handleDiscardClick = (targets: GitChange[]): void => {
     if (targets.length === 0) return;
+    if (targets.some((target) => target.snapshot)) {
+      requestRollbackPrompt(targets);
+      return;
+    }
     setDiscardTargets(targets);
   };
 
@@ -177,12 +171,10 @@ function ChangesPaneImpl() {
       .then((result) => {
         setDiscardTargets(null);
         showToast(
-          targets[0]?.snapshot
-            ? buildRollbackSuccessToast({ restored: result.restored, deleted: result.removed })
-            : t("panels.review.discardedToast", {
-                restored: result.restored,
-                removed: result.removed,
-              }),
+          t("panels.review.discardedToast", {
+            restored: result.restored,
+            removed: result.removed,
+          }),
         );
       })
       .catch((err: unknown) => {
@@ -205,7 +197,7 @@ function ChangesPaneImpl() {
     }
     void commit(text)
       .then((result) => {
-        setMessage("");
+        reviewCommitDrafts.clearSubmitted(repoRoot, draft);
         showToast(t("panels.review.committedToast", { shortOid: result.shortOid }));
       })
       .catch(fail);
@@ -423,18 +415,11 @@ function ChangesPaneImpl() {
       <ConfirmDialog
         open={discardTargets !== null}
         tone="danger"
-        title={t(
-          discardTargets?.[0]?.snapshot ? "ui.rollback.title" : "panels.review.discardConfirmTitle",
-        )}
-        message={t(
-          discardTargets?.[0]?.snapshot
-            ? "panels.review.discardRoundMessage"
-            : "panels.review.discardConfirmMessage",
-          { count: discardTargets?.length ?? 0 },
-        )}
-        confirmLabel={t(
-          discardTargets?.[0]?.snapshot ? "ui.rollback.confirm" : "panels.review.discardConfirm",
-        )}
+        title={t("panels.review.discardConfirmTitle")}
+        message={t("panels.review.discardConfirmMessage", {
+          count: discardTargets?.length ?? 0,
+        })}
+        confirmLabel={t("panels.review.discardConfirm")}
         busy={writing}
         onConfirm={handleConfirmDiscard}
         onCancel={() => setDiscardTargets(null)}
@@ -471,5 +456,8 @@ function ChangesPaneImpl() {
   );
 }
 
-/** 无 props：拖拽/缩放浮窗壳重渲染时整块 bail-out，列表不做无谓调和。 */
-export const ChangesPane = memo(ChangesPaneImpl);
+/** 按工作目录隔离临时确认与异步请求；提交草稿仍由仓库级 store 保留。 */
+export const ChangesPane = memo(function ChangesPane() {
+  const { cwd } = useReviewStore();
+  return <ChangesPaneImpl key={cwd} />;
+});

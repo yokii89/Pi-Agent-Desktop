@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { BashJobRequest, BashJobRuntime } from "../shared/bashWorkspace";
 import type { AppIconId } from "../shared/appIcon";
+import type { BashJobRequest, BashJobRuntime } from "../shared/bashWorkspace";
 import type {
   ActivateContributionRequest,
   ActivateContributionResult,
@@ -575,9 +575,13 @@ contextBridge.exposeInMainWorld("pidesk", {
   },
 
   git: {
-    /** 读取仓库状态；指定轮前 tree 时附带本轮内容差异，不改动真实暂存区。 */
-    status: (cwd: string, beforeTreeOid?: string): Promise<IpcResult<GitStatusResult>> =>
-      ipcRenderer.invoke(GIT_IPC.status, { cwd, beforeTreeOid }),
+    /** 读取仓库状态；指定轮末 tree 后固定本轮范围，不改动真实暂存区。 */
+    status: (
+      cwd: string,
+      beforeTreeOid?: string,
+      afterTreeOid?: string,
+    ): Promise<IpcResult<GitStatusResult>> =>
+      ipcRenderer.invoke(GIT_IPC.status, { cwd, beforeTreeOid, afterTreeOid }),
     /** 读取单个文件 diff（按 layer 决定基线）。 */
     diff: (req: GitDiffRequest): Promise<IpcResult<GitFileDiff>> =>
       ipcRenderer.invoke(GIT_IPC.diff, req),

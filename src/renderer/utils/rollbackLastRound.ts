@@ -1,5 +1,12 @@
 import { t } from "../../shared/i18n";
-import type { GitChange, GitRollbackResult } from "../../shared/ipc";
+import type {
+  GitChange,
+  GitCompareSnapshotRequest,
+  GitCompareSnapshotResult,
+  GitRollbackRequest,
+  GitRollbackResult,
+} from "../../shared/ipc";
+import type { ReviewRollbackPlan } from "./reviewRoundState";
 
 /**
  * 本轮撤销（lastRound rollback）的资格、文案与确认框数据模型。
@@ -57,6 +64,10 @@ export interface RollbackInspect {
   /** 轮末之后被修改、撤销会删除的新建文件。 */
   conflictDelete: string[];
   loading: boolean;
+  /** 最后一次核对的工作区内容，主进程执行前必须仍一致。 */
+  expectedWorktree?: GitRollbackRequest["expectedWorktree"];
+  /** 核对失败时禁止执行；不能把读取失败解释为没有冲突。 */
+  error?: string;
 }
 
 export function emptyRollbackInspect(total = 0, loading = false): RollbackInspect {
@@ -78,6 +89,77 @@ export function rollbackTargetPaths(lastRound: Pick<GitChange, "path" | "oldPath
     if (change.oldPath) paths.add(change.oldPath);
   }
   return [...paths];
+}
+
+/** 分类或冲突集合变化时，必须展示新风险并等待用户再次确认。 */
+export function rollbackInspectionChanged(
+  before: RollbackInspect,
+  after: RollbackInspect,
+): boolean {
+  const keys = (paths: string[]): string[] =>
+    [...new Set(paths.map((path) => path.replace(/\\/g, "/").toLowerCase()))].sort();
+  const samePaths = (left: string[], right: string[]): boolean => {
+    const a = keys(left);
+    const b = keys(right);
+    return a.length === b.length && a.every((path, index) => path === b[index]);
+  };
+  const sameContents = (): boolean => {
+    const previous = new Map(
+      before.expectedWorktree?.map((item) => [keys([item.path])[0], item.oid]),
+    );
+    const current = new Map(
+      after.expectedWorktree?.map((item) => [keys([item.path])[0], item.oid]),
+    );
+    return (
+      previous.size === current.size &&
+      [...previous].every(([path, oid]) => current.has(path) && current.get(path) === oid)
+    );
+  };
+  return (
+    !sameContents() ||
+    before.total !== after.total ||
+    before.restoreCount !== after.restoreCount ||
+    before.deleteCount !== after.deleteCount ||
+    !samePaths(before.conflictOverwrite, after.conflictOverwrite) ||
+    !samePaths(before.conflictDelete, after.conflictDelete)
+  );
+}
+
+/** 核对与执行消费相同 plan；任一快照读取失败都关闭确认能力。 */
+export async function inspectRollbackPlan(
+  plan: ReviewRollbackPlan,
+  compare: (request: GitCompareSnapshotRequest) => Promise<GitCompareSnapshotResult>,
+): Promise<RollbackInspect> {
+  try {
+    const paths = [...plan.paths];
+    const before = await compare({ cwd: plan.cwd, treeOid: plan.before, paths });
+    const after = await compare({ cwd: plan.cwd, treeOid: plan.after, paths });
+    const key = (path: string): string => path.replace(/\\/g, "/").toLowerCase();
+    const beforeByPath = new Map(before.items.map((item) => [key(item.path), item]));
+    const afterByPath = new Map(after.items.map((item) => [key(item.path), item]));
+    const result = emptyRollbackInspect(paths.length);
+    result.restoreCount = 0;
+    result.deleteCount = 0;
+    result.expectedWorktree = [];
+    for (const path of paths) {
+      const pre = beforeByPath.get(key(path));
+      const end = afterByPath.get(key(path));
+      if (!pre || !end) throw new Error(t("ui.rollback.failed"));
+      result.expectedWorktree.push({ path, oid: end.worktreeOid });
+      if (pre.inSnapshot) result.restoreCount += 1;
+      else result.deleteCount += 1;
+      if (end.differs) {
+        if (pre.inSnapshot) result.conflictOverwrite.push(path);
+        else result.conflictDelete.push(path);
+      }
+    }
+    return result;
+  } catch (error) {
+    return {
+      ...emptyRollbackInspect(plan.paths.length),
+      error: (error instanceof Error && error.message) || t("ui.rollback.failed"),
+    };
+  }
 }
 
 export function buildRollbackSuccessToast(result: GitRollbackResult): string {

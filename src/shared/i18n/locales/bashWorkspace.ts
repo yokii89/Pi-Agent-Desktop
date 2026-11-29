@@ -35,11 +35,17 @@ export const bashWorkspaceMessages = defineMessages({
   "bashWorkspace.foreground": { "zh-CN": "前台调用", "en-US": "Foreground call" },
   "bashWorkspace.restored": { "zh-CN": "恢复作业", "en-US": "Restored job" },
   "bashWorkspace.processState": { "zh-CN": "系统进程", "en-US": "OS process" },
-  "bashWorkspace.process.alive": { "zh-CN": "身份已核验 · 存活", "en-US": "Identity verified · alive" },
+  "bashWorkspace.process.alive": {
+    "zh-CN": "身份已核验 · 存活",
+    "en-US": "Identity verified · alive",
+  },
   "bashWorkspace.process.gone": { "zh-CN": "原进程已消失", "en-US": "Original process is gone" },
   "bashWorkspace.process.unknown": { "zh-CN": "无法确认身份", "en-US": "Identity unconfirmed" },
   "bashWorkspace.restored.alive": { "zh-CN": "恢复 · 运行中", "en-US": "Restored · alive" },
-  "bashWorkspace.restored.gone": { "zh-CN": "恢复 · 进程已消失", "en-US": "Restored · process gone" },
+  "bashWorkspace.restored.gone": {
+    "zh-CN": "恢复 · 进程已消失",
+    "en-US": "Restored · process gone",
+  },
   "bashWorkspace.restored.unknown": { "zh-CN": "恢复 · 待核验", "en-US": "Restored · unverified" },
   "bashWorkspace.openSavedLog": { "zh-CN": "打开已保存日志文件", "en-US": "Open saved log file" },
   "bashWorkspace.openLogFailed": {
@@ -103,7 +109,8 @@ export const bashWorkspaceMessages = defineMessages({
       "No output for over 5 minutes. Silence does not mean the job is stuck; it is still running.",
   },
   "bashWorkspace.orphanNotice": {
-    "zh-CN": "从上次会话恢复，原始退出事件和实时输出无法重接，退出码未知。系统存活状态单独核验；只有身份匹配的存活进程可以停止。",
+    "zh-CN":
+      "从上次会话恢复，原始退出事件和实时输出无法重接，退出码未知。系统存活状态单独核验；只有身份匹配的存活进程可以停止。",
     "en-US":
       "Restored from a previous run. The original exit event and live output cannot be reattached; the exit code is unknown. OS liveness is checked separately, and only a verified live process can be stopped.",
   },
@@ -160,13 +167,31 @@ export const bashWorkspaceMessages = defineMessages({
     "en-US": "Bash jobs are open in a floating window.",
   },
   "bashWorkspace.runtime.title": { "zh-CN": "进程与资源", "en-US": "Processes and resources" },
-  "bashWorkspace.runtime.scopeNote": { "zh-CN": "以下为系统进程采样，不代表原始作业的退出结果。", "en-US": "These OS samples do not establish the original job's exit result." },
-  "bashWorkspace.runtime.refresh": { "zh-CN": "刷新进程信息", "en-US": "Refresh process information" },
+  "bashWorkspace.runtime.scopeNote": {
+    "zh-CN": "以下为系统进程采样，不代表原始作业的退出结果。",
+    "en-US": "These OS samples do not establish the original job's exit result.",
+  },
+  "bashWorkspace.runtime.refresh": {
+    "zh-CN": "刷新进程信息",
+    "en-US": "Refresh process information",
+  },
   "bashWorkspace.runtime.retry": { "zh-CN": "重试", "en-US": "Retry" },
-  "bashWorkspace.runtime.loading": { "zh-CN": "正在读取进程信息…", "en-US": "Reading process information…" },
-  "bashWorkspace.runtime.failed": { "zh-CN": "无法读取进程信息：{message}", "en-US": "Cannot read process information: {message}" },
-  "bashWorkspace.runtime.hostAlive": { "zh-CN": "系统确认进程仍存活", "en-US": "OS confirms the process is alive" },
-  "bashWorkspace.runtime.hostGone": { "zh-CN": "系统未发现原进程，退出码仍以作业记录为准。", "en-US": "The original process was not found. Exit results still come from the job record." },
+  "bashWorkspace.runtime.loading": {
+    "zh-CN": "正在读取进程信息…",
+    "en-US": "Reading process information…",
+  },
+  "bashWorkspace.runtime.failed": {
+    "zh-CN": "无法读取进程信息：{message}",
+    "en-US": "Cannot read process information: {message}",
+  },
+  "bashWorkspace.runtime.hostAlive": {
+    "zh-CN": "系统确认进程仍存活",
+    "en-US": "OS confirms the process is alive",
+  },
+  "bashWorkspace.runtime.hostGone": {
+    "zh-CN": "系统未发现原进程，退出码仍以作业记录为准。",
+    "en-US": "The original process was not found. Exit results still come from the job record.",
+  },
   "bashWorkspace.runtime.pid": { "zh-CN": "PID", "en-US": "PID" },
   "bashWorkspace.runtime.ppid": { "zh-CN": "父进程 PID", "en-US": "Parent PID" },
   "bashWorkspace.runtime.image": { "zh-CN": "进程名称", "en-US": "Process image" },
@@ -175,30 +200,67 @@ export const bashWorkspaceMessages = defineMessages({
   "bashWorkspace.runtime.memory": { "zh-CN": "内存", "en-US": "Memory" },
   "bashWorkspace.runtime.memoryTrend": { "zh-CN": "最近内存变化", "en-US": "Recent memory usage" },
   "bashWorkspace.runtime.sampledAt": { "zh-CN": "采样时间：{time}", "en-US": "Sampled at {time}" },
-  "bashWorkspace.runtime.stale": { "zh-CN": "显示上次成功采样", "en-US": "Showing the last successful sample" },
-  "bashWorkspace.runtime.rootUnavailable": { "zh-CN": "根进程详情暂不可用。", "en-US": "Root process details are unavailable." },
+  "bashWorkspace.runtime.stale": {
+    "zh-CN": "显示上次成功采样",
+    "en-US": "Showing the last successful sample",
+  },
+  "bashWorkspace.runtime.rootUnavailable": {
+    "zh-CN": "根进程详情暂不可用。",
+    "en-US": "Root process details are unavailable.",
+  },
   "bashWorkspace.runtime.processTree": { "zh-CN": "进程树", "en-US": "Process tree" },
   "bashWorkspace.runtime.process": { "zh-CN": "进程", "en-US": "Process" },
   "bashWorkspace.runtime.elapsed": { "zh-CN": "运行时长", "en-US": "Elapsed" },
-  "bashWorkspace.runtime.noProcesses": { "zh-CN": "没有可显示的进程。", "en-US": "No processes to display." },
+  "bashWorkspace.runtime.noProcesses": {
+    "zh-CN": "没有可显示的进程。",
+    "en-US": "No processes to display.",
+  },
   "bashWorkspace.runtime.ports": { "zh-CN": "TCP 端口", "en-US": "TCP endpoints" },
-  "bashWorkspace.runtime.portsUnavailable": { "zh-CN": "端口读取失败，无法确定是否存在监听。", "en-US": "Port information could not be read; listening status is unknown." },
+  "bashWorkspace.runtime.portsUnavailable": {
+    "zh-CN": "端口读取失败，无法确定是否存在监听。",
+    "en-US": "Port information could not be read; listening status is unknown.",
+  },
   "bashWorkspace.runtime.noPorts": { "zh-CN": "没有 TCP 端点。", "en-US": "No TCP endpoints." },
-  "bashWorkspace.runtime.httpHint": { "zh-CN": "打开按钮会尝试访问本机 HTTP 地址；监听端口不一定提供网页服务。", "en-US": "Open tries a local HTTP address. A listening port does not necessarily serve a website." },
+  "bashWorkspace.runtime.httpHint": {
+    "zh-CN": "打开按钮会尝试访问本机 HTTP 地址；监听端口不一定提供网页服务。",
+    "en-US":
+      "Open tries a local HTTP address. A listening port does not necessarily serve a website.",
+  },
   "bashWorkspace.runtime.remote": { "zh-CN": "远端：{address}", "en-US": "Remote: {address}" },
   "bashWorkspace.runtime.owner": { "zh-CN": "所属进程：{owner}", "en-US": "Owner: {owner}" },
-  "bashWorkspace.runtime.copyAddress": { "zh-CN": "复制监听地址", "en-US": "Copy endpoint address" },
-  "bashWorkspace.runtime.tryHttp": { "zh-CN": "尝试打开 localhost:{port}", "en-US": "Try opening localhost:{port}" },
+  "bashWorkspace.runtime.copyAddress": {
+    "zh-CN": "复制监听地址",
+    "en-US": "Copy endpoint address",
+  },
+  "bashWorkspace.runtime.tryHttp": {
+    "zh-CN": "尝试打开 localhost:{port}",
+    "en-US": "Try opening localhost:{port}",
+  },
   "bashWorkspace.runtime.copied": { "zh-CN": "已复制地址", "en-US": "Address copied" },
-  "bashWorkspace.runtime.openUnavailable": { "zh-CN": "系统打开功能未就绪", "en-US": "System opener is unavailable" },
-  "bashWorkspace.runtime.actionFailed": { "zh-CN": "操作失败：{message}", "en-US": "Action failed: {message}" },
+  "bashWorkspace.runtime.openUnavailable": {
+    "zh-CN": "系统打开功能未就绪",
+    "en-US": "System opener is unavailable",
+  },
+  "bashWorkspace.runtime.actionFailed": {
+    "zh-CN": "操作失败：{message}",
+    "en-US": "Action failed: {message}",
+  },
   "bashWorkspace.source.title": { "zh-CN": "来源 Bash 调用", "en-US": "Original Bash call" },
   "bashWorkspace.source.reveal": { "zh-CN": "在会话中定位", "en-US": "Show in conversation" },
   "bashWorkspace.source.copyCommand": { "zh-CN": "复制来源命令", "en-US": "Copy original command" },
   "bashWorkspace.source.copied": { "zh-CN": "已复制来源命令", "en-US": "Original command copied" },
-  "bashWorkspace.source.copyFailed": { "zh-CN": "复制失败：{message}", "en-US": "Copy failed: {message}" },
-  "bashWorkspace.source.missing": { "zh-CN": "当前会话中找不到该来源调用，可能来自较早的会话。", "en-US": "The original call is not in this transcript. It may belong to an earlier session." },
-  "bashWorkspace.source.noReference": { "zh-CN": "此作业未记录来源调用，旧版本的作业仍可查看日志。", "en-US": "This job has no original-call reference. Logs from older jobs remain readable." },
+  "bashWorkspace.source.copyFailed": {
+    "zh-CN": "复制失败：{message}",
+    "en-US": "Copy failed: {message}",
+  },
+  "bashWorkspace.source.missing": {
+    "zh-CN": "当前会话中找不到该来源调用，可能来自较早的会话。",
+    "en-US": "The original call is not in this transcript. It may belong to an earlier session.",
+  },
+  "bashWorkspace.source.noReference": {
+    "zh-CN": "此作业未记录来源调用，旧版本的作业仍可查看日志。",
+    "en-US": "This job has no original-call reference. Logs from older jobs remain readable.",
+  },
   "bashWorkspace.source.toolCallId": { "zh-CN": "调用 ID", "en-US": "Tool call ID" },
   "bashWorkspace.source.timeout": { "zh-CN": "显式超时", "en-US": "Explicit timeout" },
   "bashWorkspace.source.timeoutUnset": { "zh-CN": "未设置", "en-US": "Not set" },
@@ -209,11 +271,29 @@ export const bashWorkspaceMessages = defineMessages({
   "bashWorkspace.source.status.ok": { "zh-CN": "调用已返回", "en-US": "Call returned" },
   "bashWorkspace.source.status.error": { "zh-CN": "调用失败", "en-US": "Call failed" },
   "bashWorkspace.source.status.cancelled": { "zh-CN": "调用已取消", "en-US": "Call cancelled" },
-  "bashWorkspace.source.exitCode": { "zh-CN": "调用返回的退出码", "en-US": "Exit code returned by call" },
+  "bashWorkspace.source.exitCode": {
+    "zh-CN": "调用返回的退出码",
+    "en-US": "Exit code returned by call",
+  },
   "bashWorkspace.source.callPending": { "zh-CN": "尚未返回", "en-US": "Not returned yet" },
-  "bashWorkspace.source.startupOutput": { "zh-CN": "来源调用保留输出", "en-US": "Output retained by original call" },
-  "bashWorkspace.source.outputNote": { "zh-CN": "这是原始工具调用捕获的输出；作业后续输出请查看输出日志。", "en-US": "This was captured by the original tool call. See Output for later job output." },
-  "bashWorkspace.source.noOutput": { "zh-CN": "来源调用没有保留输出。", "en-US": "The original call retained no output." },
-  "bashWorkspace.source.capped": { "zh-CN": "这里只显示前 {chars} 个字符，原始记录仍在会话中。", "en-US": "Showing the first {chars} characters. The original record remains in the transcript." },
-  "bashWorkspace.source.truncated": { "zh-CN": "工具返回时已经截断了部分输出。", "en-US": "Some output was already truncated by the original tool result." },
+  "bashWorkspace.source.startupOutput": {
+    "zh-CN": "来源调用保留输出",
+    "en-US": "Output retained by original call",
+  },
+  "bashWorkspace.source.outputNote": {
+    "zh-CN": "这是原始工具调用捕获的输出；作业后续输出请查看输出日志。",
+    "en-US": "This was captured by the original tool call. See Output for later job output.",
+  },
+  "bashWorkspace.source.noOutput": {
+    "zh-CN": "来源调用没有保留输出。",
+    "en-US": "The original call retained no output.",
+  },
+  "bashWorkspace.source.capped": {
+    "zh-CN": "这里只显示前 {chars} 个字符，原始记录仍在会话中。",
+    "en-US": "Showing the first {chars} characters. The original record remains in the transcript.",
+  },
+  "bashWorkspace.source.truncated": {
+    "zh-CN": "工具返回时已经截断了部分输出。",
+    "en-US": "Some output was already truncated by the original tool result.",
+  },
 });
