@@ -8,7 +8,7 @@ import type {
 } from "../../shared/ipc";
 import { sanitizeNestedToolCalls } from "../../shared/nestedCalls";
 import { addPiUsage, isZeroPiUsage } from "../../shared/usage";
-import type { BrowserContextItem } from "../services/browserService";
+import type { BrowserConsoleError, BrowserContextItem } from "../services/browserService";
 import { imagesFromMessageContent, type UserMessageImage } from "../utils/imageAttach";
 import { customNoticeFromMessage } from "./customMessage";
 import {
@@ -96,6 +96,8 @@ export interface UserEntry {
   text: string;
   /** 随消息发送的浏览器上下文条目（docs/design/05 P0-3：芯片嵌在用户气泡内）。 */
   items?: BrowserContextItem[];
+  /** Retained with the captured page so retry never reads the current browser state. */
+  consoleErrors?: BrowserConsoleError[];
   /** 随消息发送的图片附件（docs/design/21）；与 text 分槽，不进路径附注。 */
   images?: UserMessageImage[];
   /** 发送瞬间乐观插入、尚未确认的条目；pi 回 queued/handled 时按此精确撤回。 */
@@ -223,16 +225,19 @@ export type SessionAction =
       type: "userMessage";
       text: string;
       items?: BrowserContextItem[];
+      consoleErrors?: BrowserConsoleError[];
       images?: UserMessageImage[];
       /** 发送瞬间的乐观插入（pi 明确返回 queued/handled 时撤回）。 */
       optimistic?: boolean;
+      /** Request-owned id for precise rollback after cancellation or a delayed RPC response. */
+      id?: string;
     }
   /**
    * 撤销最近一条乐观用户消息（prompt 实际返回 queued/handled）：
    * 排队气泡由 queue_update 接管，扩展命令则不产生用户消息。
    * 只认带 optimistic 标记的条目，避免误删同一窗口内交付的排队消息。
    */
-  | { type: "discardOptimisticUser" }
+  | { type: "discardOptimisticUser"; id?: string }
   | { type: "snapshot"; image: string; url: string }
   | { type: "event"; event: PiAgentEvent }
   /** 主进程合批后的流式事件：一次 action 顺序应用，只触发一次 setState。 */
@@ -267,9 +272,10 @@ export function sessionEntriesReducer(
         ...state,
         {
           kind: "user",
-          id: uid(),
+          id: action.id ?? uid(),
           text: action.text,
           items: action.items,
+          ...(action.consoleErrors ? { consoleErrors: action.consoleErrors } : {}),
           images: action.images,
           ...(action.optimistic ? { optimistic: true as const } : {}),
         },
@@ -277,7 +283,11 @@ export function sessionEntriesReducer(
     case "discardOptimisticUser": {
       for (let i = state.length - 1; i >= 0; i -= 1) {
         const entry = state[i];
-        if (entry.kind === "user" && entry.optimistic === true) {
+        if (
+          entry.kind === "user" &&
+          entry.optimistic === true &&
+          (action.id === undefined || entry.id === action.id)
+        ) {
           return [...state.slice(0, i), ...state.slice(i + 1)];
         }
       }

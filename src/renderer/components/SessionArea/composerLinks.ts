@@ -1,6 +1,7 @@
 import { peekFavicon, requestFavicon } from "../../services/faviconService";
 import iconStyles from "../../styles/linkIcon.module.css";
-import { EL_ID_ATTR, FILE_ID_ATTR, SLASH_CMD_ATTR } from "../../utils/composerDom";
+import { bookmarkComposerSelection, restoreComposerSelection } from "../../utils/composerCaret";
+import { EL_ID_ATTR, FILE_ID_ATTR, LINK_ICON_ATTR, SLASH_CMD_ATTR } from "../../utils/composerDom";
 import { splitMessageUrls } from "../../utils/linkify";
 import styles from "./Composer.module.css";
 
@@ -15,15 +16,14 @@ import styles from "./Composer.module.css";
  * - 不做点击导航：草稿区链接只表达「识别到了」，点击仍是光标定位。
  *
  * 重排由 Composer 在输入静默（LINKIFY_DEBOUNCE_MS）后触发，输入法组合期绝不触碰 DOM；
- * 每次改写前按「之前的纯文本字符数」记下光标书签（芯片子树计 0），改写后按书签还原——
- * 装饰从不增删任何字符，书签在改写前后语义一致，光标不会跳位。
+ * 实际改写链接结构时才恢复选区：换行与芯片各占独立位置，保留 anchor / focus 方向；
+ * 图标与 URL 包装透明，无结构变化的一趟不触碰选区。
  */
 
 /** 输入静默多久后才重排（每次敲字重置计时）。 */
 export const LINKIFY_DEBOUNCE_MS = 120;
 
 const LINK_ATTR = "data-composer-link";
-const ICON_ATTR = "data-link-icon";
 const ICON_FALLBACK_ATTR = "data-link-icon-fallback";
 const CHIP_SELECTOR = `[${EL_ID_ATTR}], [${FILE_ID_ATTR}], [${SLASH_CMD_ATTR}]`;
 
@@ -32,81 +32,22 @@ export interface ComposerLinkOptions {
   fallbackIcon?: Node | null;
 }
 
-/** 是否在原子芯片子树里：芯片文字不参与光标计数，重排也绝不触碰。 */
+/** 只装饰芯片之外的可编辑文本，重排绝不触碰芯片子树。 */
 function insideChip(node: Node): boolean {
   const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
   return Boolean(el?.closest(CHIP_SELECTOR));
 }
 
-/** 子树内的纯文本字符数（芯片子树计 0；img/svg 里没有文本节点，天然计 0）。 */
-function countTextChars(node: Node): number {
-  if (insideChip(node)) return 0;
-  if (node instanceof Text) return node.data.length;
-  let sum = 0;
-  for (const child of node.childNodes) sum += countTextChars(child);
-  return sum;
-}
-
-/** 文档序收集 root 下的文本节点（跳过芯片子树；是否在链接 span 里由调用方自行过滤）。 */
+/** 文档序收集可编辑文本节点，跳过芯片和装饰图标。 */
 function collectTextNodes(root: HTMLElement): Text[] {
   const out: Text[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!insideChip(node)) out.push(node as Text);
+    if (!insideChip(node) && !node.parentElement?.closest(`[${LINK_ICON_ATTR}]`)) {
+      out.push(node as Text);
+    }
   }
   return out;
-}
-
-/**
- * 把 (node, offset) 位置换算成「之前的纯文本字符数」书签。
- * 位置落在芯片子树内（正常编辑不会出现）时返回 null，调用方放弃这次重排。
- */
-function positionCharOffset(root: HTMLElement, node: Node, offset: number): number | null {
-  if (!root.contains(node)) return null;
-  if (insideChip(node)) return null;
-  if (node === root) {
-    let sum = 0;
-    let i = 0;
-    for (const child of root.childNodes) {
-      if (i++ >= offset) break;
-      sum += countTextChars(child);
-    }
-    return sum;
-  }
-  let acc = 0;
-  let done = false;
-  const walk = (parent: Node): void => {
-    for (const child of parent.childNodes) {
-      if (done) return;
-      if (child === node) {
-        if (node instanceof Text) {
-          acc += offset;
-        } else {
-          let i = 0;
-          for (const c of node.childNodes) {
-            if (i++ >= offset) break;
-            acc += countTextChars(c);
-          }
-        }
-        done = true;
-        return;
-      }
-      if (child.contains(node)) walk(child);
-      else acc += countTextChars(child);
-    }
-  };
-  walk(root);
-  return done ? acc : null;
-}
-
-/** 书签 → 新树里的位置：文档序取第一个覆盖该字符数的位置（边界偏向更早的文本节点）。 */
-function caretPositionFor(root: HTMLElement, target: number): { node: Node; offset: number } {
-  let acc = 0;
-  for (const text of collectTextNodes(root)) {
-    if (target <= acc + text.data.length) return { node: text, offset: target - acc };
-    acc += text.data.length;
-  }
-  return { node: root, offset: root.childNodes.length };
 }
 
 function buildFaviconImg(dataUrl: string): HTMLImageElement {
@@ -122,7 +63,7 @@ function buildFaviconImg(dataUrl: string): HTMLImageElement {
 function buildLinkIcon(url: string, fallbackIcon: Node | null): HTMLElement {
   const shell = document.createElement("span");
   shell.className = iconStyles.linkIcon;
-  shell.setAttribute(ICON_ATTR, "");
+  shell.setAttribute(LINK_ICON_ATTR, "");
   shell.contentEditable = "false";
   shell.setAttribute("aria-hidden", "true");
   const favicon = peekFavicon(url);
@@ -163,18 +104,17 @@ function isWholeUrl(text: string): boolean {
 export function relayoutComposerLinks(root: HTMLElement, options: ComposerLinkOptions = {}): void {
   if (!root.isContentEditable) return;
 
-  // 光标书签先行：记不住（位置在芯片子树里等）就宁可不重排
   const selection = window.getSelection();
-  let anchor: number | null = null;
-  let focus: number | null = null;
-  if (selection && selection.rangeCount > 0) {
-    const range = selection.getRangeAt(0);
-    if (root.contains(range.startContainer) && root.contains(range.endContainer)) {
-      anchor = positionCharOffset(root, range.startContainer, range.startOffset);
-      focus = positionCharOffset(root, range.endContainer, range.endOffset);
-      if (anchor === null || focus === null) return;
-    }
+  const bookmark = selection ? bookmarkComposerSelection(root, selection) : null;
+  // 一端在编辑器内、另一端在芯片或编辑器外时，不改写不能完整恢复的选区。
+  if (
+    selection &&
+    (root.contains(selection.anchorNode) || root.contains(selection.focusNode)) &&
+    !bookmark
+  ) {
+    return;
   }
+  let structureChanged = false;
 
   // 1) 既有链接 span：结构碎裂 / 混进芯片或换行 / 文本不再是完整 URL → 摊平
   //    （文本节点本体保留、字符一个不动）；合法但文本节点被编辑拆碎 → 合并回一个
@@ -182,7 +122,7 @@ export function relayoutComposerLinks(root: HTMLElement, options: ComposerLinkOp
     if (!span.isConnected) continue;
     const parent = span.parentNode;
     if (!parent) continue;
-    const icon = span.querySelector<HTMLElement>(`[${ICON_ATTR}]`);
+    const icon = span.querySelector<HTMLElement>(`[${LINK_ICON_ATTR}]`);
     const broken = span.querySelector(CHIP_SELECTOR) || span.querySelector("br");
     const textParts = Array.from(span.childNodes).filter(
       (child): child is Text => child instanceof Text && child.data.length > 0,
@@ -193,6 +133,7 @@ export function relayoutComposerLinks(root: HTMLElement, options: ComposerLinkOp
     const joined = textParts.map((part) => part.data).join("");
     if (structural && isWholeUrl(joined)) {
       if (textParts.length > 1) {
+        structureChanged = true;
         textParts[0].data = joined;
         for (const part of textParts.slice(1)) part.remove();
       }
@@ -203,6 +144,7 @@ export function relayoutComposerLinks(root: HTMLElement, options: ComposerLinkOp
       parent.insertBefore(child, span);
     }
     span.remove();
+    structureChanged = true;
   }
 
   // 2) 纯文本节点里的 URL：拆段包 span。切片按 splitMessageUrls（尾部标点留在 span 外）；
@@ -220,6 +162,7 @@ export function relayoutComposerLinks(root: HTMLElement, options: ComposerLinkOp
       }
     }
     text.replaceWith(frag);
+    structureChanged = true;
   }
 
   // 3) 兜底图标升级：favicon 已到位的壳原地换 img（只升级兜底壳，不复活被删的图标）
@@ -232,24 +175,8 @@ export function relayoutComposerLinks(root: HTMLElement, options: ComposerLinkOp
     shell.removeAttribute(ICON_FALLBACK_ATTR);
   }
 
-  // 4) 按书签还原光标（纯文本字符数在改写前后不变）
-  if (selection && anchor !== null && focus !== null) {
-    const a = caretPositionFor(root, anchor);
-    const range = document.createRange();
-    if (anchor === focus) {
-      range.setStart(a.node, a.offset);
-      range.collapse(true);
-    } else {
-      const f = caretPositionFor(root, focus);
-      if (anchor < focus) {
-        range.setStart(a.node, a.offset);
-        range.setEnd(f.node, f.offset);
-      } else {
-        range.setStart(f.node, f.offset);
-        range.setEnd(a.node, a.offset);
-      }
-    }
-    selection.removeAllRanges();
-    selection.addRange(range);
+  // 图标升级和无 URL 的静默输入都不需要重设选区。
+  if (structureChanged && selection && bookmark) {
+    restoreComposerSelection(root, selection, bookmark);
   }
 }

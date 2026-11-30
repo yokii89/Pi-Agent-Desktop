@@ -16,7 +16,12 @@ import { type ComposerDraftPart, sameComposerContent } from "../../stores/compos
 import type { FileMention } from "../../stores/composerStore";
 import { useUiStore } from "../../stores/uiStore";
 import { loadGsap, prefersReducedMotion } from "../../utils/animation";
-import { replaceCaretToken, textBeforeCaret } from "../../utils/composerCaret";
+import {
+  composerChipBeforeCaret,
+  removeComposerChip,
+  replaceCaretToken,
+  textBeforeCaret,
+} from "../../utils/composerCaret";
 import {
   EL_ID_ATTR,
   FILE_ID_ATTR,
@@ -240,6 +245,24 @@ export function Composer({
     reportDraft();
   }, [onContentChange, onTextChange, reportDraft]);
 
+  const removeChip = useCallback(
+    (chip: HTMLElement): boolean => {
+      const root = rootRef.current;
+      if (!root) return false;
+      const elementId = chip.getAttribute(EL_ID_ATTR);
+      const filePath = chip.getAttribute(FILE_ID_ATTR);
+      if (!removeComposerChip(root, chip, chip.hasAttribute(SLASH_CMD_ATTR))) return false;
+      // 先报告合并后的真实正文，避免 store 仅过滤芯片后留下相邻 text 片段而触发整体恢复。
+      reportContent();
+      if (elementId) {
+        setDetail(null);
+        onRemoveElement(elementId);
+      } else if (filePath) onRemoveFileMention?.(filePath);
+      return true;
+    },
+    [onRemoveElement, onRemoveFileMention, reportContent],
+  );
+
   const paintChip = useCallback(
     (item: BrowserContextItem): HTMLElement => {
       const chip = createChipElement(item);
@@ -297,13 +320,12 @@ export function Composer({
       remove.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        setDetail(null);
-        onRemoveElement(item.id);
+        removeChip(chip);
       });
       chip.appendChild(remove);
       return chip;
     },
-    [onRemoveElement, t],
+    [removeChip, t],
   );
 
   /** 文件/文件夹引用芯片：@ 选中后嵌在文字中间，图标与候选栏一致。 */
@@ -705,64 +727,9 @@ export function Composer({
     }
     if (event.key !== "Backspace") return;
     const root = rootRef.current;
-    const selection = window.getSelection();
-    if (!root || !selection || selection.rangeCount === 0 || !selection.isCollapsed) return;
-    const range = selection.getRangeAt(0);
-    const takeChipId = (el: HTMLElement): "el" | "file" | "slash" | null => {
-      if (el.hasAttribute(EL_ID_ATTR)) return "el";
-      if (el.hasAttribute(FILE_ID_ATTR)) return "file";
-      if (el.hasAttribute(SLASH_CMD_ATTR)) return "slash";
-      return null;
-    };
-    /** 斜杠命令芯片不在 store：退格直接摘 DOM。 */
-    const removeSlashChip = (el: HTMLElement): void => {
-      event.preventDefault();
-      const spacer = el.nextSibling;
-      el.remove();
-      if (spacer?.textContent === " ") spacer.remove();
-      reportContent();
-    };
-    if (range.startContainer === root && range.startOffset > 0) {
-      const prev = root.childNodes[range.startOffset - 1];
-      if (prev instanceof HTMLElement) {
-        const kind = takeChipId(prev);
-        if (kind === "el") {
-          event.preventDefault();
-          const id = prev.getAttribute(EL_ID_ATTR);
-          if (id) onRemoveElement(id);
-          return;
-        }
-        if (kind === "file") {
-          event.preventDefault();
-          const id = prev.getAttribute(FILE_ID_ATTR);
-          if (id) onRemoveFileMention?.(id);
-          return;
-        }
-        if (kind === "slash") {
-          removeSlashChip(prev);
-          return;
-        }
-      }
-    }
-    if (
-      range.startContainer.nodeType === Node.TEXT_NODE &&
-      range.startOffset === 0 &&
-      range.startContainer.previousSibling instanceof HTMLElement
-    ) {
-      const prev = range.startContainer.previousSibling;
-      const kind = takeChipId(prev);
-      if (kind === "el") {
-        event.preventDefault();
-        const id = prev.getAttribute(EL_ID_ATTR);
-        if (id) onRemoveElement(id);
-      } else if (kind === "file") {
-        event.preventDefault();
-        const id = prev.getAttribute(FILE_ID_ATTR);
-        if (id) onRemoveFileMention?.(id);
-      } else if (kind === "slash") {
-        removeSlashChip(prev);
-      }
-    }
+    if (!root) return;
+    const chip = composerChipBeforeCaret(root);
+    if (chip && removeChip(chip)) event.preventDefault();
   };
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>): void => {

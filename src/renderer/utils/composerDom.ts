@@ -4,6 +4,7 @@ import type { PositionedFileMention } from "./fileMentionFormat";
 export const EL_ID_ATTR = "data-el-id";
 export const FILE_ID_ATTR = "data-file-id";
 export const SLASH_CMD_ATTR = "data-slash-cmd";
+export const LINK_ICON_ATTR = "data-link-icon";
 
 /** Insert an external context chip at the selection, or append when unfocused. */
 export function insertNodeAtCaret(root: HTMLElement, node: Node): void {

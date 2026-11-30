@@ -37,7 +37,7 @@ import {
 } from "../services/slashCommandCache";
 import { prefetchService } from "../services/workerService";
 import { buildUserHistory } from "../utils/composerHistory";
-import { piImageFromDisplay, type UserMessageImage } from "../utils/imageAttach";
+import type { UserMessageImage } from "../utils/imageAttach";
 import { buildPageContext } from "../utils/pageContext";
 import {
   type ComposerDraftContent,
@@ -77,6 +77,7 @@ import {
   setAttention,
 } from "./sessionBuckets";
 import { notifySessionRuntimeContext } from "./sessionContextBridge";
+import { type PendingSend, SessionPendingSends } from "./sessionPendingSends";
 import {
   type QueuedMessage,
   type QueuedMessagePayloads,
@@ -84,6 +85,7 @@ import {
   SessionQueuePayloads,
   withQueueIntent,
 } from "./sessionQueuePayloads";
+import { lastUserRetryPayload } from "./sessionRetryPayload";
 import type { SessionEntry } from "./sessionTranscript";
 import { type PageId, useUiStore } from "./uiStore";
 import { useRuntimeReconciliation } from "./useRuntimeReconciliation";
@@ -461,6 +463,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    */
   const queueStopsRef = useRef(0);
   const queuePayloads = useRef(new SessionQueuePayloads());
+  const pendingSends = useRef(new SessionPendingSends());
 
   const activeBucket = getActiveBucket(bucketsState);
   const phase = activeBucket?.phase ?? "empty";
@@ -830,6 +833,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         });
         if (opts.sessionFile) sessionIdByFileRef.current.set(opts.sessionFile, id);
         if (id !== bucketId) {
+          pendingSends.current.remap(bucketId, id);
           drafts.move(composerDraftKey(bucketId, null), composerDraftKey(id, null));
           // 临时桶换成权威 id 时，pending 行上的名字跟着换 key，别留在旧 id 下
           const from = pendingFileKey(bucketId);
@@ -1529,6 +1533,33 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     ],
   );
 
+  /** Roll back only the cancelled request; the live process and migrated draft remain usable. */
+  const discardPendingSend = useCallback(
+    (request: PendingSend): void => {
+      setState((prev) => {
+        let next = prev;
+        for (const id of request.rollbackSessionIds) {
+          const bucket = next.buckets.get(id);
+          if (!bucket) continue;
+          const ownsOptimistic = bucket.entries.some(
+            (entry) => entry.kind === "user" && entry.id === request.id && entry.optimistic,
+          );
+          next = applyEntries(next, id, { type: "discardOptimisticUser", id: request.id });
+          if (
+            ownsOptimistic &&
+            pendingSends.current.isLatest(request, id) &&
+            !pendingSends.current.hasUncancelled(id)
+          ) {
+            next = patchBucket(next, id, { phase: "idle" });
+          }
+          if (!pendingSends.current.hasStartPending(id)) next = clearStartPending(next, id);
+        }
+        return next;
+      });
+    },
+    [setState],
+  );
+
   const send = useCallback(
     async (
       text: string,
@@ -1583,166 +1614,206 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         });
         bindActive(sid);
       }
-      if (!queueing) {
-        setState((prev) => {
-          let next = applyEntries(prev, sid, {
-            type: "userMessage",
-            text: trimmed,
-            items,
-            images: displayImages.length > 0 ? displayImages : undefined,
-            optimistic: true,
+      const request = pendingSends.current.begin(sid, !bucket?.processAlive);
+      try {
+        if (!queueing) {
+          setState((prev) => {
+            let next = applyEntries(prev, sid, {
+              type: "userMessage",
+              id: request.id,
+              text: trimmed,
+              items,
+              consoleErrors: context?.consoleErrors,
+              images: displayImages.length > 0 ? displayImages : undefined,
+              optimistic: true,
+            });
+            next = patchBucket(next, sid, { phase: "running" });
+            const current = next.buckets.get(sid);
+            if (current && !current.sessionFile) {
+              next = indexFileOnly(next, sid, pendingFileKey(sid));
+            }
+            return next;
           });
-          next = patchBucket(next, sid, { phase: "running" });
-          const current = next.buckets.get(sid);
-          if (current && !current.sessionFile) {
-            next = indexFileOnly(next, sid, pendingFileKey(sid));
-          }
-          return next;
-        });
-      }
-      // 同步乐观行（发送瞬间上侧栏，不等 setState 提交）：无 file 桶的 start 恒返回
-      // bucketId（无 file 不可能 reuse），先于 start 插入才不会被主进程 start 内的
-      // 模型对齐 RPC 拖延；已有真实 JSONL 的会话磁盘行已覆盖，不插 pending。
-      // 排队不参与：侧栏标题已由首条消息决定。
-      if (!queueing && !bucket?.sessionFile) {
-        // 仅图无文时侧栏标题不能空白（docs/design/21）
-        const pendingTitle =
-          trimmed ||
-          (displayImages.length > 0 ? `[图片] ${displayImages[0]?.name ?? ""}`.trim() : "");
-        upsertPendingSummary(targetId, pendingTitle, bucket?.cwd ?? cwdRef.current ?? null);
-      }
-      if (!bucket?.processAlive) {
-        // 冷启动进度条驱动源（docs/会话进程懒加载方案 §3.2）：成功/失败都要收尾；
-        // 清理走 clearStartPending 判桶存在——迁移分支会 delete 旧桶，
-        // patchBucket 的 ensureBucket 会把已删桶复活成僵尸桶
-        setState((prev) => patchBucket(prev, targetId as SessionId, { startPending: true }));
-        let started: SessionId | null = null;
-        try {
-          started = await startBucket(targetId, {
-            sessionFile: bucket?.sessionFile ?? undefined,
-            cwd: bucket?.cwd ?? cwdRef.current,
-            makeActive: true,
-          });
-        } finally {
-          setState((prev) => clearStartPending(prev, targetId as SessionId));
-          if (started) {
-            const startedId = started;
-            setState((prev) => clearStartPending(prev, startedId));
-          }
         }
-        if (!started) {
-          if (fromHome) {
-            const restoredHomeDraft = drafts.move(targetDraftKey, sourceKey, sourceDraft);
-            if (restoredHomeDraft) {
+        // 同步乐观行（发送瞬间上侧栏，不等 setState 提交）：无 file 桶的 start 恒返回
+        // bucketId（无 file 不可能 reuse），先于 start 插入才不会被主进程 start 内的
+        // 模型对齐 RPC 拖延；已有真实 JSONL 的会话磁盘行已覆盖，不插 pending。
+        // 排队不参与：侧栏标题已由首条消息决定。
+        if (!queueing && !bucket?.sessionFile) {
+          // 仅图无文时侧栏标题不能空白（docs/design/21）
+          const pendingTitle =
+            trimmed ||
+            (displayImages.length > 0 ? `[图片] ${displayImages[0]?.name ?? ""}`.trim() : "");
+          upsertPendingSummary(targetId, pendingTitle, bucket?.cwd ?? cwdRef.current ?? null);
+        }
+        if (!bucket?.processAlive) {
+          // 冷启动进度条驱动源（docs/会话进程懒加载方案 §3.2）：成功/失败都要收尾；
+          // 清理走 clearStartPending 判桶存在——迁移分支会 delete 旧桶，
+          // patchBucket 的 ensureBucket 会把已删桶复活成僵尸桶
+          setState((prev) => patchBucket(prev, targetId as SessionId, { startPending: true }));
+          let started: SessionId | null = null;
+          try {
+            started = await startBucket(targetId, {
+              sessionFile: bucket?.sessionFile ?? undefined,
+              cwd: bucket?.cwd ?? cwdRef.current,
+              makeActive: true,
+            });
+          } finally {
+            pendingSends.current.finishStart(request);
+            setState((prev) => {
+              let next = prev;
+              for (const id of new Set([targetId as SessionId, request.sessionId])) {
+                if (!pendingSends.current.hasStartPending(id)) next = clearStartPending(next, id);
+              }
+              return next;
+            });
+          }
+          if (pendingSends.current.isCancelled(request)) {
+            discardPendingSend(request);
+            return null;
+          }
+          if (!started) {
+            if (fromHome) {
+              const restoredHomeDraft = drafts.move(targetDraftKey, sourceKey, sourceDraft);
+              if (restoredHomeDraft) {
+                dropPendingSummary(targetId);
+                setState((prev) => {
+                  const buckets = new Map(prev.buckets);
+                  buckets.delete(sid);
+                  const fileIndex = new Map(prev.fileIndex);
+                  fileIndex.delete(pendingFileKey(sid));
+                  const next = { ...prev, buckets, fileIndex };
+                  return next.activeKey === sid ? setActiveKey(next, null) : next;
+                });
+                if (activeKeyRef.current === sid) bindActive(null);
+              } else {
+                // 首页已被下一项新任务占用：保留失败桶和它的草稿，让侧栏仍可重新打开。
+                setState((prev) => {
+                  if (!prev.buckets.has(sid)) return prev;
+                  let next = applyEntries(prev, sid, {
+                    type: "discardOptimisticUser",
+                    id: request.id,
+                  });
+                  next = patchBucket(next, sid, { phase: "idle", startPending: false });
+                  return next;
+                });
+              }
+            } else {
               dropPendingSummary(targetId);
               setState((prev) => {
-                const buckets = new Map(prev.buckets);
-                buckets.delete(sid);
-                const fileIndex = new Map(prev.fileIndex);
-                fileIndex.delete(pendingFileKey(sid));
-                const next = { ...prev, buckets, fileIndex };
-                return next.activeKey === sid ? setActiveKey(next, null) : next;
-              });
-              if (activeKeyRef.current === sid) bindActive(null);
-            } else {
-              // 首页已被下一项新任务占用：保留失败桶和它的草稿，让侧栏仍可重新打开。
-              setState((prev) => {
                 if (!prev.buckets.has(sid)) return prev;
-                let next = applyEntries(prev, sid, { type: "discardOptimisticUser" });
-                next = patchBucket(next, sid, { phase: "idle", startPending: false });
+                let next = applyEntries(prev, sid, {
+                  type: "discardOptimisticUser",
+                  id: request.id,
+                });
+                next = patchBucket(next, sid, { phase: bucket?.phase ?? "idle" });
                 return next;
               });
             }
-          } else {
-            dropPendingSummary(targetId);
+            return null;
+          }
+          targetId = started;
+          sid = started;
+          if (fromHome && (cwdRef.current ?? null) !== cwdAtSend) {
+            setState((prev) => (prev.activeKey === sid ? setActiveKey(prev, null) : prev));
+            if (activeKeyRef.current === sid) bindActive(null);
+          }
+          // 冷启动成功后补应用输入栏思考档位（§3.5）：spawn 参数不带 thinking，
+          // 冷态改档位只写了本地 composerStore；不补发则实际跑 pi 默认档位。
+          // 先于 prompt 发起即可保序，不阻塞发送；pi 可能按模型能力 clamp，回执后拉一次真值。
+          void sessionService
+            .setThinkingLevel(thinkingLevelAtSend, targetId)
+            .then(() => refreshModelState())
+            .catch(() => undefined);
+        } else {
+          bindActive(targetId);
+        }
+
+        // 会话与用户气泡已乐观呈现；pi 启动成功后再提交提示，失败时撤回临时会话并恢复草稿。
+        const promptText =
+          items.length > 0
+            ? buildPageContext({
+                text: trimmed,
+                items,
+                consoleErrors: context?.consoleErrors ?? [],
+              })
+            : trimmed;
+        if (pendingSends.current.isCancelled(request)) {
+          discardPendingSend(request);
+          return null;
+        }
+        scheduleClaim(targetId);
+        try {
+          // No await between this check and submit's synchronous prompt callback.
+          if (!pendingSends.current.submit(request)) {
+            discardPendingSend(request);
+            return null;
+          }
+          const disposition = await queuePayloads.current.submit(
+            sid,
+            { text: promptText, intent, images, displayImages, draft: context?.draft },
+            () =>
+              sessionService.prompt(
+                promptText,
+                sid,
+                images.length > 0 ? images : undefined,
+                intent,
+              ),
+          );
+          setState((prev) => {
+            if (!prev.buckets.has(sid)) return prev;
+            if (disposition === "queued" && !queueing) {
+              // 本地以为空闲、pi 实际在流式：撤掉乐观气泡，排队项由 queue_update 接管
+              return applyEntries(prev, sid, { type: "discardOptimisticUser", id: request.id });
+            }
+            if (disposition === "started" && queueing) {
+              // 本地以为在跑、pi 实际已结束：补插用户气泡（response 先于 agent_start）
+              let next = applyEntries(prev, sid, {
+                type: "userMessage",
+                text: trimmed,
+                items,
+                consoleErrors: context?.consoleErrors,
+                images: displayImages.length > 0 ? displayImages : undefined,
+              });
+              next = patchBucket(next, sid, { phase: "running" });
+              const still = next.buckets.get(sid);
+              if (still && !still.sessionFile) {
+                next = indexFileOnly(next, sid, pendingFileKey(sid));
+              }
+              return next;
+            }
+            if (disposition === "handled" && !queueing) {
+              // 扩展命令 / 输入处理器消费了输入，不产生用户消息
+              return applyEntries(prev, sid, { type: "discardOptimisticUser", id: request.id });
+            }
+            return prev;
+          });
+          return disposition;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "发送失败";
+          showToast(message);
+          // 运行中失败：不动编辑器（TaskInput 据此保留草稿），也不把仍在跑的 run 置 idle
+          if (!queueing) {
             setState((prev) => {
               if (!prev.buckets.has(sid)) return prev;
-              let next = applyEntries(prev, sid, { type: "discardOptimisticUser" });
-              next = patchBucket(next, sid, { phase: bucket?.phase ?? "idle" });
+              let next = applyEntries(prev, sid, {
+                type: "processError",
+                message,
+                title: "发送失败",
+              });
+              next = patchBucket(next, sid, { phase: "idle" });
               return next;
             });
           }
           return null;
         }
-        targetId = started;
-        sid = started;
-        if (fromHome && (cwdRef.current ?? null) !== cwdAtSend) {
-          setState((prev) => (prev.activeKey === sid ? setActiveKey(prev, null) : prev));
-          if (activeKeyRef.current === sid) bindActive(null);
-        }
-        // 冷启动成功后补应用输入栏思考档位（§3.5）：spawn 参数不带 thinking，
-        // 冷态改档位只写了本地 composerStore；不补发则实际跑 pi 默认档位。
-        // 先于 prompt 发起即可保序，不阻塞发送；pi 可能按模型能力 clamp，回执后拉一次真值。
-        void sessionService
-          .setThinkingLevel(thinkingLevelAtSend, targetId)
-          .then(() => refreshModelState())
-          .catch(() => undefined);
-      } else {
-        bindActive(targetId);
-      }
-
-      // 会话与用户气泡已乐观呈现；pi 启动成功后再提交提示，失败时撤回临时会话并恢复草稿。
-      const promptText =
-        items.length > 0
-          ? buildPageContext({ text: trimmed, items, consoleErrors: context?.consoleErrors ?? [] })
-          : trimmed;
-      scheduleClaim(targetId);
-      try {
-        const disposition = await queuePayloads.current.submit(
-          sid,
-          { text: promptText, intent, images, displayImages, draft: context?.draft },
-          () =>
-            sessionService.prompt(promptText, sid, images.length > 0 ? images : undefined, intent),
-        );
-        setState((prev) => {
-          if (!prev.buckets.has(sid)) return prev;
-          if (disposition === "queued" && !queueing) {
-            // 本地以为空闲、pi 实际在流式：撤掉乐观气泡，排队项由 queue_update 接管
-            return applyEntries(prev, sid, { type: "discardOptimisticUser" });
-          }
-          if (disposition === "started" && queueing) {
-            // 本地以为在跑、pi 实际已结束：补插用户气泡（response 先于 agent_start）
-            let next = applyEntries(prev, sid, {
-              type: "userMessage",
-              text: trimmed,
-              items,
-              images: displayImages.length > 0 ? displayImages : undefined,
-            });
-            next = patchBucket(next, sid, { phase: "running" });
-            const still = next.buckets.get(sid);
-            if (still && !still.sessionFile) {
-              next = indexFileOnly(next, sid, pendingFileKey(sid));
-            }
-            return next;
-          }
-          if (disposition === "handled" && !queueing) {
-            // 扩展命令 / 输入处理器消费了输入，不产生用户消息
-            return applyEntries(prev, sid, { type: "discardOptimisticUser" });
-          }
-          return prev;
-        });
-        return disposition;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "发送失败";
-        showToast(message);
-        // 运行中失败：不动编辑器（TaskInput 据此保留草稿），也不把仍在跑的 run 置 idle
-        if (!queueing) {
-          setState((prev) => {
-            if (!prev.buckets.has(sid)) return prev;
-            let next = applyEntries(prev, sid, {
-              type: "processError",
-              message,
-              title: "发送失败",
-            });
-            next = patchBucket(next, sid, { phase: "idle" });
-            return next;
-          });
-        }
-        return null;
+      } finally {
+        pendingSends.current.finish(request);
       }
     },
     [
       bindActive,
+      discardPendingSend,
       drafts,
       dropPendingSummary,
       refreshModelState,
@@ -1829,6 +1900,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const id = activeKeyRef.current;
     if (!id) return;
     const bucket = bucketsStateRef.current.buckets.get(id);
+    // Invalidate synchronously, before abort and before any in-flight start can resume.
+    const cancelled = pendingSends.current.cancelUnsubmitted(id);
+    for (const request of cancelled) discardPendingSend(request);
     const draft = drafts.bind(composerDraftKey(id, null));
     const hasQueued = Boolean(
       bucket && bucket.queue.steering.length + bucket.queue.followUp.length > 0,
@@ -1861,7 +1935,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         queueStopsRef.current = Math.max(0, queueStopsRef.current - 1);
       }
     })();
-  }, [drafts, clearQueue, setState, showToast]);
+  }, [discardPendingSend, drafts, clearQueue, setState, showToast]);
 
   /**
    * 单条队列动作的共同路径（docs/design/93）：pi 只有全量 clear_queue，
@@ -2016,18 +2090,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return bucket ? lastUserTextOf(bucket.entries) : null;
   }, []);
 
-  const lastUserPayload = useMemo(() => {
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const entry = entries[i];
-      if (
-        entry.kind === "user" &&
-        (entry.text.trim().length > 0 || (entry.images?.length ?? 0) > 0)
-      ) {
-        return { text: entry.text, images: entry.images };
-      }
-    }
-    return null;
-  }, [entries]);
+  const lastUserPayload = useMemo(() => lastUserRetryPayload(entries), [entries]);
 
   const canRetryLastUser = lastUserPayload !== null && phase !== "running";
 
@@ -2039,11 +2102,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const retryLastUserMessage = useCallback(async (): Promise<void> => {
     const payload = lastUserPayloadRef.current;
     if (!payload || phase === "running") return;
-    const displayImages = payload.images ?? [];
-    const images = displayImages.map(piImageFromDisplay);
-    await send(payload.text, {
-      ...(images.length > 0 ? { images, displayImages } : {}),
-    });
+    await send(payload.text, payload);
   }, [phase, send]);
 
   /** 历史召回读数：只读 ref，零依赖，因此 meta context 的身份不随流式 delta 变化。 */

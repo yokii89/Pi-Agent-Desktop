@@ -30,6 +30,8 @@ export interface ComposerDraftContent {
 export interface ComposerDraft extends ComposerDraftContent {
   edits: ComposerDraftEdit[];
   sending: boolean;
+  /** 尚未完成的附件处理批次数，跨输入栏卸载保留。 */
+  pendingAttachments: number;
 }
 
 const EMPTY_DRAFT: ComposerDraft = {
@@ -40,6 +42,7 @@ const EMPTY_DRAFT: ComposerDraft = {
   chatElements: [],
   edits: [],
   sending: false,
+  pendingAttachments: 0,
 };
 
 /** 入队时保留可编辑内容；不把发送锁或待消费的编辑操作带回输入栏。 */
@@ -91,6 +94,11 @@ export class ComposerDraftHandle {
   private browserRevision = 0;
   private readonly capturedElements = new WeakMap<BrowserContextItem, number>();
   private readonly restoredDrafts = new WeakSet<ComposerDraftContent>();
+  private readonly knownFiles = new Map<string, FileMention>();
+  private readonly knownElements = new Map<
+    string,
+    { item: BrowserContextItem; revision: number }
+  >();
 
   constructor(private readonly notify: () => void) {}
 
@@ -114,11 +122,70 @@ export class ComposerDraftHandle {
     );
   }
 
+  private rememberReferences(draft: ComposerDraft): void {
+    for (const item of draft.fileMentions) this.knownFiles.set(item.path, item);
+    for (const item of draft.chatElements) {
+      this.knownElements.set(item.id, { item, revision: this.browserRevision });
+    }
+  }
+
   update = (update: (draft: ComposerDraft) => ComposerDraft): void => {
     const next = update(this.snapshot);
     if (next === this.snapshot) return;
+    if (next === EMPTY_DRAFT) {
+      // 受理后真正清空才结束本轮原生 undo 的引用历史；排队快照另由弱引用记录导航版本。
+      this.knownFiles.clear();
+      this.knownElements.clear();
+    } else {
+      // DOM 删除会先移除引用，再上报正文，必须同时记住更新两侧的真实元数据。
+      this.rememberReferences(this.snapshot);
+      this.rememberReferences(next);
+    }
     this.snapshot = next;
     this.notify();
+  };
+
+  /** 只恢复本草稿已知、且由 DOM 重新上报的芯片；普通文本不会生成引用。 */
+  setContent = (content: ComposerDraftPart[]): void => {
+    this.update((draft) => {
+      const files = new Set(draft.fileMentions.map((item) => item.path));
+      const elements = new Set(draft.chatElements.map((item) => item.id));
+      let fileMentions = draft.fileMentions;
+      let chatElements = draft.chatElements;
+      for (const part of content) {
+        if (part.kind === "file" && !files.has(part.path)) {
+          const item = this.knownFiles.get(part.path);
+          if (item) {
+            files.add(part.path);
+            fileMentions = [...fileMentions, item];
+          }
+        } else if (part.kind === "element" && !elements.has(part.id)) {
+          const known = this.knownElements.get(part.id);
+          if (known) {
+            elements.add(part.id);
+            chatElements = [
+              ...chatElements,
+              known.revision < this.browserRevision ? { ...known.item, stale: true } : known.item,
+            ];
+          }
+        }
+      }
+      return sameComposerContent(draft.content, content) &&
+        fileMentions === draft.fileMentions &&
+        chatElements === draft.chatElements
+        ? draft
+        : { ...draft, content, fileMentions, chatElements };
+    });
+  };
+
+  /** 处理锁跟随草稿对象；切换/重挂载不会放行尚未解码完的附件。 */
+  processAttachments = async <T>(process: () => Promise<T>): Promise<T> => {
+    this.update((draft) => ({ ...draft, pendingAttachments: draft.pendingAttachments + 1 }));
+    try {
+      return await process();
+    } finally {
+      this.update((draft) => ({ ...draft, pendingAttachments: draft.pendingAttachments - 1 }));
+    }
   };
 
   addChatElement(item: BrowserContextItem): void {
@@ -250,7 +317,7 @@ export class ComposerDraftHandle {
 
   /** pi 受理后才清空；等待期间的编辑、切页与其它会话草稿不受回执影响。 */
   submit = async (send: () => Promise<PromptDisposition | null>): Promise<boolean> => {
-    if (this.submitting) return false;
+    if (this.submitting || this.snapshot.pendingAttachments > 0) return false;
     this.submitting = true;
     const pending = { ...this.snapshot, sending: true };
     this.update(() => pending);
