@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { formatFileMentionPrompt, type PositionedFileMention } from "./fileMentionFormat";
+import {
+  FILE_MENTION_PREFIX,
+  formatFileMentionPrompt,
+  type PositionedFileMention,
+} from "./fileMentionFormat";
 import { buildPageContext } from "./pageContext";
 import {
   parseUserMessageSegments,
@@ -150,7 +154,8 @@ describe("file mention round trips", () => {
     expect(readableUserMessage(parseUserMessageSegments(prompt))).toBe(
       "手打 @src/a.ts 然后@a.ts继续",
     );
-    expect(prompt).toContain("引用路径：\n- D:\\项目\\src\\a.ts");
+    expect(prompt).toContain("引用路径：\n- src/a.ts");
+    expect(prompt).not.toContain("D:\\项目");
   });
 
   it("preserves same-name files, directories, spaces, Unicode and chip order", () => {
@@ -166,6 +171,12 @@ describe("file mention round trips", () => {
 
   it("supports reference-only messages", () => {
     const prompt = formatFileMentionPrompt("@src/a.ts ", [file]);
+    expect(files(prompt)).toEqual([{ ...file, path: "src/a.ts" }]);
+    expect(readableUserMessage(parseUserMessageSegments(prompt))).toBe("@a.ts");
+  });
+
+  it("reads existing metadata with absolute workspace paths", () => {
+    const prompt = `@src/a.ts\n\n${FILE_MENTION_PREFIX}${JSON.stringify([file])} -->\n\n引用路径：\n- ${file.path}`;
     expect(files(prompt)).toEqual([file]);
     expect(readableUserMessage(parseUserMessageSegments(prompt))).toBe("@a.ts");
   });
