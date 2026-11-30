@@ -1,5 +1,13 @@
 import { Folder } from "@phosphor-icons/react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { FsSearchHit, PiSlashCommand } from "../../../shared/ipc";
 import { FileIcon } from "../../fileIcons/FileIcon";
 import { useGlideOverlay } from "../../hooks/useGlideOverlay";
@@ -14,6 +22,7 @@ import { useSessionMeta, useSessionQueue } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import { useComposerDraft } from "../../stores/useComposerDraft";
 import { buildComposerPrompt } from "../../utils/composerPrompt";
+import { type ComposerSuggestionQuery, ComposerSuggestions } from "../../utils/composerSuggestions";
 import {
   createFileAttachmentId,
   MAX_ATTACH_FILES,
@@ -38,15 +47,36 @@ import styles from "./TaskInput.module.css";
 import { TaskInputContextBar } from "./TaskInputContextBar";
 import { TaskInputToolbar } from "./TaskInputToolbar";
 
-type SuggestKind = "file" | "slash" | null;
-
-/** PiDesk 输入栏本地命令（docs/design/73）：不进 pi 命令表，斜杠菜单单独成组。 */
-interface LocalSlashCommand {
-  name: string;
-  description: string;
+interface SuggestItem {
+  id: string;
+  label: string;
+  hint?: string;
+  kind?: string;
+  file?: FsSearchHit;
+  group?: "local" | "commands" | "skills";
 }
 
-type SlashGroupItem = PiSlashCommand | LocalSlashCommand;
+function slashSuggestionItems(
+  commands: PiSlashCommand[],
+  query: string,
+  steerDescription: string,
+  skillDescription: string,
+): SuggestItem[] {
+  const q = query.trim().toLowerCase();
+  const toItem = (command: PiSlashCommand): SuggestItem => ({
+    id: command.name,
+    label: `/${command.name}`,
+    hint: command.description || (command.source === "skill" ? skillDescription : ""),
+    group: command.source === "skill" ? "skills" : "commands",
+  });
+  return [
+    { id: "steer", label: "/steer", hint: steerDescription, group: "local" as const },
+    ...commands.filter((command) => command.source !== "skill").map(toItem),
+    ...commands.filter((command) => command.source === "skill").map(toItem),
+  ].filter(
+    (item) => !q || item.label.toLowerCase().includes(q) || item.hint?.toLowerCase().includes(q),
+  );
+}
 
 interface TaskInputProps {
   variant: "empty" | "session";
@@ -80,12 +110,15 @@ export function TaskInput({
   const { showToast, inputBuddy, inputEffect } = useUiStore();
   const browser = useBrowserStore();
   const { currentProject } = useProjectStore();
+  const cwd = currentProject?.dir ?? null;
   const { thinkingLevel, thinkingLevels } = useComposerStore();
   const {
     content: draftContent,
     record,
     setContent: setDraftContent,
     sending,
+    pendingAttachments,
+    processAttachments,
     submit,
     edits,
     takeEdits,
@@ -106,35 +139,29 @@ export function TaskInput({
   const [hasContent, setHasContent] = useState(false);
   const [focusSeq, setFocusSeq] = useState(0);
   const [insertTrigger, setInsertTrigger] = useState<{ kind: "@" | "/"; seq: number } | null>(null);
-  const [suggest, setSuggest] = useState<{
-    kind: Exclude<SuggestKind, null>;
-    query: string;
-  } | null>(null);
-  const [fileHits, setFileHits] = useState<FsSearchHit[]>([]);
-  const [slashCommands, setSlashCommands] = useState<PiSlashCommand[]>([]);
-  const [slashLoading, setSlashLoading] = useState(false);
-  const [suggestIndex, setSuggestIndex] = useState(0);
-  const slashFetchSeqRef = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 草稿/工作区变化必须拥有新的查询生命周期
+  const suggestions = useMemo(() => new ComposerSuggestions<SuggestItem>(), [record, cwd]);
+  const {
+    query: suggest,
+    request: suggestRequest,
+    items: suggestItems,
+    loading: suggestLoading,
+    index: suggestIndex,
+  } = useSyncExternalStore(suggestions.subscribe, suggestions.getSnapshot);
   const suggestPanelRef = useRef<HTMLDivElement | null>(null);
-  /**
-   * 同一个 token 的重复上报（光标移动、选区变化都会再报一次同样的文本）必须**原样吞掉**：
-   * 早先无条件 setSuggest(新对象) + setSuggestIndex(0) 会让 suggestIndex 被反复清零，
-   * 于是悬停刚把药丸移到第 4 行，下一次上报就把它拽回第 0 行——视觉上就是频闪。
-   */
-  const lastSuggestKey = useRef("");
+  const slashCommandsRef = useRef<{
+    owner: ComposerSuggestions<SuggestItem>;
+    promise: Promise<PiSlashCommand[]>;
+  } | null>(null);
   const setSuggestAndReset = useCallback(
-    (next: { kind: Exclude<SuggestKind, null>; query: string } | null) => {
-      const key = next ? `${next.kind}|${next.query}` : "";
-      if (key === lastSuggestKey.current) return;
-      lastSuggestKey.current = key;
-      setSuggest(next);
-      setSuggestIndex(0);
+    (next: ComposerSuggestionQuery | null) => {
+      if (next) suggestions.open(next);
+      else suggestions.clear();
     },
-    [],
+    [suggestions],
   );
   const prevLenRef = useRef(0);
   const composerRef = useRef<ComposerHandle | null>(null);
-  const searchSeqRef = useRef(0);
   const running = phase === "running";
   /** 顶档 = 当前模型可用档位的最高档；单档（模型不支持思考）不算顶档。 */
   const thinkingAtTop =
@@ -170,7 +197,8 @@ export function TaskInput({
     !hasBlockingView &&
     !switching &&
     !modeTransitioning &&
-    !sending;
+    !sending &&
+    pendingAttachments === 0;
   const currentDraftRef = useRef(record);
   currentDraftRef.current = record;
   const mountedRef = useRef(false);
@@ -180,7 +208,6 @@ export function TaskInput({
       mountedRef.current = false;
     };
   }, []);
-  const cwd = currentProject?.dir ?? null;
 
   const placeholder = switching
     ? t("session.restoring")
@@ -198,126 +225,92 @@ export function TaskInput({
     prevLenRef.current = chatElements.length;
   }, [chatElements.length]);
 
-  /**
-   * 拉取 pi 斜杠命令（docs/会话进程懒加载方案 §5.2）：借用/缓存编排都在
-   * sessionStore.getSlashCommands——冷会话借同 cwd 存活实例或命中缓存，零 spawn。
-   * get_commands 返回扩展命令 / prompt 模板 / skills（docs/rpc.md）。
-   */
-  const loadSlashCommands = useCallback(async (): Promise<void> => {
-    const seq = ++slashFetchSeqRef.current;
-    setSlashLoading(true);
-    try {
-      const list = await getSlashCommands();
-      if (slashFetchSeqRef.current === seq) setSlashCommands(list);
-    } finally {
-      if (slashFetchSeqRef.current === seq) setSlashLoading(false);
-    }
-  }, [getSlashCommands]);
-
-  // 打开 / 建议时确保命令已加载（冷会话不再为菜单预启动 pi）
   useEffect(() => {
-    if (suggest?.kind !== "slash") return;
-    if (slashCommands.length > 0) return;
-    void loadSlashCommands();
-  }, [suggest, slashCommands.length, loadSlashCommands]);
-
-  // 命令列表随 cwd 走（§5.2 跨 cwd 不共享）：切换项目后清空，下次打开 / 重新拉取
-  // biome-ignore lint/correctness/useExhaustiveDependencies: cwd 是重置信号，不在闭包内读取
-  useEffect(() => {
-    setSlashCommands((prev) => (prev.length > 0 ? [] : prev));
-  }, [cwd]);
-
-  // @ 文件/文件夹搜索：空查询返回浅层浏览列表；有查询按文件名或相对路径部分匹配
-  useEffect(() => {
-    if (suggest?.kind !== "file") {
-      setFileHits([]);
-      return;
+    if (!suggestRequest) return;
+    const request = suggestRequest;
+    let cancelled = false;
+    const resolve = (items: SuggestItem[], loading = false): void => {
+      if (!cancelled) suggestions.resolve(request, items, loading);
+    };
+    if (request.kind === "slash") {
+      const toItems = (commands: PiSlashCommand[]): SuggestItem[] =>
+        slashSuggestionItems(
+          commands,
+          request.query,
+          t("session.queue.steerDesc"),
+          t("session.input.group.skills"),
+        );
+      resolve(toItems([]), true);
+      // 同一草稿/工作区复用命令表请求，逐字筛选不重复发 RPC；响应仍逐 token 校验。
+      if (slashCommandsRef.current?.owner !== suggestions) {
+        slashCommandsRef.current = { owner: suggestions, promise: getSlashCommands() };
+      }
+      const cached = slashCommandsRef.current;
+      void cached.promise.then(
+        (commands) => {
+          resolve(toItems(commands));
+          if (commands.length === 0 && slashCommandsRef.current === cached) {
+            slashCommandsRef.current = null;
+          }
+        },
+        () => {
+          resolve(toItems([]));
+          if (slashCommandsRef.current === cached) slashCommandsRef.current = null;
+        },
+      );
+      return () => {
+        cancelled = true;
+      };
     }
     if (!cwd) {
-      setFileHits([]);
+      resolve([]);
       return;
     }
-    const q = suggest.query.trim();
-    const seq = ++searchSeqRef.current;
+    const q = request.query.trim();
     const timer = window.setTimeout(
       () => {
-        fsService.search(cwd, q).then((hits) => {
-          if (searchSeqRef.current === seq) setFileHits(hits.slice(0, 16));
-        });
+        void fsService.search(cwd, q).then(
+          (hits) =>
+            resolve(
+              hits.slice(0, 16).map((hit) => ({
+                id: hit.path,
+                label: hit.displayPath.split("/").pop() || hit.displayPath,
+                hint: hit.displayPath.includes("/")
+                  ? hit.displayPath.slice(0, hit.displayPath.lastIndexOf("/"))
+                  : ".",
+                kind: hit.kind,
+                file: hit,
+              })),
+            ),
+          () => resolve([]),
+        );
       },
       q ? 180 : 0,
     );
-    return () => window.clearTimeout(timer);
-  }, [suggest, cwd]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [suggestRequest, suggestions, cwd, getSlashCommands, t]);
 
-  const slashFiltered = useMemo(() => {
-    if (suggest?.kind !== "slash") return [];
-    const q = suggest.query.trim().toLowerCase();
-    // 只输入 / 时展示全部指令及说明；有输入再过滤（名称或说明）
-    if (!q) return slashCommands;
-    return slashCommands.filter(
-      (c) => c.name.toLowerCase().includes(q) || (c.description ?? "").toLowerCase().includes(q),
-    );
-  }, [suggest, slashCommands]);
-
-  /** 本地命令（/steer）：查询为空或命中名称/说明时展示，不依赖 pi 命令表加载。 */
-  const localCommands = useMemo<LocalSlashCommand[]>(
-    () => [{ name: "steer", description: t("session.queue.steerDesc") }],
-    [t],
+  const slashGroups = useMemo(
+    () =>
+      [
+        {
+          title: t("session.input.group.local"),
+          items: suggestItems.filter((i) => i.group === "local"),
+        },
+        {
+          title: t("session.input.group.commands"),
+          items: suggestItems.filter((i) => i.group === "commands"),
+        },
+        {
+          title: t("session.input.group.skills"),
+          items: suggestItems.filter((i) => i.group === "skills"),
+        },
+      ].filter((group) => group.items.length > 0),
+    [suggestItems, t],
   );
-
-  /** 本地命令在前（输入栏命令 /steer），随后按 pi source 分组：命令（extension/prompt）与技能（skill）。 */
-  const slashGroups = useMemo(() => {
-    if (suggest?.kind !== "slash") return [];
-    const q = suggest.query.trim().toLowerCase();
-    const matchQuery = (name: string, description?: string): boolean =>
-      !q || name.toLowerCase().includes(q) || (description ?? "").toLowerCase().includes(q);
-    const groups: Array<{ title: string; items: SlashGroupItem[] }> = [];
-    const local = localCommands.filter((c) => matchQuery(c.name, c.description));
-    if (local.length > 0) {
-      groups.push({ title: t("session.input.group.local"), items: local });
-    }
-    const commands = slashFiltered.filter((c) => c.source !== "skill");
-    const skills = slashFiltered.filter((c) => c.source === "skill");
-    if (commands.length > 0)
-      groups.push({ title: t("session.input.group.commands"), items: commands });
-    if (skills.length > 0) groups.push({ title: t("session.input.group.skills"), items: skills });
-    return groups;
-  }, [suggest, slashFiltered, localCommands, t]);
-
-  const suggestItems = useMemo((): Array<{
-    id: string;
-    label: string;
-    hint?: string;
-    kind?: string;
-  }> => {
-    if (!suggest) return [];
-    if (suggest.kind === "file") {
-      return fileHits.map((hit) => {
-        const name = hit.displayPath.split("/").pop() || hit.displayPath;
-        const dir = hit.displayPath.includes("/")
-          ? hit.displayPath.slice(0, hit.displayPath.lastIndexOf("/"))
-          : "";
-        return {
-          id: hit.path,
-          label: name,
-          hint: dir || ".",
-          kind: hit.kind,
-        };
-      });
-    }
-    // 与 slashGroups 展示顺序一致（本地命令、pi 命令、技能），保证 ↑↓ 与视觉行序一一对应
-    return slashGroups
-      .flatMap((g) => g.items)
-      .map((c) => ({
-        id: c.name,
-        label: `/${c.name.replace(/^skill:/, "skill:")}`,
-        hint:
-          c.description ||
-          ("source" in c && c.source === "skill" ? t("session.input.group.skills") : ""),
-        kind: undefined,
-      }));
-  }, [suggest, fileHits, slashGroups, t]);
 
   const onComposerReady = useCallback((handle: ComposerHandle) => {
     composerRef.current = handle;
@@ -388,7 +381,7 @@ export function TaskInput({
       }
       if (key === "ArrowDown") {
         if (nav.index === 0) {
-          // 退回空栏走 clear（不是 setDraftText("")）：顺带把建议面板与 lastSuggestKey 记账复位
+          // 退回空栏走 clear（不是 setDraftText("")）：顺带关闭建议面板及当前请求
           historyNavRef.current = null;
           composer.clear();
           return true;
@@ -420,6 +413,15 @@ export function TaskInput({
   const suggestClosing = useRef(false);
   const suggestShown = useRef(false);
 
+  useEffect(() => {
+    suggestClosing.current = false;
+    suggestShown.current = false;
+    return () => {
+      suggestions.clear();
+      suggestOverlay.cancel();
+    };
+  }, [suggestions, suggestOverlay]);
+
   useLayoutEffect(() => {
     const panel = suggestPanelRef.current;
     if (!panel || !suggest || suggestClosing.current || suggestShown.current) return;
@@ -437,14 +439,15 @@ export function TaskInput({
   }, [suggestOverlay]);
 
   const closeSuggest = useCallback((): void => {
-    if (!suggest || suggestClosing.current) return;
+    if (!suggestions.getSnapshot().query || suggestClosing.current) return;
+    suggestions.close();
     suggestClosing.current = true;
     suggestOverlay.exit(() => {
       suggestClosing.current = false;
       suggestShown.current = false;
       setSuggestAndReset(null);
     });
-  }, [suggest, setSuggestAndReset, suggestOverlay]);
+  }, [suggestions, setSuggestAndReset, suggestOverlay]);
 
   /** 不演动画直接收：发送后整栏清空，留着过期条目淡出会闪一下。 */
   const hideSuggestNow = useCallback((): void => {
@@ -455,11 +458,11 @@ export function TaskInput({
   }, [setSuggestAndReset, suggestOverlay]);
 
   const applySuggestItem = useCallback(
-    (item: { id: string; label: string }) => {
+    (item: SuggestItem) => {
       const composer = composerRef.current;
-      if (!suggest || !composer) return;
-      if (suggest.kind === "file") {
-        const hit = fileHits.find((h) => h.path === item.id);
+      if (!composer || !suggestions.contains(item)) return;
+      if (suggestions.getSnapshot().request?.kind === "file") {
+        const hit = item.file;
         if (!hit || !composer.insertFileMention(hit)) return;
         addFileMention({ path: hit.path, displayPath: hit.displayPath, kind: hit.kind });
       } else {
@@ -468,7 +471,7 @@ export function TaskInput({
       closeSuggest();
       composer.focus();
     },
-    [suggest, fileHits, addFileMention, closeSuggest],
+    [suggestions, addFileMention, closeSuggest],
   );
 
   const onComposerTextChange = useCallback(
@@ -496,12 +499,20 @@ export function TaskInput({
     const composer = composerRef.current;
     if (!composer) return;
     // modal 打开时忽略发送（abort 仍可用，走 toolbar stop）；切换中同样忽略
-    if (hasBlockingView || switching || modeTransitioning || sending) {
+    const draft = record.getSnapshot();
+    if (
+      hasBlockingView ||
+      switching ||
+      modeTransitioning ||
+      draft.sending ||
+      draft.pendingAttachments > 0
+    ) {
       buddyRef.current?.nudge("angry");
       return;
     }
     // 多条消息取回后可超过单条上限；保留全部附件，发送前明确要求用户调整。
-    if (record.getSnapshot().imageAttachments.length > MAX_ATTACH_IMAGES) {
+    const { imageAttachments, fileAttachments, chatElements } = draft;
+    if (imageAttachments.length > MAX_ATTACH_IMAGES) {
       showToast(t("session.input.tooManyImages", { count: MAX_ATTACH_IMAGES }));
       return;
     }
@@ -538,7 +549,7 @@ export function TaskInput({
         showToast(toastMsg);
       }
     }
-    if (staleCount > 0 && !staleConfirm) {
+    if (ordered.some((item) => item.stale) && !staleConfirm) {
       setStaleConfirm(true);
       return;
     }
@@ -569,27 +580,34 @@ export function TaskInput({
 
   const onImages = useCallback(
     async (blobs: Blob[], names?: string[]): Promise<void> => {
-      let count = imageAttachments.length;
-      for (let i = 0; i < blobs.length; i += 1) {
-        const blob = blobs[i];
-        if (!blob) continue;
-        if (count >= MAX_ATTACH_IMAGES) {
-          showToast(t("session.input.maxImages", { count: MAX_ATTACH_IMAGES }));
-          return;
+      if (blobs.length === 0) return;
+      await processAttachments(async () => {
+        for (let i = 0; i < blobs.length; i += 1) {
+          const blob = blobs[i];
+          if (!blob) continue;
+          if (record.getSnapshot().imageAttachments.length >= MAX_ATTACH_IMAGES) {
+            showToast(t("session.input.maxImages", { count: MAX_ATTACH_IMAGES }));
+            return;
+          }
+          let result: Awaited<ReturnType<typeof loadComposerImage>>;
+          try {
+            result = await loadComposerImage(blob, names?.[i]);
+          } catch {
+            showToast(t("image.decodeFailed"));
+            continue;
+          }
+          if (!result.ok) {
+            showToast(result.message);
+            continue;
+          }
+          if (!addImageAttachment(result.attachment)) {
+            showToast(t("session.input.maxImages", { count: MAX_ATTACH_IMAGES }));
+            return;
+          }
         }
-        const result = await loadComposerImage(blob, names?.[i]);
-        if (!result.ok) {
-          showToast(result.message);
-          continue;
-        }
-        if (!addImageAttachment(result.attachment)) {
-          showToast(t("session.input.maxImages", { count: MAX_ATTACH_IMAGES }));
-          return;
-        }
-        count += 1;
-      }
+      });
     },
-    [addImageAttachment, imageAttachments.length, showToast, t],
+    [addImageAttachment, processAttachments, record, showToast, t],
   );
 
   /** + 菜单 / 粘贴 / 拖入统一入口：图片与路径附件分别应用各自的限额。 */
@@ -672,38 +690,27 @@ export function TaskInput({
     onActiveChange: (index) => {
       if (index === null || index === pillIndex.current) return;
       pillIndex.current = index;
-      setSuggestIndex(index);
+      suggestions.select(index);
     },
   });
 
   const onEnterIntercept = useCallback((): boolean => {
-    if (!suggest || suggestItems.length === 0 || suggestClosing.current) return false;
-    const item = suggestItems[suggestIndex];
-    if (!item) return false;
-    applySuggestItem(item);
-    return true;
-  }, [suggest, suggestItems, suggestIndex, applySuggestItem]);
+    const result = suggestions.enter();
+    if (result.handled && result.item) applySuggestItem(result.item);
+    return result.handled;
+  }, [suggestions, applySuggestItem]);
 
   const onSuggestKey = useCallback(
     (key: "ArrowUp" | "ArrowDown" | "Escape"): boolean => {
-      if (!suggest || suggestClosing.current) return false;
-      // Esc 永远先收面板（哪怕条目还没加载出来）：再按一次才落到外层（队列编辑取消 / 全局停止）
+      if (!suggestions.getSnapshot().request) return false;
+      // Esc 立即交还发送权，淡出中的行和迟到结果均不能重新接管。
       if (key === "Escape") {
         closeSuggest();
         return true;
       }
-      if (suggestItems.length === 0) return false;
-      if (key === "ArrowDown") {
-        setSuggestIndex((i) => (i + 1) % suggestItems.length);
-        return true;
-      }
-      if (key === "ArrowUp") {
-        setSuggestIndex((i) => (i - 1 + suggestItems.length) % suggestItems.length);
-        return true;
-      }
-      return false;
+      return suggestions.move(key === "ArrowDown" ? 1 : -1);
     },
-    [suggest, suggestItems.length, closeSuggest],
+    [suggestions, closeSuggest],
   );
 
   // 高亮变化时把选中项滚进面板可视区；只调 panel.scrollTop，
@@ -736,6 +743,7 @@ export function TaskInput({
           ref={suggestPanelRef}
           className={styles.suggestPanel}
           role="listbox"
+          aria-busy={suggestLoading}
           {...suggestPill.listProps}
         >
           <span ref={suggestPill.pillRef} className={glideStyles.pill} aria-hidden="true" />
@@ -743,27 +751,28 @@ export function TaskInput({
             <p className={styles.suggestTitle}>{t("session.input.filesTitle")}</p>
           )}
 
-          {suggest.kind === "slash" && slashLoading && slashCommands.length === 0 && (
-            <p className={styles.suggestFooter}>{t("session.input.loadingSlash")}</p>
+          {suggestLoading && (
+            <p className={styles.suggestFooter}>
+              {t(suggest.kind === "slash" ? "session.input.loadingSlash" : "common.loading")}
+            </p>
           )}
 
           {suggest.kind === "slash" &&
             slashGroups.map((group) => (
               <div key={group.title}>
                 <p className={styles.suggestTitle}>{group.title}</p>
-                {group.items.map((cmd) => {
-                  const index = suggestItems.findIndex((item) => item.id === cmd.name);
+                {group.items.map((item) => {
+                  const index = suggestItems.indexOf(item);
                   if (index < 0) return null;
-                  const item = suggestItems[index];
                   return (
                     <button
-                      key={cmd.name}
+                      key={item.id}
                       type="button"
                       role="option"
                       aria-selected={index === suggestIndex}
                       className={styles.suggestRow}
                       data-glide-index={index}
-                      onMouseEnter={() => setSuggestIndex(index)}
+                      onMouseEnter={() => suggestions.select(index)}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={(event) => {
                         if (suggestPill.consumeClick(event.detail)) return;
@@ -787,7 +796,7 @@ export function TaskInput({
                 aria-selected={index === suggestIndex}
                 className={styles.suggestRow}
                 data-glide-index={index}
-                onMouseEnter={() => setSuggestIndex(index)}
+                onMouseEnter={() => suggestions.select(index)}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   if (suggestPill.consumeClick(event.detail)) return;
@@ -804,15 +813,13 @@ export function TaskInput({
               </button>
             ))}
 
-          {suggestItems.length === 0 && !slashLoading && (
+          {suggestItems.length === 0 && !suggestLoading && (
             <p className={styles.suggestFooter}>
               {suggest.kind === "file"
                 ? cwd
                   ? t("session.input.fileSearchHint")
                   : t("session.input.selectWorkspaceFirst")
-                : slashCommands.length === 0
-                  ? t("session.input.noSlashCommands")
-                  : t("session.input.searchSlashHint")}
+                : t("session.input.searchSlashHint")}
             </p>
           )}
           {suggestItems.length > 0 && (

@@ -700,6 +700,41 @@ describe("tool row duration (pi durationMs + wall-clock fallback)", () => {
 });
 
 describe("discardOptimisticUser reconciles optimistic sends (docs/design/73)", () => {
+  it("rolls back a cancelled request without deleting a later optimistic send", () => {
+    let entries = sessionEntriesReducer([], {
+      type: "userMessage",
+      id: "old-request",
+      text: "cancel this",
+      optimistic: true,
+    });
+    entries = sessionEntriesReducer(entries, {
+      type: "userMessage",
+      id: "new-request",
+      text: "keep this",
+      optimistic: true,
+    });
+    const newer = entries[1];
+    entries = sessionEntriesReducer(entries, {
+      type: "discardOptimisticUser",
+      id: "old-request",
+    });
+    expect(entries).toEqual([newer]);
+    expect(
+      sessionEntriesReducer(entries, { type: "discardOptimisticUser", id: "old-request" }),
+    ).toBe(entries);
+  });
+
+  it("never discards a delivered message even when its id is supplied", () => {
+    const entries = sessionEntriesReducer([], {
+      type: "userMessage",
+      id: "delivered",
+      text: "already delivered",
+    });
+    expect(sessionEntriesReducer(entries, { type: "discardOptimisticUser", id: "delivered" })).toBe(
+      entries,
+    );
+  });
+
   it("removes only the optimistic entry, keeping a delivered user entry after it", () => {
     let entries: SessionEntry[] = [];
     entries = sessionEntriesReducer(entries, { type: "userMessage", text: "first" });

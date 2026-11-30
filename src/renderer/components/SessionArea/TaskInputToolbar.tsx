@@ -12,7 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import type { AccessModeIconName } from "../../../shared/contribution";
-import type { PiModelOption, ThinkingLevelId } from "../../../shared/ipc";
+import { isThinkingLevelId, type PiModelOption, type ThinkingLevelId } from "../../../shared/ipc";
 import { ACCESS_MODE_ACTIONS } from "../../../shared/view";
 import { useT } from "../../hooks/useT";
 import { authService } from "../../services/authService";
@@ -394,12 +394,14 @@ function ThinkingChip({
 }
 
 /**
- * 输入栏模型展示名：恒不显示 provider 前缀（如 `newapi/gpt-5.6-luna` → `gpt-5.6-luna`）。
+ * 输入栏模型展示名：省略 provider 前缀与思考档位后缀。
  * 只剥第一段 `/`，modelId 自身含 `/` 时保留后续。
  */
 function displayModelLabel(label: string): string {
   const slash = label.indexOf("/");
-  return slash >= 0 ? label.slice(slash + 1) : label;
+  const name = slash >= 0 ? label.slice(slash + 1) : label;
+  const colon = name.lastIndexOf(":");
+  return colon >= 0 && isThinkingLevelId(name.slice(colon + 1)) ? name.slice(0, colon) : name;
 }
 
 /** 当前 modelLabel 与列表项是否同一模型（label 可能是展示名或 provider/id，可能带 :thinking 后缀）。 */

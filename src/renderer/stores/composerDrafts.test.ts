@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { PromptDisposition } from "../../shared/ipc";
 import { MAX_PROMPT_IMAGES, readPromptImages } from "../../shared/promptImages";
 import type { BrowserContextItem } from "../services/browserService";
-import { toPiImageContent } from "../utils/imageAttach";
+import { type ComposerImageAttachment, toPiImageContent } from "../utils/imageAttach";
 import {
   type ComposerDraft,
+  type ComposerDraftHandle,
   type ComposerDraftPart,
   ComposerDraftStore,
   composerDraftKey,
@@ -19,10 +20,12 @@ function save(store: ComposerDraftStore, key: string, text: string): ComposerDra
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function saveAttachments(store: ComposerDraftStore, key: string): ComposerDraft {
@@ -118,6 +121,7 @@ describe("composer drafts", () => {
         chatElements: [],
         edits: [],
         sending: false,
+        pendingAttachments: 0,
       });
     },
   );
@@ -433,6 +437,295 @@ describe("recovered attachment boundaries", () => {
     store.markChatElementsStale();
     draft.restore(recaptured);
     expect(store.get("session:real").chatElements[0].stale).toBe(true);
+  });
+});
+
+describe("native undo reference reconciliation", () => {
+  const mention = {
+    path: "C:/project/example.ts",
+    displayPath: "example.ts",
+    kind: "file" as const,
+  };
+  const content: ComposerDraftPart[] = [
+    { kind: "text", text: "inspect " },
+    { kind: "file", path: mention.path },
+    { kind: "element", id: "picked" },
+  ];
+
+  function seed(draft: ComposerDraftHandle): void {
+    draft.update((current) => ({
+      ...current,
+      content,
+      fileMentions: [mention],
+      chatElements: [{ ...contextItem("picked"), attached: true }],
+    }));
+  }
+
+  function removeInline(draft: ComposerDraftHandle): void {
+    // Composer.onInput removes missing references before reporting the DOM content.
+    draft.removeChatElement("picked");
+    draft.update((current) => ({
+      ...current,
+      content: current.content.filter((part) => part.kind !== "file"),
+      fileMentions: [],
+    }));
+    draft.setContent([{ kind: "text", text: "inspect " }]);
+  }
+
+  it("restores file and element metadata on undo for both remount and immediate send", async () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("session:a");
+    seed(draft);
+    const element = draft.getSnapshot().chatElements[0];
+    removeInline(draft);
+    expect(draft.getSnapshot().fileMentions).toEqual([]);
+    expect(draft.getSnapshot().chatElements).toEqual([]);
+
+    draft.setContent(content);
+    const remounted = store.bind("session:a");
+    expect(remounted.getSnapshot().content).toEqual(content);
+    expect(remounted.getSnapshot().fileMentions).toEqual([mention]);
+    expect(remounted.getSnapshot().chatElements).toEqual([element]);
+    const send = vi.fn(async () => {
+      const captured = remounted.capture();
+      expect(captured.fileMentions).toEqual([mention]);
+      expect(captured.chatElements).toEqual([element]);
+      return "started" as const;
+    });
+    expect(await remounted.submit(send)).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps redo deleted, supports another undo and does not duplicate metadata", () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    seed(draft);
+    removeInline(draft);
+    draft.setContent(content);
+    const restored = draft.getSnapshot();
+    draft.setContent(structuredClone(content));
+    expect(draft.getSnapshot()).toBe(restored);
+    removeInline(draft);
+    expect(draft.capture().fileMentions).toEqual([]);
+    expect(draft.capture().chatElements).toEqual([]);
+    draft.setContent(content);
+    expect(draft.capture().fileMentions).toEqual([mention]);
+    expect(draft.capture().chatElements).toHaveLength(1);
+  });
+
+  it("preserves reference array identities while typing so browser subscribers stay isolated", () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    seed(draft);
+    const before = draft.getSnapshot();
+    draft.setContent([...content, { kind: "text", text: "more typing" }]);
+    expect(draft.getSnapshot().fileMentions).toBe(before.fileMentions);
+    expect(draft.getSnapshot().chatElements).toBe(before.chatElements);
+  });
+
+  it("does not resurrect explicit removals without a chip returning to DOM", () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    seed(draft);
+    removeInline(draft);
+    draft.setContent([{ kind: "text", text: `inspect @${mention.path} picked` }]);
+    draft.enqueue({ kind: "quote", text: "a later quote" });
+    expect(draft.capture().fileMentions).toEqual([]);
+    expect(draft.capture().chatElements).toEqual([]);
+  });
+
+  it("reconciles identical content if another update removed its metadata", () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    seed(draft);
+    draft.update((current) => ({ ...current, fileMentions: [], chatElements: [] }));
+    draft.setContent(content);
+    expect(draft.capture().fileMentions).toEqual([mention]);
+    expect(draft.capture().chatElements).toHaveLength(1);
+  });
+
+  it("marks an undone element stale when navigation occurred while it was deleted", () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("session:a");
+    seed(draft);
+    const original = draft.getSnapshot().chatElements[0];
+    removeInline(draft);
+    store.markChatElementsStale();
+    store.markChatElementsStale();
+    draft.setContent(content);
+    expect(draft.capture().chatElements[0]).toEqual({ ...original, stale: true });
+    expect(original.stale).toBe(false);
+    removeInline(draft);
+    draft.setContent(content);
+    expect(draft.capture().chatElements[0].stale).toBe(true);
+  });
+
+  it("retains stale metadata if navigation happened before deletion", () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("session:a");
+    seed(draft);
+    store.markChatElementsStale();
+    removeInline(draft);
+    draft.setContent(content);
+    expect(draft.capture().chatElements[0].stale).toBe(true);
+  });
+
+  it("only recognizes real metadata in its own draft, including after home migration", () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("home:C:/project");
+    seed(draft);
+    removeInline(draft);
+    store.move("home:C:/project", "session:a", draft);
+    const other = store.bind("home:C:/project");
+    other.setContent(content);
+    expect(other.capture().fileMentions).toEqual([]);
+    expect(other.capture().chatElements).toEqual([]);
+    store.bind("session:a").setContent(content);
+    expect(draft.capture().fileMentions).toEqual([mention]);
+    expect(draft.capture().chatElements).toHaveLength(1);
+  });
+
+  it("does not manufacture references from unknown chip ids or paths", () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    seed(draft);
+    removeInline(draft);
+    draft.setContent([
+      { kind: "file", path: "C:/unseen.ts" },
+      { kind: "element", id: "unseen" },
+    ]);
+    expect(draft.capture().fileMentions).toEqual([]);
+    expect(draft.capture().chatElements).toEqual([]);
+  });
+
+  it("forgets undo metadata after accepted clearing but keeps rejected draft history", async () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    seed(draft);
+    removeInline(draft);
+    expect(await draft.submit(async () => null)).toBe(false);
+    draft.setContent(content);
+    expect(draft.capture().fileMentions).toEqual([mention]);
+    expect(draft.capture().chatElements).toHaveLength(1);
+    expect(await draft.submit(async () => "queued")).toBe(true);
+    draft.setContent(content);
+    expect(draft.capture().fileMentions).toEqual([]);
+    expect(draft.capture().chatElements).toEqual([]);
+  });
+});
+
+function imageAttachment(id: string): ComposerImageAttachment {
+  return {
+    id,
+    name: `${id}.png`,
+    mimeType: "image/png",
+    width: 1,
+    height: 1,
+    byteLength: 1,
+    data: "AA==",
+    previewUrl: "data:image/png;base64,AA==",
+  };
+}
+
+describe("pending attachments belong to their initiating draft", () => {
+  it("locks send before the first await and permits a complete, single retry after decoding", async () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("session:a");
+    save(store, "session:a", "body pasted before image");
+    const decoding = deferred<ComposerImageAttachment>();
+    const processing = draft.processAttachments(async () => {
+      const image = await decoding.promise;
+      draft.update((current) => ({ ...current, imageAttachments: [image] }));
+    });
+    const send = vi.fn(async () => "started" as const);
+    expect(draft.getSnapshot().pendingAttachments).toBe(1);
+    expect(await draft.submit(send)).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(draft.getSnapshot().sending).toBe(false);
+    decoding.resolve(imageAttachment("pasted"));
+    await processing;
+    expect(draft.getSnapshot().pendingAttachments).toBe(0);
+    expect(draft.capture().imageAttachments.map((image) => image.id)).toEqual(["pasted"]);
+
+    const accepted = deferred<PromptDisposition | null>();
+    const completeSend = vi.fn(() => accepted.promise);
+    const sending = draft.submit(completeSend);
+    expect(await draft.submit(completeSend)).toBe(false);
+    expect(draft.capture().imageAttachments).toHaveLength(1);
+    accepted.resolve("started");
+    expect(await sending).toBe(true);
+    expect(completeSend).toHaveBeenCalledTimes(1);
+    expect(draft.getSnapshot().imageAttachments).toEqual([]);
+    expect(draft.getSnapshot().pendingAttachments).toBe(0);
+  });
+
+  it("keeps the lock across overlapping batches and releases it after rejection", async () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const batchA = draft.processAttachments(() => first.promise);
+    const batchB = draft.processAttachments(() => second.promise);
+    const rejected = expect(batchB).rejects.toThrow("decode failed");
+    expect(draft.getSnapshot().pendingAttachments).toBe(2);
+    first.resolve();
+    await batchA;
+    expect(draft.getSnapshot().pendingAttachments).toBe(1);
+    expect(await draft.submit(async () => "started")).toBe(false);
+    second.reject(new Error("decode failed"));
+    await rejected;
+    expect(draft.getSnapshot().pendingAttachments).toBe(0);
+    expect(await draft.submit(async () => "started")).toBe(true);
+  });
+
+  it("releases the lock for early returns and synchronous failures", async () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    expect(await draft.processAttachments(async () => false)).toBe(false);
+    expect(draft.getSnapshot().pendingAttachments).toBe(0);
+    await expect(
+      draft.processAttachments(() => {
+        throw new Error("canvas unavailable");
+      }),
+    ).rejects.toThrow("canvas unavailable");
+    expect(draft.getSnapshot().pendingAttachments).toBe(0);
+    expect(await draft.submit(async () => "queued")).toBe(true);
+  });
+
+  it("survives remount and migration without locking or attaching to another draft", async () => {
+    const store = new ComposerDraftStore();
+    const original = store.bind("home:");
+    const decode = deferred<ComposerImageAttachment>();
+    const processing = original.processAttachments(async () => {
+      const image = await decode.promise;
+      original.update((draft) => ({ ...draft, imageAttachments: [image] }));
+    });
+    expect(store.move("home:", "session:a", original)).toBe(true);
+    const remounted = store.bind("session:a");
+    const nextHome = store.bind("home:");
+    save(store, "home:", "next task");
+    expect(remounted.getSnapshot().pendingAttachments).toBe(1);
+    expect(nextHome.getSnapshot().pendingAttachments).toBe(0);
+    expect(await remounted.submit(async () => "started")).toBe(false);
+    expect(await nextHome.submit(async () => "started")).toBe(true);
+    decode.resolve(imageAttachment("original"));
+    await processing;
+    expect(remounted.capture().imageAttachments[0].id).toBe("original");
+    expect(nextHome.capture().imageAttachments).toEqual([]);
+    expect(nextHome.getSnapshot().pendingAttachments).toBe(0);
+  });
+
+  it("preserves attachments begun after a send started while retaining acceptance semantics", async () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("session:a");
+    save(store, "session:a", "already being sent");
+    const receipt = deferred<PromptDisposition | null>();
+    const sending = draft.submit(() => receipt.promise);
+    const decode = deferred<ComposerImageAttachment>();
+    const processing = draft.processAttachments(async () => {
+      const image = await decode.promise;
+      draft.update((current) => ({ ...current, imageAttachments: [image] }));
+    });
+    receipt.resolve("queued");
+    expect(await sending).toBe(true);
+    expect(draft.getSnapshot().sending).toBe(false);
+    expect(draft.getSnapshot().pendingAttachments).toBe(1);
+    decode.resolve(imageAttachment("new"));
+    await processing;
+    expect(draft.capture().imageAttachments[0].id).toBe("new");
+    expect(draft.getSnapshot().pendingAttachments).toBe(0);
   });
 });
 

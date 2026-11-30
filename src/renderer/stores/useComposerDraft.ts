@@ -2,7 +2,6 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { type ComposerFileAttachment, MAX_ATTACH_FILES } from "../utils/fileAttach";
 import { type ComposerImageAttachment, MAX_ATTACH_IMAGES } from "../utils/imageAttach";
 import { moveById } from "../utils/listReorder";
-import { type ComposerDraftPart, sameComposerContent } from "./composerDrafts";
 import { type FileMention, useComposerStore } from "./composerStore";
 
 /** 同一个首页 key 被下一任务复用时，订阅草稿对象的变化。 */
@@ -19,11 +18,8 @@ export function useComposerDraft(key: string) {
   const actions = useMemo(
     () => ({
       getSnapshot: record.getSnapshot,
-      setContent(content: ComposerDraftPart[]): void {
-        record.update((draft) =>
-          sameComposerContent(draft.content, content) ? draft : { ...draft, content },
-        );
-      },
+      setContent: record.setContent,
+      processAttachments: record.processAttachments,
       addFileMention(item: FileMention): void {
         record.update((draft) =>
           draft.fileMentions.some((mention) => mention.path === item.path)
