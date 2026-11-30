@@ -3,8 +3,8 @@
  *
  * 编排风格与 dev.mjs 一致——用 Node 内置能力自行编排，零新增依赖：
  * 1. 预检：打包图标（build/icon.ico|png）与 node-pty 的 Windows prebuilds 必须在位
- * 2. 清空产物目录 release/
- * 3. 复用与 `pnpm run build` 相同的两步：tsc 编译主进程/预加载 → vite 构建渲染层
+ * 2. 用 MSVC x86 构建仅在安装器进程内加载的标题栏 DLL（静态 CRT）
+ * 3. 清空产物目录 release/，复用 build 的 tsc → vite 构建
  * 4. electron-builder --win 打包（NSIS，配置见 electron-builder.yml）。
  *    显式 --publish=never：发布交给 CI 的 gh release 步骤，避免构建机上残留
  *    GH_TOKEN 时 electron-builder 自动创建 draft release 造成双重发布
@@ -47,6 +47,24 @@ function run(bin, args) {
     });
     child.on("exit", (code) => {
       if (code !== 0) fail(`上一步退出码 ${code}，打包中止`);
+      resolve();
+    });
+  });
+}
+
+function runPowerShell(script) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+      {
+        cwd: projectRoot,
+        stdio: "inherit",
+      },
+    );
+    child.on("error", (error) => fail(`无法运行安装器助手构建：${error.message}`));
+    child.on("exit", (code) => {
+      if (code !== 0) fail(`安装器助手构建失败，退出码 ${code}`);
       resolve();
     });
   });
@@ -95,6 +113,10 @@ function writeChecksums() {
 
 async function main() {
   preflight();
+
+  // 原生工具链缺失时先报错，保留已有安装包，并避免等应用构建完成后才失败。
+  log("构建安装器原生标题栏助手（MSVC x86）");
+  await runPowerShell(path.join(projectRoot, "scripts", "build-installer-helper.ps1"));
 
   log("清理产物目录 release/");
   rmSync(releaseDir, { recursive: true, force: true });

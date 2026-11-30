@@ -24,6 +24,8 @@
     "check:pdf-preview": "node scripts/pdfPreview/regression.ts",
     "gen:app-icon": "node scripts/generate-app-icon.mjs",
     "gen:installer-art": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-installer-art.ps1",
+    "build:installer-helper": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer-helper.ps1",
+    "check:installer-scope": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-installer-scope.ps1",
     "rebuild:native": "electron-rebuild -f -w node-pty",
     "start": "pnpm run build && electron .",
     "dist": "node scripts/package.mjs",

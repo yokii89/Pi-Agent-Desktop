@@ -1,0 +1,4 @@
+LIBRARY PiDeskTitleBar
+EXPORTS
+  PiDeskTitleBarAttach=_PiDeskTitleBarAttach@4
+  PiDeskWizardAttach=_PiDeskWizardAttach@16

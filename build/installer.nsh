@@ -1,26 +1,63 @@
-; PiDesk 安装/卸载向导文案覆盖（双语，随安装器语言切换）。
-;
-; 生效原理：electron-builder 把本文件 !include 在 installer.nsi 模板之前
-; （NsisTarget.computeFinalScript 将生成段拼在模板脚本前面），此时 MUI 页面宏
-; 尚未展开，所以下面的编译期 define 能被 MUI_PAGE_WELCOME / MUI_UNPAGE_WELCOME 读取；
-; LangString（en-US=1033 / zh-CN=2052）在运行时按当前安装器语言取值。
-; 本文件会同时拼进安装与卸载两份脚本，安装侧 define 在卸载脚本里不会被读取，反之亦然。
-;
-; 前置条件：electron-builder.yml 里 nsis.installerLanguages 必须是 [en-US, zh-CN]——
-; 不设时 NSIS 会内置全量 ~60 种语言，LangString 未覆盖的语种会触发 6040 警告，
-; 而 makensis 以 -WX 把警告当错误直接终止打包。
-; makensis 以 -INPUTCHARSET UTF8 解析输入，本文件保持 UTF-8（无 BOM）即可。
+; PiDesk NSIS 界面入口。由 electron-builder 在主模板之前加载；安装与卸载分别编译。
+; MUI 配方必须在页面宏展开前定义，customHeader 此时已经太晚。
+; 只扩展页面，不替换 builder 的安装段、权限处理、更新参数或卸载数据策略。
 
-LangString PIDESK_WELCOME_TITLE 1033 "Welcome to the PiDesk Setup Wizard"
-LangString PIDESK_WELCOME_TITLE 2052 "欢迎使用 PiDesk 安装向导"
-LangString PIDESK_WELCOME_TEXT 1033 "This wizard will install PiDesk on your computer.$\r$\n$\r$\nIt is recommended that you close all other applications before continuing.$\r$\n$\r$\nClick Next to continue, or Cancel to exit the Setup Wizard."
-LangString PIDESK_WELCOME_TEXT 2052 "本向导将帮助你在计算机上安装 PiDesk。$\r$\n$\r$\n建议在继续之前关闭其他所有应用程序。$\r$\n$\r$\n单击「下一步」(N) 继续，或单击「取消」退出安装向导。"
-!define MUI_WELCOMEPAGE_TITLE "$(PIDESK_WELCOME_TITLE)"
-!define MUI_WELCOMEPAGE_TEXT "$(PIDESK_WELCOME_TEXT)"
+!include /CHARSET=UTF8 "${BUILD_RESOURCES_DIR}\installer\theme.nsh"
+!include /CHARSET=UTF8 "${BUILD_RESOURCES_DIR}\installer\strings.nsh"
+!include /CHARSET=UTF8 "${BUILD_RESOURCES_DIR}\installer\pages.nsh"
 
-LangString PIDESK_UNWELCOME_TITLE 1033 "Uninstall PiDesk"
-LangString PIDESK_UNWELCOME_TITLE 2052 "欢迎使用 PiDesk 卸载向导"
-LangString PIDESK_UNWELCOME_TEXT 1033 "This wizard will uninstall PiDesk from your computer. It is recommended that you close PiDesk before continuing.$\r$\n$\r$\nClick Uninstall to start the uninstallation, or Cancel to exit the wizard."
-LangString PIDESK_UNWELCOME_TEXT 2052 "此向导将从计算机中卸载 PiDesk。建议在继续之前关闭正在运行的 PiDesk。$\r$\n$\r$\n单击「卸载(U)」开始卸载，或单击「取消」退出卸载向导。"
-!define MUI_UNWELCOMEPAGE_TITLE "$(PIDESK_UNWELCOME_TITLE)"
-!define MUI_UNWELCOMEPAGE_TEXT "$(PIDESK_UNWELCOME_TEXT)"
+; 让原生文字按系统 DPI 绘制，避免 Windows 对整个窗口做位图放大。
+ManifestDPIAware true
+SetFont /LANG=1033 "Segoe UI" 9
+SetFont /LANG=2052 "Microsoft YaHei UI" 9
+
+!define MUI_BGCOLOR "${PIDESK_PAPER}"
+!define MUI_TEXTCOLOR "${PIDESK_INK}"
+!define MUI_INSTFILESPAGE_COLORS "${PIDESK_INK} ${PIDESK_PAPER}"
+!ifdef BUILD_UNINSTALLER
+  !define MUI_CUSTOMFUNCTION_UNGUIINIT un.PiDesk.GUIInit
+!else
+  !define MUI_CUSTOMFUNCTION_GUIINIT PiDesk.GUIInit
+!endif
+
+!macro PiDesk.GUIInit PREFIX
+  Function ${PREFIX}PiDesk.GUIInit
+    Push $0
+    Push $1
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\PiDeskTitleBar.dll" "${BUILD_RESOURCES_DIR}\installer\.generated\PiDeskTitleBar.dll"
+    ; System 插件把模块名两侧的引号当作路径字符；整段调用已由单引号界定。
+    System::Call '$PLUGINSDIR\PiDeskTitleBar.dll::PiDeskTitleBarAttach(p $HWNDPARENT) i.r0'
+    !if "${PREFIX}" == ""
+      StrCpy $0 "$(PiDesk.Caption)"
+      StrCpy $1 0
+    !else
+      StrCpy $0 "$(PiDesk.UninstallCaption)"
+      StrCpy $1 1
+    !endif
+    ; 此换行分隔顺序与 wizard.cpp 的 Text 枚举一一对应。
+    StrCpy $0 "$(PiDesk.FontFace)$\n$0$\n$(PiDesk.Scope)$\n$(PiDesk.CurrentUser)$\n$(PiDesk.AllUsers)$\n$(PiDesk.Admin)$\n$(PiDesk.Directory)$\n$(PiDesk.Browse)$\n$(PiDesk.Continue)$\n$(PiDesk.Back)$\n$(PiDesk.Cancel)$\n$(PiDesk.Install)$\n$(PiDesk.Uninstall)$\n$(PiDesk.Finish)$\n$(PiDesk.InstallingTitle)$\n$(PiDesk.UninstallingTitle)$\n$(PiDesk.Details)$\n$(PiDesk.HideDetails)"
+    ; 文案通过寄存器传递，避免 & 等本地化字符进入 System 调用表达式解析。
+    System::Call '$PLUGINSDIR\PiDeskTitleBar.dll::PiDeskWizardAttach(p $HWNDPARENT, i r1, w "v${VERSION}", w r0) i.r0'
+    Pop $1
+    Pop $0
+    SetCtlColors $mui.Header.SubText "${PIDESK_MUTED}" "${PIDESK_PAPER}"
+    SetCtlColors $mui.Branding.Text "${PIDESK_MUTED}" "${PIDESK_PAPER}"
+    SetCtlColors $mui.Branding.Background "${PIDESK_MUTED}" "${PIDESK_PAPER}"
+    ShowWindow $mui.Branding.Text ${SW_HIDE}
+    ShowWindow $mui.Branding.Background ${SW_HIDE}
+    ; helper 保留原生控件类型与消息，由 builder 继续负责焦点、提权和安装行为。
+    SetCtlColors $HWNDPARENT "${PIDESK_INK}" "${PIDESK_PAPER}"
+  FunctionEnd
+!macroend
+
+; 语言表已在 customHeader 前加入；MUI 变量也已声明，可安全生成 GUI 回调。
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro PiDesk.GUIInit ""
+  !else
+    !insertmacro PiDesk.GUIInit "un."
+  !endif
+  ShowInstDetails hide
+  ShowUninstDetails hide
+!macroend

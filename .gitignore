@@ -3,6 +3,7 @@ dist/
 out/
 coverage/
 *.tsbuildinfo
+build/installer/.generated/
 release/
 *.log
 .DS_Store

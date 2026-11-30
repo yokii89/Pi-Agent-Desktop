@@ -26,28 +26,78 @@
 
 ## installerSidebar.bmp / installerHeader.bmp / uninstallerSidebar.bmp
 
-NSIS 安装/卸载向导的品牌位图（安装 = 方案二「晴空 · 浅色向导」，
-卸载 = 方案一「同源告别 · 幽灵卡」，2026-11-08 设计确认），
-由 `electron-builder.yml` 的 `nsis.installerSidebar` / `nsis.installerHeader` /
-`nsis.uninstallerSidebar` 引用。
+MUI2 的兼容资源，由 `scripts/generate-installer-art.ps1` 生成。
+当前安装器使用 560×400 逻辑像素的极简向导：欢迎页不挂侧栏，原生 helper 隐藏完成页的
+MUI 侧栏图控件；保留 `nsis.installerSidebar` / `nsis.uninstallerSidebar` 作为 MUI 生命周期
+要求的位图输入。`installerHeader.bmp` 保留为源资产，当前配置不再加载它。
 
-| 文件 | 逻辑尺寸 | 输出尺寸 | 出现位置 |
+| 文件 | 逻辑尺寸 | 输出尺寸 | 当前用途 |
 |------|---------|---------|---------|
-| `installerSidebar.bmp` | 164×314 | **492×942（3×）** | 安装欢迎页 / 完成页左栏大图 |
-| `installerHeader.bmp` | 150×57 | **450×171（3×）** | 选目录等中间页右上角横幅 |
-| `uninstallerSidebar.bmp` | 164×314 | **492×942（3×）** | 卸载欢迎页 / 完成页左栏大图（告别构图） |
+| `installerSidebar.bmp` | 164×314 | **492×942（3×）** | 安装完成页兼容输入，图控件隐藏 |
+| `installerHeader.bmp` | 150×57 | **450×171（3×）** | 保留资源，当前不显示 |
+| `uninstallerSidebar.bmp` | 164×314 | **492×942（3×）** | 卸载完成页兼容输入，图控件隐藏 |
 
-**为什么输出 3×**：MUI2 的侧栏图控件是 109×193 对话框单位（96 DPI 下 ≈164×314 px），
-高 DPI 下控件按比例放大，NSIS 用近邻采样把位图缩放到控件像素尺寸——1× 位图在 150% 缩放的
-屏幕上会被放大 1.5 倍而发糊。3× 输出让 100% / 150% / 200% 三档常用缩放都是整数倍下采样，
-保持锐利（详见 `scripts/generate-installer-art.ps1` 顶部注释）。
-
-胶囊文案刻意不写版本号，避免每次发版都要重生成美术。
+位图为 24 位 RGB，不包含透明通道，不含产品文案或版本。
+入口声明 `ManifestDPIAware true`，文字由原生控件按系统 DPI 绘制。
 
 ## installer.nsh
 
-向导文案覆盖（`nsis.include`）：安装/卸载欢迎页的标题与正文，双语随安装器语言切换，
-与设计稿文案一致。会被同时拼进安装与卸载两份 NSIS 脚本，头注释里有生效原理。
+`nsis.include` 的入口，分别参与安装与卸载的两阶段编译。页面模块按职责拆分：
+
+- `installer/strings.nsh`：en-US / zh-CN 文案；新增文字必须同时补齐两种语言。
+- `installer/theme.nsh`：MUI 浅色配方与 nsDialogs 变量。
+- `installer/pages.nsh`：全幅欢迎页、完成页启动回调与卸载范围定位。
+- `installer/wizard.cpp`：八个页面的精确布局、统一底栏、双语标题、日志切换和真实百分比。
+- `installer/controls.cpp` / `ui.h`：保留原生 Windows 控件行为的配色绘制与 DPI 换算。
+
+欢迎页使用 `nsDialogs::Create 1044`，通过 MUI 的全幅页面生命周期隐藏、恢复外框。
+完成页沿用 MUI2 的 nsDialogs 页面，保留启动复选框与离开回调。
+安装与卸载完成页均显式关闭 MUI 的重启支持，不展示重启选项，也不在结束时调用系统重启。
+字体在向导退出或 DPI 变化时释放，页面与控件 subclass 随窗口销毁释放，位图仍由 MUI 回收。
+
+目录选择与安装范围继续使用 builder 原生页面，不重写权限处理、路径校验、提权或安装段。
+进度条及百分比读取原生 progress 控件的 range / position；底部详情按钮可反复展开、收起真实日志。
+安装失败时仍展示 NSIS 启用的退出操作。卸载在 `customUnInit` 中按 builder 保留于 `$OUTDIR` 的
+原始卸载目录定位范围，避免双范围并存时被已改写的 `$INSTDIR` 误导；显式 `/allusers` / `/currentuser`
+参数优先，`/S` 使用同一定位逻辑。提权仍由 builder 处理，不再询问用户选择另一份安装。
+完成页通过 `ExecShellAsUser` 启动应用，避免从提权窗口
+直接拉起管理员权限的应用；升级时保留 `--updated` 参数。
+新增欢迎页在 `--updated` 与提权内层实例中跳过，静默安装不创建页面。
+
+MUI 的编译期配置必须在页面宏展开前定义，不能放进此时已晚于页面声明的 `customHeader`。
+`customHeader` 仅设置日志可见性并生成已声明 MUI 变量的 GUI 回调。
+嵌套 include 显式使用 UTF-8；`installerLanguages` 仍须保持 en-US / zh-CN。
+
+窗口标题栏由 `installer/titlebar.cpp` / `titlebar.def` 实现。`pnpm run build:installer-helper`
+使用 Visual Studio C++ x86 工具链编译静态 CRT 的 DLL，并校验 PE 架构和公开导出；
+本机需安装 Visual Studio 或 Build Tools 的 C++ 桌面开发组件（含 Windows SDK）。
+编译参数直接传递给原生工具，支持含中文和空格的仓库路径。
+`pnpm dist` 在应用构建前自动执行。生成物只放在被忽略的 `installer/.generated/`，
+通过 NSIS 的 `$PLUGINSDIR` 加载，不进入应用依赖或 `app.asar`。
+
+安装与卸载各在 MUI GUIINIT 中调用 `PiDeskTitleBarAttach` 与 `PiDeskWizardAttach`；`/S` 不创建 GUI。
+页面适配通过仅当前 GUI 线程的 `WH_CALLWNDPROCRET` 钩子，在直接子对话框显示后识别 MUI 控件，
+再设置对应布局；不轮询、不替换 builder 页面或修改安装段。`wizard.cpp` 的 `Text` 顺序与 GUIInit
+中换行分隔的本地化文案一一对应，新增文案时须同时修改，数量不符会拒绝挂载。
+`System::Call` 的整段表达式用单引号界定，DLL 模块名不能再包双引号，否则插件会返回 `error`。
+helper 同时接管 `WM_NCCALCSIZE`、`WM_NCPAINT` 并关闭该窗口的 DWM / 主题非客户区绘制，
+原生向导按当前 DPI 收紧至 560×400 逻辑像素，并使用 36 像素标题栏、64 像素底栏及 32 像素正文边距。
+按钮保留原始 Windows 控件类、焦点、快捷键、选中状态和提权消息，仅替换绘制；标题文字来自语言表。
+拖动和系统菜单沿用 Windows 行为，按钮通过 `WM_SYSCOMMAND` 交给 NSIS 处理，保留取消确认
+及安装过程中禁止关闭的状态。固定尺寸向导的最大化按钮保持禁用；helper 支持宿主允许时的最大化/还原。
+DLL 在进程内固定驻留至退出，窗口销毁时移除 subclass 并释放状态。
+
+验收时运行 `pnpm dist`，检查安装 EXE、blockmap、`latest.yml` 与 SHA-256 校验和均存在。
+交互检查欢迎页前进 / 后退 / 取消、安装范围、目录选择、进度日志、完成页取消启动与卸载。
+使用无安装副作用的预览程序设置重启标志，确认仍显示普通完成页并可直接结束。
+中英文、100% / 150% / 200% 缩放、普通用户 / 所有用户，以及 `--updated` / `/S` / `--force-run`
+属于安装器兼容性验收范围；不要在开发中的正式安装目录上执行安装或卸载测试。
+
+`pnpm check:installer-scope` 编译并执行 `installer/scope.test.nsi`，回归双范围安装的卸载目标选择、
+显式范围参数优先级及未知目录回退。夹具只替换范围设置中的注册表和提权操作，直接调用正式的
+`customUnInit` 宏，不安装或删除应用；EXE 与报告都在被忽略的 `.generated/` 下。
+命令自动查找 electron-builder 的 NSIS 缓存；也可为脚本传入 `-MakeNsis` 指定编译器路径。
+Release CI 在打包后执行同一回归检查。
 
 ## 重新生成
 
@@ -57,8 +107,8 @@ pnpm run gen:installer-art
 ```
 
 - `scripts/generate-app-icon.mjs` 使用 Electron `nativeImage` 缩放各款 PNG 母版，并生成 `build/app-icons/` 下的 1024×1024 PNG 与多尺寸 ICO。
-- `scripts/generate-installer-art.ps1` 用 GDI+（零新增依赖）按脚本内登记的色板 / 文案
-  重画三张 BMP；改美术先改脚本常量再运行。
+- `scripts/generate-installer-art.ps1` 用 GDI+（零新增依赖）按脚本内登记的色板
+  重画三张无文字 BMP；改美术先改脚本常量再运行。
 
 两个脚本都**仅在更换图标 / 调整安装器美术时手动运行**，日常构建不依赖它们。
 

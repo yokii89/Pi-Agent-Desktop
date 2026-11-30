@@ -74,6 +74,9 @@ jobs:
       - name: 打包（NSIS 安装包）
         run: pnpm dist
 
+      - name: 回归卸载范围选择（无安装副作用）
+        run: pnpm check:installer-scope
+
       - name: 检查产物
         shell: bash
         run: |

@@ -45,19 +45,17 @@ win:
       arch:
         - x64
 nsis:
+  # helper 的双语文案按 UTF-16 传递；预览与正式安装器必须使用同一 Unicode 模式。
+  unicode: true
   oneClick: false
   allowToChangeInstallationDirectory: true
   artifactName: PiDesk-Setup-${version}.${ext}
-  # 安装器品牌位图（方案二「晴空 · 浅色向导」），由 scripts/generate-installer-art.ps1 生成
-  # （pnpm run gen:installer-art）。MUI2 把位图按控件像素尺寸做近邻缩放（150% DPI 下控件
-  # ≈246×471px），因此按 3× 逻辑尺寸输出：侧栏 492×942、页眉 450×171（逻辑 164×314 / 150×57），
-  # 常用 DPI 档都是整数倍下采样，保持锐利。改美术先改脚本常量再重生成，产物随仓库提交。
-  # 卸载向导用自己的告别侧栏图（同脚本生成）。
+  # MUI 完成页生命周期需要侧栏位图输入；SHOW 回调隐藏图控件，正文使用全幅布局。
+  # 欢迎页、页面内容与窗口标题栏由原生控件绘制，不在位图里重复放文案或版本。
   installerSidebar: build/installerSidebar.bmp
-  installerHeader: build/installerHeader.bmp
   uninstallerSidebar: build/uninstallerSidebar.bmp
-  # 向导文案覆盖（双语随安装器语言切换）：欢迎页标题/正文与设计稿一致，
-  # 见 build/installer.nsh 头注释；本文件会被同时拼进安装与卸载两份 NSIS 脚本。
+  # nsDialogs 欢迎页与完成页布局入口；模块位于 build/installer/。
+  # 同时参与安装与卸载编译，保留 builder 的权限、目录、更新与卸载逻辑。
   include: build/installer.nsh
   # 安装器语言只内置英/中（不设时 NSIS 内置全量 ~60 种语言，build/installer.nsh 的
   # LangString 会因未覆盖全部语种触发 6040 警告，-WX 下打包直接失败）。语言跟随系统、
