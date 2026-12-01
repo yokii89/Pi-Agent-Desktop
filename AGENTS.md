@@ -96,6 +96,7 @@ node_modules 解析**的包（当前为 `electron-updater` / `node-pty` / `ws`�
 - `react-markdown` + `remark-gfm`（devDep，渲染层构建期打包）：会话区 AI 回复的 Markdown 文档流渲染（GFM 表格/任务列表/删除线）。
 - `remark-math` + `katex` + `@types/katex`（devDep，渲染层构建期打包）：共享 Markdown 内核解析数学公式；KaTeX 引擎、样式与本地字体按需加载，禁用可信 HTML / 外部资源命令，公式不经过代码高亮或文件路径识别。
 - `remark-breaks`（devDep，渲染层构建期打包）：会话正文与思考流的软换行渲染为 `<br>`（模型输出的单换行是段内换行语义）；仅 `MarkdownDoc` 的 `breaks` surface 使用，文件面板预览与 ExtensionView 不开。
+- `remark-cjk-friendly`（devDep，渲染层构建期打包）：共享 Markdown 内核的中日韩强调与粗体标点兼容；仅从 `remark-cjk-friendly/parseOnly` 引入，保留代码、转义和嵌套语法的解析边界。
 - `gsap`（devDep，渲染层构建期打包）：左侧边栏的展开/折叠、悬浮揭示等交互动效；**必须动态 `import()` 使用**（见下文"动效规范"），不得静态引入。
 - `@electron/rebuild`（dev）：`node-pty` 原生模块针对 Electron ABI 的重编译（`pnpm run rebuild:native`）。
 - `shiki`（devDep，渲染层构建期打包）：Markdown 围栏代码与 Notebook 单元格等文档内代码块的高亮；工作区文件的源码视图统一由 CodeMirror 承接。经 `shiki/core` 细粒度动态加载，禁止整包 `import "shiki"` 静态引入。
