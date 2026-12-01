@@ -135,7 +135,7 @@ export function PanelMount({ entry }: { entry: ExtensionViewEntry }) {
           })}
         </div>
       ) : null}
-      {!isWorkspace ? (
+      {!isWorkspace && entry.placementHint?.panelCloseButton !== false ? (
         <div className={styles.panelCloseRow}>
           <Button variant="default" className={styles.ghostAction} onClick={endPanel}>
             {t("ui.view.closePanel")}

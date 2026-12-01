@@ -124,6 +124,26 @@
   color: var(--color-text);
 }
 
+button.iconPrimary {
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+}
+
+button.iconDanger {
+  background: var(--color-danger);
+  color: var(--color-on-danger);
+}
+
+button.iconPrimary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  color: var(--color-accent-text);
+}
+
+button.iconDanger:hover:not(:disabled) {
+  background: var(--color-danger);
+  color: var(--color-on-danger);
+}
+
 .field {
   display: flex;
   flex-direction: column;

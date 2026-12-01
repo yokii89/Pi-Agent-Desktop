@@ -406,6 +406,7 @@ function sanitizePlacementHint(raw: unknown): ViewPlacementHint | undefined {
     side?: unknown;
     floating?: unknown;
     panelId?: unknown;
+    panelCloseButton?: unknown;
     headerSide?: unknown;
     panelBadge?: unknown;
     panelHeader?: unknown;
@@ -418,6 +419,7 @@ function sanitizePlacementHint(raw: unknown): ViewPlacementHint | undefined {
   if (record.side === "aboveEditor" || record.side === "belowEditor") hint.side = record.side;
   if (record.floating === true) hint.floating = true;
   if (typeof record.panelId === "string") hint.panelId = truncateString(record.panelId);
+  if (typeof record.panelCloseButton === "boolean") hint.panelCloseButton = record.panelCloseButton;
   if (
     record.headerSide === "left" ||
     record.headerSide === "center" ||

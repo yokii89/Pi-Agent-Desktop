@@ -608,6 +608,36 @@ describe("viewHost ↔ view-sdk over the real transport", () => {
     expect(events).toHaveLength(seen);
   });
 
+  it("keeps panelCloseButton through open and update placement hints", async () => {
+    const session = await client.openLive({
+      placement: "panel",
+      title: "Panel",
+      root: { type: "text", content: "Panel" },
+      placementHint: { panelId: "panel-close-option", panelCloseButton: false },
+    });
+    await waitFor(() => session.panelId !== null, "panel open acknowledgment");
+    expect(lastPush("open").placementHint).toMatchObject({
+      panelId: "panel-close-option",
+      panelCloseButton: false,
+    });
+
+    session.update({
+      placementHint: { panelId: "panel-close-option", panelCloseButton: false },
+    });
+    await waitFor(() => pushesOfType("update").length === 1, "panel close hint update");
+    expect(lastPush("update").placementHint).toMatchObject({
+      panelId: "panel-close-option",
+      panelCloseButton: false,
+    });
+
+    session.update({ placementHint: { panelId: "panel-close-option", panelCloseButton: true } });
+    await waitFor(() => pushesOfType("update").length === 2, "panel close hint reset");
+    expect(lastPush("update").placementHint).toMatchObject({ panelCloseButton: true });
+
+    session.close();
+    await session.closed;
+  });
+
   it("sanitizes panel badge and fixed header hints and clears the badge (docs/06 R7/R9)", async () => {
     const session = await openTab({ panelId: "telegram-hints", root: panelTree(1) });
     bag.pushes.length = 0;
