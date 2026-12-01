@@ -5,12 +5,14 @@ import type { BrowserContextItem } from "../services/browserService";
 import { type ComposerImageAttachment, toPiImageContent } from "../utils/imageAttach";
 import {
   type ComposerDraft,
+  type ComposerDraftContent,
   type ComposerDraftHandle,
   type ComposerDraftPart,
   ComposerDraftStore,
   composerDraftKey,
   MAX_CHAT_ELEMENTS,
   sameComposerContent,
+  snapshotComposerDraft,
 } from "./composerDrafts";
 
 function save(store: ComposerDraftStore, key: string, text: string): ComposerDraft {
@@ -84,7 +86,7 @@ describe("composer drafts", () => {
     save(store, key, "  保留原始提示词\n\n以及空行  ");
     const before = saveAttachments(store, key);
     expect(await store.submit(key, async () => null)).toBe(false);
-    expect(store.get(key)).toEqual(before);
+    expect(store.get(key)).toEqual({ ...before, edits: [{ kind: "focus", text: "" }] });
     expect(store.get(key).sending).toBe(false);
   });
 
@@ -96,20 +98,29 @@ describe("composer drafts", () => {
         throw new Error("limit reached");
       }),
     ).rejects.toThrow("limit reached");
-    expect(store.get("home:")).toEqual(before);
+    expect(store.get("home:")).toEqual({ ...before, edits: [{ kind: "focus", text: "" }] });
     expect(await store.submit("home:", async () => "started")).toBe(true);
     expect(store.get("home:").content).toEqual([]);
   });
 
   it.each<PromptDisposition>(["started", "queued", "handled"])(
-    "clears text, inline chips and attachments only after pi accepts with %s",
+    "clears the composer before sending and keeps the full snapshot for %s",
     async (disposition) => {
       const store = new ComposerDraftStore();
       save(store, "session:a", "发送的正文");
-      saveAttachments(store, "session:a");
+      const before = saveAttachments(store, "session:a");
       const pending = deferred<PromptDisposition | null>();
-      const sent = store.submit("session:a", () => pending.promise);
-      expect(store.get("session:a").content).not.toEqual([]);
+      const send = vi.fn((submitted: ComposerDraftContent) => {
+        expect(submitted).toEqual(snapshotComposerDraft(before));
+        expect(store.get("session:a").content).toEqual([]);
+        expect(store.get("session:a").fileMentions).toEqual([]);
+        expect(store.get("session:a").imageAttachments).toEqual([]);
+        expect(store.get("session:a").fileAttachments).toEqual([]);
+        return pending.promise;
+      });
+      const sent = store.submit("session:a", send);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(store.get("session:a").content).toEqual([]);
       expect(store.get("session:a").sending).toBe(true);
       pending.resolve(disposition);
       expect(await sent).toBe(true);
@@ -153,6 +164,82 @@ describe("composer drafts", () => {
     expect(store.get("session:a")).toEqual({ ...newer, sending: false });
   });
 
+  it.each(["rejected", "thrown"])(
+    "merges a %s send back without replacing newer text or attachments",
+    async (failure) => {
+      const store = new ComposerDraftStore();
+      const draft = store.bind("session:a");
+      save(store, "session:a", "original prompt");
+      const original = saveAttachments(store, "session:a");
+      const other = save(store, "session:b", "another session");
+      const receipt = deferred<PromptDisposition | null>();
+      const sending = draft.submit(() => receipt.promise);
+      save(store, "session:a", "new draft");
+      const newerImage = imageAttachment("newer");
+      draft.update((current) => ({ ...current, imageAttachments: [newerImage] }));
+
+      if (failure === "thrown") {
+        const rejected = expect(sending).rejects.toThrow("send failed");
+        receipt.reject(new Error("send failed"));
+        await rejected;
+      } else {
+        receipt.resolve(null);
+        expect(await sending).toBe(false);
+      }
+
+      expect(draft.getSnapshot().content).toEqual([
+        { kind: "text", text: "new draft" },
+        { kind: "text", text: "\n\n" },
+        ...original.content,
+      ]);
+      expect(draft.getSnapshot().imageAttachments).toEqual([
+        newerImage,
+        ...original.imageAttachments,
+      ]);
+      expect(draft.getSnapshot().fileMentions).toEqual(original.fileMentions);
+      expect(draft.getSnapshot().fileAttachments).toEqual(original.fileAttachments);
+      expect(draft.getSnapshot().sending).toBe(false);
+      expect(store.get("session:b")).toBe(other);
+      expect(await draft.submit(async () => "started")).toBe(true);
+    },
+  );
+
+  it("restores a failed startup to its migrated draft when the home key is reused", async () => {
+    const store = new ComposerDraftStore();
+    save(store, "home:", "first task");
+    const owner = store.bind("home:");
+    const receipt = deferred<PromptDisposition | null>();
+    const sending = owner.submit(async () => {
+      expect(store.move("home:", "session:first", owner)).toBe(true);
+      await receipt.promise;
+      expect(store.move("session:first", "home:", owner)).toBe(false);
+      return null;
+    });
+    const nextHome = save(store, "home:", "next task");
+    owner.setContent([{ kind: "text", text: "follow up while starting" }]);
+    receipt.resolve(null);
+    expect(await sending).toBe(false);
+    expect(store.bind("session:first")).toBe(owner);
+    expect(owner.getSnapshot().content).toEqual([
+      { kind: "text", text: "follow up while starting" },
+      { kind: "text", text: "\n\n" },
+      { kind: "text", text: "first task" },
+    ]);
+    expect(store.get("home:")).toBe(nextHome);
+  });
+
+  it("keeps pending quote edits separate from the submitted snapshot", async () => {
+    const store = new ComposerDraftStore();
+    save(store, "session:a", "prompt");
+    const draft = store.bind("session:a");
+    draft.enqueue({ kind: "quote", text: "quote waiting for the composer" });
+    await draft.submit(async (submitted) => {
+      expect(submitted.content).toEqual([{ kind: "text", text: "prompt" }]);
+      return "started";
+    });
+    expect(draft.takeEdits()).toEqual([{ kind: "quote", text: "quote waiting for the composer" }]);
+  });
+
   it("deduplicates sends even when the input unmounts and remounts", async () => {
     const store = new ComposerDraftStore();
     save(store, "home:", "send once");
@@ -172,10 +259,13 @@ describe("composer drafts", () => {
     const sent = store.submit("session:temporary", () => pending.promise);
     store.move("session:temporary", "session:real");
     store.move("session:real", "session:final");
-    expect(store.get("session:final").content).toEqual([{ kind: "text", text: "do not lose me" }]);
+    expect(store.get("session:final").content).toEqual([]);
+    save(store, "session:final", "new input after migration");
     pending.resolve("started");
     await sent;
-    expect(store.get("session:final").content).toEqual([]);
+    expect(store.get("session:final").content).toEqual([
+      { kind: "text", text: "new input after migration" },
+    ]);
     expect(store.get("session:final").sending).toBe(false);
   });
 
@@ -265,10 +355,11 @@ describe("draft ownership across startup and asynchronous work", () => {
     firstResponse.resolve("started");
     await first;
     expect(store.get("home:").sending).toBe(true);
-    expect(store.get("home:").content).toEqual([{ kind: "text", text: "second task" }]);
+    expect(store.get("home:").content).toEqual([]);
     expect(await store.submit("home:", async () => "started")).toBe(false);
     secondResponse.resolve(null);
     await second;
+    expect(store.get("home:").content).toEqual([{ kind: "text", text: "second task" }]);
     expect(store.get("home:").sending).toBe(false);
   });
 
@@ -342,6 +433,28 @@ describe("browser context belongs to its draft", () => {
     expect(b.getSnapshot().chatElements).toHaveLength(1);
   });
 
+  it("restores submitted browser references as stale after navigation during startup", async () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("home:");
+    draft.addChatElement(contextItem("submitted"));
+    draft.setContent([{ kind: "element", id: "submitted" }]);
+    const receipt = deferred<PromptDisposition | null>();
+    const sending = draft.submit((submitted) => {
+      expect(submitted.chatElements[0].stale).toBe(false);
+      expect(draft.getSnapshot().chatElements).toEqual([]);
+      return receipt.promise;
+    });
+    store.move("home:", "session:a", draft);
+    store.markChatElementsStale();
+    draft.addChatElement(contextItem("newer"));
+    receipt.resolve(null);
+    expect(await sending).toBe(false);
+    expect(draft.getSnapshot().chatElements.map((item) => [item.id, item.stale])).toEqual([
+      ["newer", false],
+      ["submitted", true],
+    ]);
+  });
+
   it("removes only its own chips and keeps the existing attachment cap", () => {
     const store = new ComposerDraftStore();
     const draft = store.bind("session:a");
@@ -394,8 +507,8 @@ describe("recovered attachment boundaries", () => {
     const recovered = draft.getSnapshot().imageAttachments;
     expect(recovered).toHaveLength(MAX_PROMPT_IMAGES + 1);
     await expect(
-      draft.submit(async () => {
-        readPromptImages(draft.getSnapshot().imageAttachments.map(toPiImageContent));
+      draft.submit(async (submitted) => {
+        readPromptImages(submitted.imageAttachments.map(toPiImageContent));
         return "queued";
       }),
     ).rejects.toThrow();
@@ -486,8 +599,7 @@ describe("native undo reference reconciliation", () => {
     expect(remounted.getSnapshot().content).toEqual(content);
     expect(remounted.getSnapshot().fileMentions).toEqual([mention]);
     expect(remounted.getSnapshot().chatElements).toEqual([element]);
-    const send = vi.fn(async () => {
-      const captured = remounted.capture();
+    const send = vi.fn(async (captured: ComposerDraftContent) => {
       expect(captured.fileMentions).toEqual([mention]);
       expect(captured.chatElements).toEqual([element]);
       return "started" as const;
@@ -593,6 +705,20 @@ describe("native undo reference reconciliation", () => {
     expect(draft.capture().chatElements).toEqual([]);
   });
 
+  it("preserves the newer draft's undo references when an earlier send succeeds", async () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    draft.setContent([{ kind: "text", text: "submitted" }]);
+    const receipt = deferred<PromptDisposition | null>();
+    const sending = draft.submit(() => receipt.promise);
+    seed(draft);
+    removeInline(draft);
+    receipt.resolve("started");
+    expect(await sending).toBe(true);
+    draft.setContent(content);
+    expect(draft.capture().fileMentions).toEqual([mention]);
+    expect(draft.capture().chatElements).toHaveLength(1);
+  });
+
   it("forgets undo metadata after accepted clearing but keeps rejected draft history", async () => {
     const draft = new ComposerDraftStore().bind("session:a");
     seed(draft);
@@ -642,10 +768,11 @@ describe("pending attachments belong to their initiating draft", () => {
     expect(draft.capture().imageAttachments.map((image) => image.id)).toEqual(["pasted"]);
 
     const accepted = deferred<PromptDisposition | null>();
-    const completeSend = vi.fn(() => accepted.promise);
+    const completeSend = vi.fn((_submitted: ComposerDraftContent) => accepted.promise);
     const sending = draft.submit(completeSend);
     expect(await draft.submit(completeSend)).toBe(false);
-    expect(draft.capture().imageAttachments).toHaveLength(1);
+    expect(draft.capture().imageAttachments).toEqual([]);
+    expect(completeSend.mock.calls[0][0].imageAttachments).toHaveLength(1);
     accepted.resolve("started");
     expect(await sending).toBe(true);
     expect(completeSend).toHaveBeenCalledTimes(1);
@@ -705,6 +832,33 @@ describe("pending attachments belong to their initiating draft", () => {
     expect(remounted.capture().imageAttachments[0].id).toBe("original");
     expect(nextHome.capture().imageAttachments).toEqual([]);
     expect(nextHome.getSnapshot().pendingAttachments).toBe(0);
+  });
+
+  it("restores failed attachments without releasing a newer decoding batch", async () => {
+    const draft = new ComposerDraftStore().bind("session:a");
+    const original = imageAttachment("original");
+    draft.update((current) => ({ ...current, imageAttachments: [original] }));
+    const receipt = deferred<PromptDisposition | null>();
+    const sending = draft.submit(() => receipt.promise);
+    const decode = deferred<ComposerImageAttachment>();
+    const processing = draft.processAttachments(async () => {
+      const image = await decode.promise;
+      draft.update((current) => ({
+        ...current,
+        imageAttachments: [...current.imageAttachments, image],
+      }));
+    });
+    receipt.resolve(null);
+    expect(await sending).toBe(false);
+    expect(draft.getSnapshot().imageAttachments).toEqual([original]);
+    expect(draft.getSnapshot().pendingAttachments).toBe(1);
+    decode.resolve(imageAttachment("newer"));
+    await processing;
+    expect(draft.getSnapshot().imageAttachments.map((image) => image.id)).toEqual([
+      "original",
+      "newer",
+    ]);
+    expect(draft.getSnapshot().pendingAttachments).toBe(0);
   });
 
   it("preserves attachments begun after a send started while retaining acceptance semantics", async () => {

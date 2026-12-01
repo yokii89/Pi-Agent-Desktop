@@ -121,12 +121,13 @@ describe("queued message payload recovery", () => {
         followUp: intent === "followUp" ? [original.text] : [],
       };
       expect(
-        await draft.submit(() =>
-          queue.submit("session-a", original, async () => {
+        await draft.submit((submitted) => {
+          original.draft = submitted;
+          return queue.submit("session-a", original, async () => {
             queue.update("session-a", snapshot);
             return "queued";
-          }),
-        ),
+          });
+        }),
       ).toBe(true);
       expect(draft.getSnapshot().imageAttachments).toEqual([]);
       const recovered = clear(queue, snapshot);
@@ -348,9 +349,10 @@ describe("queued message payload recovery", () => {
     const receipt = new Promise<PromptDisposition>((done) => {
       resolve = done;
     });
-    const sending = draft.submit(() =>
-      queue.submit("session-a", original, () => receipt).catch(() => null),
-    );
+    const sending = draft.submit((submitted) => {
+      original.draft = submitted;
+      return queue.submit("session-a", original, () => receipt).catch(() => null);
+    });
     queue.update("session-a", { steering: [], followUp: [original.text] });
     restoreQueuedMessages(draft, queue.release("session-a"));
     restoreQueuedMessages(draft, [original]);
@@ -370,13 +372,44 @@ describe("queued message payload recovery", () => {
     const receipt = new Promise<PromptDisposition>((done) => {
       resolve = done;
     });
-    const sending = draft.submit(() =>
-      queue.submit("session-a", original, () => receipt).catch(() => null),
-    );
+    const sending = draft.submit((submitted) => {
+      original.draft = submitted;
+      return queue.submit("session-a", original, () => receipt).catch(() => null);
+    });
     expect(queue.release("session-a")).toEqual([]);
     resolve("queued");
     expect(await sending).toBe(false);
     expect(snapshotComposerDraft(draft.getSnapshot())).toEqual(original.draft);
+  });
+
+  it("recovers a pending send only once when exit precedes failure and the user has typed again", async () => {
+    const queue = new SessionQueuePayloads();
+    const draft = new ComposerDraftStore().bind("session:a");
+    const original = message("followUp");
+    draft.update((current) => ({ ...current, ...original.draft }));
+    let resolve!: (value: PromptDisposition) => void;
+    const receipt = new Promise<PromptDisposition>((done) => {
+      resolve = done;
+    });
+    const sending = draft.submit((submitted) => {
+      original.draft = submitted;
+      return queue.submit("session-a", original, () => receipt).catch(() => null);
+    });
+    expect(draft.getSnapshot().content).toEqual([]);
+    draft.setContent([{ kind: "text", text: "new input" }]);
+    queue.update("session-a", { steering: [], followUp: [original.text] });
+    restoreQueuedMessages(draft, queue.release("session-a"));
+    const recovered = draft.getSnapshot();
+    resolve("queued");
+    expect(await sending).toBe(false);
+    expect(draft.getSnapshot()).toEqual({ ...recovered, sending: false });
+    expect(draft.getSnapshot().content).toEqual([
+      { kind: "text", text: "new input" },
+      { kind: "text", text: "\n\n" },
+      ...original.draft.content,
+    ]);
+    expect(draft.getSnapshot().imageAttachments).toEqual(original.draft.imageAttachments);
+    expect(draft.takeEdits()).toEqual([{ kind: "focus", text: "" }]);
   });
 
   it("returns suppressed delivery with its images when clear fails before an empty snapshot", async () => {

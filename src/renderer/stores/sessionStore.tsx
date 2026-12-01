@@ -1792,7 +1792,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         } catch (err) {
           const message = err instanceof Error ? err.message : "发送失败";
           showToast(message);
-          // 运行中失败：不动编辑器（TaskInput 据此保留草稿），也不把仍在跑的 run 置 idle
+          // 失败由提交方将快照恢复到原草稿；仍在运行的 run 不置 idle
           if (!queueing) {
             setState((prev) => {
               if (!prev.buckets.has(sid)) return prev;
