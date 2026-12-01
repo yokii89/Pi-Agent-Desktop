@@ -199,15 +199,6 @@ export function TaskInput({
     !modeTransitioning &&
     !sending &&
     pendingAttachments === 0;
-  const currentDraftRef = useRef(record);
-  currentDraftRef.current = record;
-  const mountedRef = useRef(false);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const placeholder = switching
     ? t("session.restoring")
@@ -555,7 +546,6 @@ export function TaskInput({
     }
     const images = imageAttachments.map(toPiImageContent);
     const contextPayload = {
-      draft: record.capture(),
       ...(ordered.length > 0 ? { items: ordered, consoleErrors: browser.errors } : {}),
       ...(images.length > 0
         ? {
@@ -568,14 +558,12 @@ export function TaskInput({
           }
         : {}),
     };
-    // 首页冷启动也等待受理；上限/启动失败保留完整草稿，回执只清理发起发送的那份。
-    const accepted = await submit(() => send(finalText, contextPayload, intent));
-    if (!accepted) return;
-    if (!mountedRef.current || currentDraftRef.current !== record) return;
+    // 清理只发生在提交瞬间，迟到的回执不能关闭新草稿的建议列表或移动光标。
     historyNavRef.current = null;
     setStaleConfirm(false);
     hideSuggestNow();
     composer.focus();
+    await submit((draft) => send(finalText, { ...contextPayload, draft }, intent));
   };
 
   const onImages = useCallback(

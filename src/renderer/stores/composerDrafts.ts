@@ -129,11 +129,10 @@ export class ComposerDraftHandle {
     }
   }
 
-  update = (update: (draft: ComposerDraft) => ComposerDraft): void => {
-    const next = update(this.snapshot);
+  private replaceSnapshot(next: ComposerDraft, resetReferences = false): void {
     if (next === this.snapshot) return;
-    if (next === EMPTY_DRAFT) {
-      // 受理后真正清空才结束本轮原生 undo 的引用历史；排队快照另由弱引用记录导航版本。
+    if (resetReferences || next === EMPTY_DRAFT) {
+      // 提交后开始新的 undo 引用历史；待发送快照单独保留，失败时随正文恢复。
       this.knownFiles.clear();
       this.knownElements.clear();
     } else {
@@ -143,6 +142,10 @@ export class ComposerDraftHandle {
     }
     this.snapshot = next;
     this.notify();
+  }
+
+  update = (update: (draft: ComposerDraft) => ComposerDraft): void => {
+    this.replaceSnapshot(update(this.snapshot));
   };
 
   /** 只恢复本草稿已知、且由 DOM 重新上报的芯片；普通文本不会生成引用。 */
@@ -254,7 +257,7 @@ export class ComposerDraftHandle {
       const inlineElements = new Set(
         draft.content.filter((part) => part.kind === "element").map((part) => part.id),
       );
-      // 退出事件可能先于 queued 回执；原输入尚在时不能再追加一份，也不能让迟到回执清空它。
+      // 退出和发送失败可能先后回填；相同内容不能再追加，后续输入仍保留在前面。
       const alreadyPresent =
         sameComposerContent(draft.content, recovered.content) &&
         contains(draft.fileMentions, recovered.fileMentions, (item) => item.path) &&
@@ -315,20 +318,40 @@ export class ComposerDraftHandle {
     return edits;
   };
 
-  /** pi 受理后才清空；等待期间的编辑、切页与其它会话草稿不受回执影响。 */
-  submit = async (send: () => Promise<PromptDisposition | null>): Promise<boolean> => {
+  /** 提交时清空并传递同一份恢复快照；失败合并回原草稿，回执不清理后续输入。 */
+  submit = async (
+    send: (draft: ComposerDraftContent) => Promise<PromptDisposition | null>,
+  ): Promise<boolean> => {
     if (this.submitting || this.snapshot.pendingAttachments > 0) return false;
+    const submitted = this.capture();
+    const knownFiles = new Map(this.knownFiles);
+    const knownElements = new Map(this.knownElements);
+    const pending = { ...EMPTY_DRAFT, edits: this.snapshot.edits, sending: true };
     this.submitting = true;
-    const pending = { ...this.snapshot, sending: true };
-    this.update(() => pending);
+    this.replaceSnapshot(pending, true);
+    let accepted = false;
     try {
-      const accepted = await send();
-      if (accepted === null) return false;
-      if (this.snapshot === pending) this.update(() => EMPTY_DRAFT);
-      return true;
+      accepted = (await send(submitted)) !== null;
+      return accepted;
     } finally {
+      if (!accepted) {
+        // 新草稿的引用元数据优先；失败的原生 undo 历史也仍可使用。
+        for (const [path, mention] of knownFiles) {
+          if (!this.knownFiles.has(path)) this.knownFiles.set(path, mention);
+        }
+        for (const [id, element] of knownElements) {
+          if (!this.knownElements.has(id)) this.knownElements.set(id, element);
+        }
+        this.restore(submitted);
+      }
       this.submitting = false;
-      this.update((current) => (current.sending ? { ...current, sending: false } : current));
+      this.update((current) =>
+        current === pending && current.edits.length === 0
+          ? EMPTY_DRAFT
+          : current.sending
+            ? { ...current, sending: false }
+            : current,
+      );
     }
   };
 }
@@ -376,7 +399,10 @@ export class ComposerDraftStore {
     return true;
   }
 
-  submit(key: string, send: () => Promise<PromptDisposition | null>): Promise<boolean> {
+  submit(
+    key: string,
+    send: (draft: ComposerDraftContent) => Promise<PromptDisposition | null>,
+  ): Promise<boolean> {
     return this.bind(key).submit(send);
   }
 
