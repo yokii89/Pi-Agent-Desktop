@@ -30,6 +30,7 @@ PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户�
 | `src/main/**`、`src/preload/**`、`src/shared/**` | tsc 增量编译 → 重启 Electron | 是（自动） |
 
 - **dev/prod 分流靠环境变量**：`scripts/dev.mjs` 注入 `PIDESK_DEV_SERVER_URL`，`createMainWindow` 有值时 `loadURL` 并打开 detached DevTools，无值时 `loadFile(dist/renderer/index.html)`。用环境变量而不是 `app.isPackaged`，是为了让 `pnpm start`（本地跑构建产物）仍走 `loadFile`。**生产、打包行为不受影响。**
+- **开发配置与安装版隔离**：未打包实例在加载其他应用模块前由 `src/main/appProfile.ts` 将 `userData` 改为默认目录加 `-development`，避免与运行中的安装版争抢单实例锁或互写配置；`pnpm dev` 与 `pnpm start` 共用该开发目录。显式传入 `--user-data-dir` 时保留指定目录，安装版路径不变。
 - **端口不写死**：从 Vite 的 `resolvedUrls.local[0]` 取实际地址传给 Electron，5173 被占用自增端口也能工作。
 - **开发态 CSP**：`src/renderer/index.html` 里的 CSP 是生产用的严格策略，由 `vite.config.ts` 的 `pidesk:dev-csp` 插件（`apply: "serve"`）在开发态替换为放宽版本——React Refresh 需要内联脚本，HMR 需要 `ws:`。**新增/收紧 CSP 指令时两边都要改**，否则开发态白屏、生产态放水。
 - **主进程编译失败不重启**：保留当前实例并在终端报错，避免陷入「一改动就打开即崩」的循环。
