@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cwchar>
 #include <limits>
 #include <memory>
 #include <new>
@@ -32,6 +33,7 @@ constexpr UINT kDpiChangedAfterParent = 0x02E3;
 
 struct ControlState {
   ControlRole role;
+  HFONT detailFont = nullptr;
   bool hovered = false;
   bool tracking = false;
   bool shield = false;
@@ -288,11 +290,20 @@ void DrawChoice(HWND control, HDC dc, const RECT& rect, const ControlState& stat
   const LONG_PTR extended = GetWindowLongPtrW(control, GWL_EXSTYLE);
   const bool rtl = (extended & WS_EX_LAYOUTRTL) != 0;
   const bool glyphOnRight = ((style & BS_LEFTTEXT) != 0) != rtl;
-  const int size = std::min({Scale(control, 16), static_cast<int>(rect.right - rect.left),
-                             static_cast<int>(rect.bottom - rect.top)});
+  const bool scope = state.role == ControlRole::ScopeChoice;
+  RECT content = rect;
+  if (scope) {
+    const COLORREF surface = !enabled ? kHeader : pressed ? Mix(kAccent, kPaper, 12)
+                                       : selected ? Mix(kAccent, kPaper, 5) : hot ? kHeader : kPaper;
+    const COLORREF outline = selected && enabled ? Mix(kAccent, kPaper, 55) : kDivider;
+    RoundedBox(dc, rect, Scale(control, 8), Pixel(control), surface, outline);
+    InflateRect(&content, -Scale(control, 16), 0);
+  }
+  const int size = std::min({Scale(control, 16), static_cast<int>(content.right - content.left),
+                             static_cast<int>(content.bottom - content.top)});
   if (size <= 0) return;
-  RECT glyph{glyphOnRight ? rect.right - size : rect.left,
-             rect.top + (rect.bottom - rect.top - size) / 2, 0, 0};
+  RECT glyph{glyphOnRight ? content.right - size : content.left,
+             content.top + (content.bottom - content.top - size) / 2, 0, 0};
   glyph.right = glyph.left + size;
   glyph.bottom = glyph.top + size;
   const int pixel = Pixel(control);
@@ -324,9 +335,10 @@ void DrawChoice(HWND control, HDC dc, const RECT& rect, const ControlState& stat
     }
   }
 
-  RECT labelRect = rect;
-  if (glyphOnRight) labelRect.right = std::max(labelRect.left, glyph.left - Scale(control, 8));
-  else labelRect.left = std::min(labelRect.right, glyph.right + Scale(control, 8));
+  RECT labelRect = content;
+  const int gap = Scale(control, scope ? 12 : 8);
+  if (glyphOnRight) labelRect.right = std::max(labelRect.left, glyph.left - gap);
+  else labelRect.left = std::min(labelRect.right, glyph.right + gap);
   UINT flags = PrefixFlags(uiState);
   const LONG_PTR alignment = style & (BS_LEFT | BS_RIGHT);
   if (alignment == BS_CENTER) flags |= DT_CENTER;
@@ -334,7 +346,20 @@ void DrawChoice(HWND control, HDC dc, const RECT& rect, const ControlState& stat
   if ((extended & (WS_EX_RTLREADING | WS_EX_LAYOUTRTL)) != 0) flags |= DT_RTLREADING;
   const WindowText text(control);
   SetTextColor(dc, enabled ? kInk : kMuted);
-  Label(dc, text, labelRect, flags, style);
+  const wchar_t* detail = scope && text.get() ? std::wcschr(text.get(), L'\n') : nullptr;
+  if (detail) {
+    labelRect.top += Scale(control, 10);
+    labelRect.bottom = labelRect.top + Scale(control, 22);
+    DrawTextW(dc, text.get(), static_cast<int>(detail - text.get()), &labelRect,
+              flags | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    labelRect.top += Scale(control, 24);
+    labelRect.bottom = rect.bottom - Scale(control, 8);
+    const Selection selectFont(dc, state.detailFont ? state.detailFont : GetStockObject(DEFAULT_GUI_FONT));
+    SetTextColor(dc, kMuted);
+    DrawTextW(dc, detail + 1, -1, &labelRect, DT_WORDBREAK | DT_NOPREFIX);
+  } else {
+    Label(dc, text, labelRect, flags, style);
+  }
   SetBkColor(dc, kPaper);
   Focus(dc, control, rect, buttonState, uiState);
 }
@@ -356,7 +381,8 @@ void DrawProgress(HWND control, HDC dc, const RECT& rect) {
   if (width <= 0) return;
   RECT value = track;
   value.right = value.left + width;
-  const COLORREF fill = IsWindowEnabled(control) ? kAccent : kDivider;
+  const auto state = SendMessageW(control, PBM_GETSTATE, 0, 0);
+  const COLORREF fill = state == PBST_ERROR ? kDanger : IsWindowEnabled(control) ? kAccent : kDivider;
   RoundedBox(dc, value, std::min(height, width) / 2, Pixel(control), fill, fill);
 }
 
@@ -391,7 +417,8 @@ void Render(HWND control, HDC dc, const RECT& rect, const ControlState& state) {
     const LONG_PTR style = GetWindowLongPtrW(control, GWL_STYLE);
     const UINT buttonState = static_cast<UINT>(SendMessageW(control, BM_GETSTATE, 0, 0));
     const UINT uiState = static_cast<UINT>(SendMessageW(control, WM_QUERYUISTATE, 0, 0));
-    if (state.role == ControlRole::Choice) DrawChoice(control, dc, rect, state, style, buttonState, uiState);
+    if (state.role == ControlRole::Choice || state.role == ControlRole::ScopeChoice)
+      DrawChoice(control, dc, rect, state, style, buttonState, uiState);
     else DrawButton(control, dc, rect, state, style, buttonState, uiState);
   }
 }
@@ -438,6 +465,7 @@ bool ProgressMutation(UINT message) {
     case PBM_SETRANGE:
     case PBM_SETRANGE32:
     case PBM_SETSTEP:
+    case PBM_SETSTATE:
       return true;
     default:
       return false;
@@ -585,17 +613,18 @@ int Scale(HWND control, int value) {
   return MulDiv(value, dpi, 96);
 }
 
-void StyleControl(HWND control, ControlRole role) {
+void StyleControl(HWND control, ControlRole role, HFONT detailFont) {
   if (!control || !IsWindow(control)) return;
   DWORD_PTR referenceData = 0;
   if (GetWindowSubclass(control, ControlProc, kControlSubclassId, &referenceData)) {
     auto* state = reinterpret_cast<ControlState*>(referenceData);
     state->role = role;
+    state->detailFont = detailFont;
     if (!Interactive(role)) CancelHover(control, state);
     InvalidateRect(control, nullptr, FALSE);
     return;
   }
-  auto* state = new (std::nothrow) ControlState{role};
+  auto* state = new (std::nothrow) ControlState{role, detailFont};
   if (!state) return;
   if (!SetWindowSubclass(control, ControlProc, kControlSubclassId, reinterpret_cast<DWORD_PTR>(state))) {
     delete state;

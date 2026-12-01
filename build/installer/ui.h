@@ -16,11 +16,12 @@ inline constexpr COLORREF kDanger = RGB(196, 43, 28);
 inline constexpr COLORREF kSuccess = RGB(15, 123, 108);
 inline constexpr UINT kProgressChanged = WM_APP + 0x341;
 inline constexpr UINT kShieldChanged = WM_APP + 0x342;
+inline constexpr UINT kInstallFailed = WM_APP + 0x343;
 
-enum class ControlRole { Primary, Destructive, Ghost, Browse, Choice, Progress, Completion };
+enum class ControlRole { Primary, Destructive, Ghost, Browse, Choice, ScopeChoice, Progress, Completion };
 
 /** Retain native control behavior while drawing the installer palette and focus cues. */
-void StyleControl(HWND control, ControlRole role);
+void StyleControl(HWND control, ControlRole role, HFONT detailFont = nullptr);
 /** Convert design pixels to the control's current Windows DPI. */
 int Scale(HWND control, int value);
 }  // namespace pidesk

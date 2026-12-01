@@ -19,13 +19,17 @@ constexpr int kVersionId = 0x7f01;
 constexpr int kDetailsId = 0x7f02;
 constexpr int kHeadingId = 0x7f03;
 constexpr int kPercentId = 0x7f04;
-constexpr int kAdminId = 0x7f05;
+constexpr int kSubtitleId = 0x7f05;
 constexpr int kCompletionId = 0x7f06;
+constexpr int kProgressLabelId = 0x7f07;
 
 enum Text : size_t {
   Font, Caption, Scope, CurrentUser, AllUsers, Admin, Directory, Browse,
   Next, Back, Cancel, Install, Uninstall, Finish, Installing, Uninstalling,
-  Details, HideDetails, TextCount
+  Details, HideDetails, ScopeText, CurrentUserText, AllUsersText, DirectoryText,
+  InstallFailed, UninstallFailed, FailureText, Close, UninstallScope, UninstallScopeText,
+  CurrentUserRemovalText, AllUsersRemovalText, UninstallingText,
+  InstallProgress, UninstallProgress, TextCount
 };
 enum class PageKind { Welcome, Scope, Directory, Progress, Finish };
 
@@ -56,6 +60,8 @@ struct PageState {
   PageKind kind;
   bool details = false;
   bool settled = false;
+  bool failed = false;
+  int logTextWidth = 0;
 };
 thread_local WizardState* currentWizard = nullptr;
 
@@ -125,17 +131,17 @@ void LayoutFooter(WizardState* state, PageState* page) {
   SetFont(previous, state->body);
   pidesk::StyleControl(next, state->uninstall && page->kind == PageKind::Welcome
                             ? ControlRole::Destructive : ControlRole::Primary);
-  pidesk::StyleControl(cancel, ControlRole::Ghost);
+  pidesk::StyleControl(cancel, page->failed ? ControlRole::Primary : ControlRole::Ghost);
   pidesk::StyleControl(previous, ControlRole::Ghost);
   // NSIS still owns enabled state, default action, UAC elevation and page transitions.
   if (!progress) {
     SetWindowTextW(next, Label(state, finish ? Finish : state->uninstall ? Uninstall
                                          : page->kind == PageKind::Directory ? Install : Next));
   }
-  SetWindowTextW(cancel, Label(state, Cancel));
+  SetWindowTextW(cancel, Label(state, page->failed ? Close : Cancel));
   SetWindowTextW(previous, Label(state, Back));
   Move(next, state->window, width - 128, top, 96, 36);
-  Move(cancel, state->window, width - 212, top, 76, 36);
+  Move(cancel, state->window, page->failed ? width - 128 : width - 212, top, page->failed ? 96 : 76, 36);
   SetWindowLongPtrW(previous, GWL_STYLE, (GetWindowLongPtrW(previous, GWL_STYLE) & ~BS_CENTER) | BS_LEFT);
   Move(previous, state->window, 20, top, 96, 36);
   ShowWindow(next, progress && (!page->settled || !IsWindowEnabled(next)) ? SW_HIDE : SW_SHOWNA);
@@ -178,6 +184,33 @@ void UpdatePercentage(HWND page) {
   SetWindowTextW(GetDlgItem(page, kPercentId), text);
 }
 
+void UpdateLogColumn(HWND log, PageState* data, int item = -1) {
+  HDC dc = GetDC(log);
+  if (!dc) return;
+  const auto font = reinterpret_cast<HFONT>(SendMessageW(log, WM_GETFONT, 0, 0));
+  HGDIOBJ oldFont = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+  const int first = item < 0 ? 0 : item;
+  const int end = item < 0 ? ListView_GetItemCount(log) : item + 1;
+  if (item < 0) data->logTextWidth = 0;
+  wchar_t text[1024]{};
+  for (int index = first; index < end; ++index) {
+    LVITEMW entry{};
+    entry.pszText = text;
+    entry.cchTextMax = static_cast<int>(std::size(text));
+    const int length = static_cast<int>(SendMessageW(log, LVM_GETITEMTEXTW, index, reinterpret_cast<LPARAM>(&entry)));
+    SIZE size{};
+    if (GetTextExtentPoint32W(dc, text, length, &size))
+      data->logTextWidth = std::max(data->logTextWidth, static_cast<int>(size.cx));
+  }
+  SelectObject(dc, oldFont);
+  ReleaseDC(log, dc);
+  RECT client{};
+  GetClientRect(log, &client);
+  // Fit short entries to the pane; retain horizontal scrolling for actual long paths.
+  const int width = std::max(static_cast<int>(client.right) - 1, data->logTextWidth + Scale(log, 12));
+  if (ListView_GetColumnWidth(log, 0) != width) ListView_SetColumnWidth(log, 0, width);
+}
+
 void LayoutPage(HWND page, PageState* data) {
   auto* state = data->wizard;
   if (state->layout || !IsWindow(page)) return;
@@ -197,82 +230,122 @@ void LayoutPage(HWND page, PageState* data) {
     HWND description = GetDlgItem(page, finish ? 1202 : 1201);
     wchar_t text[1024]{};
     GetWindowTextW(description, text, static_cast<int>(std::size(text)));
-    const int descriptionHeight = finish && !state->uninstall ? 0 : TextHeight(page, state->body, text, contentWidth);
+    const int textLeft = finish ? 64 : 32;
+    const int textWidth = width - textLeft - 32;
+    const int descriptionHeight = TextHeight(page, state->body, text, textWidth);
     HWND choice = finish ? GetDlgItem(page, 1203) : nullptr;
-    const int groupHeight = 32 + (descriptionHeight ? 8 + descriptionHeight : 0) + (choice ? 46 : 0);
+    const int choiceTop = 40 + descriptionHeight + 20;
+    const int groupHeight = choice ? choiceTop + 24 : 40 + descriptionHeight;
     const int top = (height - groupHeight) / 2;
-    Move(heading, page, finish ? 64 : 32, top, contentWidth - (finish ? 32 : 0), 34);
+    Move(heading, page, textLeft, top, textWidth, 34);
     SetFont(heading, state->title);
-    Move(description, page, 32, top + 40, contentWidth, descriptionHeight);
-    ShowWindow(description, descriptionHeight ? SW_SHOWNA : SW_HIDE);
+    Move(description, page, textLeft, top + 40, textWidth, descriptionHeight);
+    ShowWindow(description, SW_SHOWNA);
     if (finish) {
       Hide(page, 1200);
       HWND mark = EnsureControl(page, kCompletionId, L"Static", 0);
       Move(mark, page, 32, top + 4, 24, 24);
       pidesk::StyleControl(mark, ControlRole::Completion);
       if (choice) {
-        Move(choice, page, 32, top + 56, contentWidth, 24);
+        Move(choice, page, textLeft, top + choiceTop, textWidth, 24);
         pidesk::StyleControl(choice, ControlRole::Choice);
       }
     }
   } else if (data->kind == PageKind::Scope) {
     HWND heading = GetDlgItem(page, 1200);
-    SetWindowTextW(heading, Label(state, Scope));
+    SetWindowTextW(heading, Label(state, state->uninstall ? UninstallScope : Scope));
     SetFont(heading, state->title);
     Move(heading, page, 32, 32, contentWidth, 34);
+    HWND subtitle = EnsureControl(page, kSubtitleId, L"Static", 0,
+                                   Label(state, state->uninstall ? UninstallScopeText : ScopeText));
+    SetFont(subtitle, state->small);
+    Move(subtitle, page, 32, 74, contentWidth, 24);
     HWND all = GetDlgItem(page, 1201);
     HWND user = GetDlgItem(page, 1202);
-    SetWindowTextW(user, Label(state, CurrentUser));
-    SetWindowTextW(all, Label(state, AllUsers));
-    Move(user, page, 32, 88, contentWidth, 40);
-    Move(all, page, 32, 128, 120, 40);
-    pidesk::StyleControl(user, ControlRole::Choice);
-    pidesk::StyleControl(all, ControlRole::Choice);
+    const std::wstring userText = std::wstring(Label(state, CurrentUser)) + L"\n" +
+                                  Label(state, state->uninstall ? CurrentUserRemovalText : CurrentUserText);
+    const std::wstring allText = std::wstring(Label(state, AllUsers)) + L"\n" +
+                                 Label(state, state->uninstall ? AllUsersRemovalText : AllUsersText);
+    SetWindowTextW(user, userText.c_str());
+    SetWindowTextW(all, allText.c_str());
+    // Native arrow-key navigation must follow the visual order of this radio group.
+    SetWindowLongPtrW(user, GWL_STYLE, GetWindowLongPtrW(user, GWL_STYLE) | WS_GROUP);
+    SetWindowLongPtrW(all, GWL_STYLE, GetWindowLongPtrW(all, GWL_STYLE) & ~WS_GROUP);
+    SetWindowPos(user, heading, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(all, user, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    Move(user, page, 32, 108, contentWidth, 68);
+    Move(all, page, 32, 188, contentWidth, 68);
+    pidesk::StyleControl(user, ControlRole::ScopeChoice, state->small);
+    pidesk::StyleControl(all, ControlRole::ScopeChoice, state->small);
     Hide(page, 1203);
-    HWND note = EnsureControl(page, kAdminId, L"Static", SS_CENTERIMAGE | SS_NOTIFY, Label(state, Admin));
-    SetFont(note, state->small);
-    Move(note, page, 156, 128, contentWidth - 124, 40);
   } else if (data->kind == PageKind::Directory) {
     HWND heading = GetDlgItem(page, 1006);
     SetWindowTextW(heading, Label(state, Directory));
     SetFont(heading, state->title);
     Move(heading, page, 32, 32, contentWidth, 34);
     Hide(page, 1020);
+    HWND subtitle = EnsureControl(page, kSubtitleId, L"Static", 0, Label(state, DirectoryText));
+    SetFont(subtitle, state->small);
+    Move(subtitle, page, 32, 74, contentWidth, 24);
     HWND path = GetDlgItem(page, 1019);
     SetWindowTheme(path, L"", L"");
     SetWindowLongPtrW(path, GWL_EXSTYLE, GetWindowLongPtrW(path, GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE);
     SetWindowLongPtrW(path, GWL_STYLE, GetWindowLongPtrW(path, GWL_STYLE) & ~WS_BORDER);
     SetWindowPos(path, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     SetFont(path, state->mono);
-    Move(path, page, 40, 98, contentWidth - 108, 20);
+    Move(path, page, 44, 122, contentWidth - 116, 20);
     HWND browse = GetDlgItem(page, 1001);
     SetWindowTextW(browse, Label(state, Browse));
     SetFont(browse, state->small);
-    Move(browse, page, width - 124, 89, 91, 36);
+    Move(browse, page, width - 124, 113, 91, 36);
     pidesk::StyleControl(browse, ControlRole::Browse);
-    Move(GetDlgItem(page, 1023), page, 32, 140, contentWidth / 2, 24);
-    Move(GetDlgItem(page, 1024), page, 32 + contentWidth / 2, 140, contentWidth / 2, 24);
+    Move(GetDlgItem(page, 1023), page, 32, 166, contentWidth / 2, 24);
+    Move(GetDlgItem(page, 1024), page, 32 + contentWidth / 2, 166, contentWidth / 2, 24);
     SetFont(GetDlgItem(page, 1023), state->small);
     SetFont(GetDlgItem(page, 1024), state->small);
   } else if (data->kind == PageKind::Progress) {
-    HWND heading = EnsureControl(page, kHeadingId, L"Static", 0, Label(state, state->uninstall ? Uninstalling : Installing));
+    HWND heading = EnsureControl(page, kHeadingId, L"Static", 0);
+    SetWindowTextW(heading, Label(state, data->failed ? (state->uninstall ? UninstallFailed : InstallFailed)
+                                                    : (state->uninstall ? Uninstalling : Installing)));
     SetFont(heading, state->title);
     Move(heading, page, 32, 32, contentWidth, 34);
-    Move(GetDlgItem(page, 1006), page, 32, 98, contentWidth - 56, 24);
-    SetFont(GetDlgItem(page, 1006), state->small);
+    HWND subtitle = EnsureControl(page, kSubtitleId, L"Static", 0);
+    const bool showSubtitle = data->failed || state->uninstall;
+    SetWindowTextW(subtitle, Label(state, data->failed ? FailureText : UninstallingText));
+    ShowWindow(subtitle, showSubtitle ? SW_SHOWNA : SW_HIDE);
+    SetFont(subtitle, state->small);
+    Move(subtitle, page, 32, 74, contentWidth, 24);
+    HWND label = EnsureControl(page, kProgressLabelId, L"Static", SS_CENTERIMAGE,
+                               Label(state, state->uninstall ? UninstallProgress : InstallProgress));
+    SetFont(label, state->body);
+    Move(label, page, 32, 104, contentWidth - 112, 30);
     HWND percent = EnsureControl(page, kPercentId, L"Static", SS_RIGHT);
-    SetFont(percent, state->small);
-    Move(percent, page, width - 80, 98, 48, 24);
-    Move(GetDlgItem(page, 1004), page, 32, 128, contentWidth, 8);
-    pidesk::StyleControl(GetDlgItem(page, 1004), ControlRole::Progress);
+    SetFont(percent, state->title);
+    Move(percent, page, width - 128, 100, 96, 34);
+    HWND progress = GetDlgItem(page, 1004);
+    Move(progress, page, 32, 140, contentWidth, 8);
+    pidesk::StyleControl(progress, ControlRole::Progress);
+    if (data->failed) SendMessageW(progress, PBM_SETSTATE, PBST_ERROR, 0);
+    HWND status = GetDlgItem(page, 1006);
+    SetWindowLongPtrW(status, GWL_STYLE,
+      (GetWindowLongPtrW(status, GWL_STYLE) & ~SS_TYPEMASK) | SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS);
+    Move(status, page, 32, 160, contentWidth, 20);
+    SetFont(status, state->small);
     Hide(page, 1027);
     HWND log = GetDlgItem(page, 1016);
-    Move(log, page, 32, 152, contentWidth, 112);
+    SetWindowTheme(log, nullptr, nullptr);
+    SetWindowLongPtrW(log, GWL_STYLE, GetWindowLongPtrW(log, GWL_STYLE) & ~WS_BORDER);
+    SetWindowLongPtrW(log, GWL_EXSTYLE, GetWindowLongPtrW(log, GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE);
+    SetWindowPos(log, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    ListView_SetExtendedListViewStyleEx(log, LVS_EX_DOUBLEBUFFER, LVS_EX_DOUBLEBUFFER);
+    Move(log, page, 40, 200, contentWidth - 16, height - 224);
     SetFont(log, state->mono);
     ListView_SetBkColor(log, pidesk::kHeader);
     ListView_SetTextBkColor(log, pidesk::kHeader);
     ListView_SetTextColor(log, pidesk::kMuted);
     ShowWindow(log, data->details ? SW_SHOWNA : SW_HIDE);
+    UpdateLogColumn(log, data);
     UpdatePercentage(page);
   }
   LayoutFooter(state, data);
@@ -286,6 +359,7 @@ void ToggleDetails(WizardState* state) {
   data->details = !data->details;
   ShowWindow(GetDlgItem(state->page, 1016), data->details ? SW_SHOWNA : SW_HIDE);
   SetWindowTextW(GetDlgItem(state->window, kDetailsId), Label(state, data->details ? HideDetails : Details));
+  InvalidateRect(state->page, nullptr, TRUE);
 }
 
 LRESULT ControlColor(WizardState* state, HDC dc, HWND control, bool footer) {
@@ -296,7 +370,9 @@ LRESULT ControlColor(WizardState* state, HDC dc, HWND control, bool footer) {
      (id == 1201 && page->kind == PageKind::Finish) ||
      (id == 1006 && page->kind == PageKind::Directory)));
   SetBkColor(dc, footer ? pidesk::kHeader : pidesk::kPaper);
-  SetTextColor(dc, heading || id == 1019 ? pidesk::kInk : pidesk::kMuted);
+  SetTextColor(dc, page && page->failed && (id == kHeadingId || id == kPercentId) ? pidesk::kDanger
+                       : id == kPercentId ? pidesk::kAccent
+                       : heading || id == 1019 ? pidesk::kInk : pidesk::kMuted);
   return reinterpret_cast<LRESULT>(footer ? state->header : state->paper);
 }
 
@@ -307,8 +383,22 @@ void DrawDestination(HWND page, HDC dc) {
   HPEN pen = CreatePen(PS_SOLID, Scale(page, focus ? 2 : 1), focus ? pidesk::kAccent : pidesk::kDivider);
   HGDIOBJ oldPen = SelectObject(dc, pen);
   HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(WHITE_BRUSH));
-  RoundRect(dc, Scale(page, 32), Scale(page, 88), client.right - Scale(page, 32), Scale(page, 126),
+  RoundRect(dc, Scale(page, 32), Scale(page, 112), client.right - Scale(page, 32), Scale(page, 150),
             Scale(page, 16), Scale(page, 16));
+  SelectObject(dc, oldPen);
+  SelectObject(dc, oldBrush);
+  DeleteObject(pen);
+}
+
+void DrawLogPanel(HWND page, HDC dc, WizardState* state) {
+  RECT rect{};
+  GetWindowRect(GetDlgItem(page, 1016), &rect);
+  MapWindowPoints(nullptr, page, reinterpret_cast<POINT*>(&rect), 2);
+  InflateRect(&rect, Scale(page, 8), Scale(page, 8));
+  HPEN pen = CreatePen(PS_SOLID, std::max(1, Scale(page, 1)), pidesk::kLine);
+  HGDIOBJ oldPen = SelectObject(dc, pen);
+  HGDIOBJ oldBrush = SelectObject(dc, state->header);
+  RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, Scale(page, 16), Scale(page, 16));
   SelectObject(dc, oldPen);
   SelectObject(dc, oldBrush);
   DeleteObject(pen);
@@ -327,15 +417,13 @@ LRESULT CALLBACK PageProc(HWND page, UINT message, WPARAM wParam, LPARAM lParam,
       GetClientRect(page, &rect);
       FillRect(reinterpret_cast<HDC>(wParam), &rect, state->paper);
       if (data->kind == PageKind::Directory) DrawDestination(page, reinterpret_cast<HDC>(wParam));
+      if (data->kind == PageKind::Progress && data->details)
+        DrawLogPanel(page, reinterpret_cast<HDC>(wParam), state);
       return TRUE;
     }
     case WM_COMMAND:
       if ((LOWORD(wParam) == 1019) && (HIWORD(wParam) == EN_SETFOCUS || HIWORD(wParam) == EN_KILLFOCUS))
         InvalidateRect(page, nullptr, TRUE);
-      if (LOWORD(wParam) == kAdminId) {
-        SendMessageW(GetDlgItem(page, 1201), BM_CLICK, 0, 0);
-        return TRUE;
-      }
       if (LOWORD(wParam) == 1027 && HIWORD(wParam) == BN_CLICKED) {
         ToggleDetails(state);
         return TRUE;
@@ -389,6 +477,23 @@ LRESULT CALLBACK PageHook(int code, WPARAM wParam, LPARAM lParam) {
       wchar_t name[32]{};
       GetClassNameW(message->hwnd, name, static_cast<int>(std::size(name)));
       if (lstrcmpW(name, L"#32770") == 0) AttachPage(state, message->hwnd);
+    } else if (message->message == WM_SETTEXT && message->lParam &&
+               message->hwnd == GetDlgItem(state->window, 1037)) {
+      // Mirror MUI's IfAbort result, rather than inferring failure from enabled buttons or progress.
+      const auto* text = reinterpret_cast<const wchar_t*>(message->lParam);
+      if (lstrcmpW(text, Label(state, state->uninstall ? UninstallFailed : InstallFailed)) == 0)
+        PostMessageW(state->window, pidesk::kInstallFailed, 0, 0);
+    } else if (message->message == LVM_INSERTITEMW || message->message == LVM_INSERTITEMA ||
+               message->message == LVM_SETITEMTEXTW || message->message == LVM_SETITEMTEXTA ||
+               message->message == LVM_DELETEALLITEMS || message->message == LVM_DELETEITEM) {
+      auto* data = PageData(state->page);
+      if (data && data->kind == PageKind::Progress && message->hwnd == GetDlgItem(state->page, 1016)) {
+        const bool insert = message->message == LVM_INSERTITEMW || message->message == LVM_INSERTITEMA;
+        const bool remove = message->message == LVM_DELETEALLITEMS || message->message == LVM_DELETEITEM;
+        const int item = static_cast<int>(insert ? message->lResult : message->wParam);
+        if (remove) UpdateLogColumn(message->hwnd, data);
+        else if (item >= 0) UpdateLogColumn(message->hwnd, data, item);
+      }
     } else if (message->hwnd == GetDlgItem(state->window, 1) ||
                message->hwnd == GetDlgItem(state->window, 2)) {
       if (message->message == BCM_SETSHIELD && message->hwnd == GetDlgItem(state->window, 1))
@@ -446,6 +551,14 @@ LRESULT CALLBACK WizardProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return TRUE;
       }
       break;
+    case pidesk::kInstallFailed:
+      if (auto* data = PageData(state->page); data && data->kind == PageKind::Progress) {
+        data->failed = true;
+        data->settled = true;
+        data->details = true;
+        LayoutPage(state->page, data);
+      }
+      return 0;
     case WM_DPICHANGED: {
       const LRESULT result = DefSubclassProc(window, message, wParam, lParam);
       CreateFonts(state);

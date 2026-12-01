@@ -14,6 +14,12 @@ SetFont /LANG=2052 "Microsoft YaHei UI" 9
 !define MUI_BGCOLOR "${PIDESK_PAPER}"
 !define MUI_TEXTCOLOR "${PIDESK_INK}"
 !define MUI_INSTFILESPAGE_COLORS "${PIDESK_INK} ${PIDESK_PAPER}"
+; MUI sets this header only after IfAbort confirms the installation result.
+!ifdef BUILD_UNINSTALLER
+  !define MUI_INSTFILESPAGE_ABORTHEADER_TEXT "$(PiDesk.UninstallFailed)"
+!else
+  !define MUI_INSTFILESPAGE_ABORTHEADER_TEXT "$(PiDesk.InstallFailed)"
+!endif
 !ifdef BUILD_UNINSTALLER
   !define MUI_CUSTOMFUNCTION_UNGUIINIT un.PiDesk.GUIInit
 !else
@@ -36,7 +42,7 @@ SetFont /LANG=2052 "Microsoft YaHei UI" 9
       StrCpy $1 1
     !endif
     ; 此换行分隔顺序与 wizard.cpp 的 Text 枚举一一对应。
-    StrCpy $0 "$(PiDesk.FontFace)$\n$0$\n$(PiDesk.Scope)$\n$(PiDesk.CurrentUser)$\n$(PiDesk.AllUsers)$\n$(PiDesk.Admin)$\n$(PiDesk.Directory)$\n$(PiDesk.Browse)$\n$(PiDesk.Continue)$\n$(PiDesk.Back)$\n$(PiDesk.Cancel)$\n$(PiDesk.Install)$\n$(PiDesk.Uninstall)$\n$(PiDesk.Finish)$\n$(PiDesk.InstallingTitle)$\n$(PiDesk.UninstallingTitle)$\n$(PiDesk.Details)$\n$(PiDesk.HideDetails)"
+    StrCpy $0 "$(PiDesk.FontFace)$\n$0$\n$(PiDesk.Scope)$\n$(PiDesk.CurrentUser)$\n$(PiDesk.AllUsers)$\n$(PiDesk.Admin)$\n$(PiDesk.Directory)$\n$(PiDesk.Browse)$\n$(PiDesk.Continue)$\n$(PiDesk.Back)$\n$(PiDesk.Cancel)$\n$(PiDesk.Install)$\n$(PiDesk.Uninstall)$\n$(PiDesk.Finish)$\n$(PiDesk.InstallingTitle)$\n$(PiDesk.UninstallingTitle)$\n$(PiDesk.Details)$\n$(PiDesk.HideDetails)$\n$(PiDesk.ScopeText)$\n$(PiDesk.CurrentUserText)$\n$(PiDesk.AllUsersText)$\n$(PiDesk.DirectoryText)$\n$(PiDesk.InstallFailed)$\n$(PiDesk.UninstallFailed)$\n$(PiDesk.FailureText)$\n$(PiDesk.Close)$\n$(PiDesk.UninstallScope)$\n$(PiDesk.UninstallScopeText)$\n$(PiDesk.CurrentUserRemovalText)$\n$(PiDesk.AllUsersRemovalText)$\n$(PiDesk.UninstallingText)$\n$(PiDesk.InstallProgress)$\n$(PiDesk.UninstallProgress)"
     ; 文案通过寄存器传递，避免 & 等本地化字符进入 System 调用表达式解析。
     System::Call '$PLUGINSDIR\PiDeskTitleBar.dll::PiDeskWizardAttach(p $HWNDPARENT, i r1, w "v${VERSION}", w r0) i.r0'
     Pop $1
