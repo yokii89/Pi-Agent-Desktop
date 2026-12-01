@@ -240,7 +240,12 @@ export type ViewNode =
   | {
       type: "button";
       id: string;
+      /** 按钮文字；纯图标时仍必填，作为无障碍名称、提示及旧 Host 的文字回退。 */
       label: string;
+      /** 可选宿主图标；未知值由 Host 丢弃，回退为文字按钮。 */
+      icon?: "settings" | "arrow-left";
+      /** 仅在 icon 合法时隐藏文字；旧 Host 忽略并显示 label。 */
+      iconOnly?: boolean;
       variant?: "primary" | "danger" | "ghost";
       disabled?: boolean;
     }
@@ -350,6 +355,11 @@ export interface ViewPlacementHint {
    * settings 页上多个不同 id 的视图以卡片形式纵向堆叠。
    */
   panelId?: string;
+  /**
+   * panel：是否显示普通面板的「结束面板」按钮，缺省 true；工作区不显示。
+   * 仅控制显示，不影响页签隐藏、SDK close 或会话退出；旧 Host 忽略。
+   */
+  panelCloseButton?: boolean;
   /** header：嵌入顶栏左侧（缺省）/ 中央 / 右侧动作区，与正文三栏对齐。 */
   headerSide?: HeaderSide;
   /**

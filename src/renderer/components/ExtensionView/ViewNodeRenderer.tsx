@@ -1,8 +1,10 @@
+import { ArrowLeft, GearSix } from "@phosphor-icons/react";
 import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ViewAction, ViewNode } from "../../../shared/view";
 import { useT } from "../../hooks/useT";
 import { MarkdownContent } from "../SessionArea/MarkdownContent";
 import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 import { OptionList, type OptionRow } from "../ui/OptionList";
 import { Segmented } from "../ui/Segmented";
 import { Select } from "../ui/Select";
@@ -109,6 +111,27 @@ export function ViewNodeRenderer({ node, bridge }: ViewNodeRendererProps) {
     case "button": {
       const variant =
         node.variant === "primary" ? "primary" : node.variant === "danger" ? "danger" : "default";
+      const Icon =
+        node.icon === "settings" ? GearSix : node.icon === "arrow-left" ? ArrowLeft : null;
+      const iconOnly = Boolean(Icon && node.iconOnly);
+      if (iconOnly && Icon) {
+        return (
+          <IconButton
+            title={node.label}
+            disabled={node.disabled}
+            className={
+              node.variant === "primary"
+                ? styles.iconPrimary
+                : node.variant === "danger"
+                  ? styles.iconDanger
+                  : undefined
+            }
+            onClick={() => bridge.onButtonAction(node.id)}
+          >
+            <Icon size={20} weight="regular" />
+          </IconButton>
+        );
+      }
       return (
         <Button
           variant={variant}
@@ -116,6 +139,7 @@ export function ViewNodeRenderer({ node, bridge }: ViewNodeRendererProps) {
           className={node.variant === "ghost" ? styles.ghostButton : undefined}
           onClick={() => bridge.onButtonAction(node.id)}
         >
+          {Icon ? <Icon size={16} weight="regular" /> : null}
           {node.label}
         </Button>
       );

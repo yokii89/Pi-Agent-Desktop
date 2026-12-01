@@ -408,10 +408,14 @@ export function sanitizeTree(raw: unknown): { root: ViewNode } | { error: string
           record.variant === "primary" || record.variant === "danger" || record.variant === "ghost"
             ? record.variant
             : undefined;
+        const icon =
+          record.icon === "settings" || record.icon === "arrow-left" ? record.icon : undefined;
         return {
           type: "button",
           id: truncateString(record.id),
           label: truncateString(record.label),
+          icon,
+          iconOnly: icon && typeof record.iconOnly === "boolean" ? record.iconOnly : undefined,
           variant,
           disabled: record.disabled === true,
         };

@@ -360,10 +360,23 @@ extension's own `openPanel()`.
 }
 ```
 
-### Panel chrome: layout, tab status, badges, fixed header
+### Panel chrome: layout, tab status, badges, fixed header, close control
 
-Four additive panel capabilities. All of them degrade silently on older Hosts —
+These additive chrome options degrade silently on older Hosts —
 no error, no disconnect, just less chrome.
+
+**Panel close button** — `placementHint.panelCloseButton` controls the optional
+“End panel” control on ordinary panel views. It defaults to `true`; set it to
+`false` when the extension owns its own close/settings controls. This only hides
+the Host button; closing a tab still hides the tab, and `session.close()` and
+session lifecycle behavior are unchanged. Older Hosts ignore the field and keep
+their default button.
+
+**Button icons** — View button nodes accept `icon: "settings" | "arrow-left"`
+and optional `iconOnly`. The `label` remains required and is used as the
+accessible name/title; it also remains visible on older Hosts that ignore these
+fields. `iconOnly` only applies when the Host recognizes the icon. Unknown icons
+are discarded and fall back to the label.
 
 **Layout reports** — `view-layout`. After the panel mounts and after debounced
 resizes (150 ms), the Host sends the content-box size to the same `onEvent`

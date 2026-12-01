@@ -160,6 +160,8 @@ type TableLike = {
   tabs?: Array<{ id: string; label: string; status?: string; children: TableLike[] }>;
   items?: Array<{ value: string; label: string; description?: string; preview?: string }>;
   options?: Array<{ value: string; label: string; description?: string; preview?: string }>;
+  icon?: string;
+  iconOnly?: boolean;
 };
 
 function sanitized(raw: unknown): TableLike {
@@ -547,6 +549,32 @@ describe("sanitizeTree — tab status none (docs/06 R6)", () => {
   it("drops unknown statuses so old Hosts keep the hollow-dot fallback", () => {
     expect(sanitized(tabsParts("done")).tabs?.[0]?.status).toBeUndefined();
     expect(sanitized(tabsParts(undefined)).tabs?.[0]?.status).toBeUndefined();
+  });
+});
+
+describe("sanitizeTree — button icon metadata", () => {
+  it("keeps supported icons and icon-only metadata", () => {
+    expect(
+      sanitized({
+        type: "button",
+        id: "settings",
+        label: "Settings",
+        icon: "settings",
+        iconOnly: true,
+      }),
+    ).toMatchObject({ icon: "settings", iconOnly: true, label: "Settings" });
+    expect(
+      sanitized({ type: "button", id: "back", label: "Back", icon: "arrow-left", iconOnly: true }),
+    ).toMatchObject({ icon: "arrow-left", iconOnly: true, label: "Back" });
+  });
+
+  it("drops unknown icons and keeps the label fallback visible", () => {
+    expect(
+      sanitized({ type: "button", id: "bad", label: "Settings", icon: "trash", iconOnly: true }),
+    ).toMatchObject({ label: "Settings", icon: undefined, iconOnly: undefined });
+    expect(
+      sanitized({ type: "button", id: "label", label: "Settings", iconOnly: true }),
+    ).toMatchObject({ label: "Settings", icon: undefined, iconOnly: undefined });
   });
 });
 
