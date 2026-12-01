@@ -1,0 +1,33 @@
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.icon[data-state="success"] {
+  color: var(--color-success);
+}
+
+.labels {
+  display: inline-grid;
+}
+
+.label {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+
+.label[data-current="true"] {
+  visibility: visible;
+}
+
+.status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}

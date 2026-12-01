@@ -1,4 +1,4 @@
-import { Code, Copy, Graph, ImageSquare, MagnifyingGlassPlus } from "@phosphor-icons/react";
+import { Code, Graph, ImageSquare, MagnifyingGlassPlus } from "@phosphor-icons/react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { resolveFontUiStack } from "../../../shared/fontPresets";
 import { useResolvedTheme } from "../../hooks/useResolvedTheme";
@@ -8,6 +8,7 @@ import { useUiStore } from "../../stores/uiStore";
 import { elementToPng } from "../../utils/elementToPng";
 import { namespaceMermaidSvg, renderMermaid } from "../../utils/mermaidRenderer";
 import { ImageLightbox } from "../SessionArea/ImageLightbox";
+import { CopyButton } from "../ui/CopyButton";
 import styles from "./MermaidBlock.module.css";
 import fenceStyles from "./markdown.module.css";
 
@@ -46,7 +47,6 @@ export function MermaidBlock({
   const [graph, setGraph] = useState<GraphState>({ kind: "pending" });
   const [showSource, setShowSource] = useState(false);
   const [zoomed, setZoomed] = useState(false);
-  const [copyingImage, setCopyingImage] = useState(false);
   const graphRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -101,16 +101,16 @@ export function MermaidBlock({
     if (natural && natural !== "none" && natural !== "100%") target.style.minWidth = natural;
   }, [svg, showSource]);
 
-  const copyGraphImage = (): void => {
+  const copyGraphImage = async (): Promise<void> => {
     const element = graphRef.current;
-    if (!element || copyingImage) return;
-    setCopyingImage(true);
-    void elementToPng(element, { expandWidth: true, expandHeight: true })
-      .then((png) => clipboardService.writeImageDataUrl(png.dataUrl))
-      .then(() => showToast(t("common.mermaid.imageCopied")))
-      .catch(() => showToast(t("common.copyFailed")))
-      .finally(() => setCopyingImage(false));
+    if (!element) throw new Error("Diagram is no longer available");
+    const png = await elementToPng(element, { expandWidth: true, expandHeight: true });
+    await clipboardService.writeImageDataUrl(png.dataUrl);
   };
+  const copyCode = async (): Promise<void> => {
+    await navigator.clipboard.writeText(code);
+  };
+  const copyFailed = (): void => showToast(t("common.copyFailed"));
 
   return (
     <div ref={fenceRef} className={fenceStyles.fence}>
@@ -129,16 +129,15 @@ export function MermaidBlock({
             </button>
           )}
           {showingGraph && imageCopy && (
-            <button
-              type="button"
+            <CopyButton
               className={fenceStyles.fenceCopy}
               title={t("common.copyCodeImage")}
-              aria-label={t("common.copyCodeImage")}
-              disabled={copyingImage}
-              onClick={copyGraphImage}
-            >
-              <ImageSquare size={16} weight="regular" />
-            </button>
+              successLabel={t("common.mermaid.imageCopied")}
+              resetKey={svg}
+              onCopy={copyGraphImage}
+              onError={copyFailed}
+              idleIcon={<ImageSquare size={16} weight="regular" />}
+            />
           )}
           {(svg !== null || onShowSource) && (
             <button
@@ -164,20 +163,13 @@ export function MermaidBlock({
             </button>
           )}
           {codeCopy && (
-            <button
-              type="button"
+            <CopyButton
               className={fenceStyles.fenceCopy}
               title={t("common.copyCode")}
-              aria-label={t("common.copyCode")}
-              onClick={() => {
-                void navigator.clipboard
-                  .writeText(code)
-                  .then(() => showToast(t("common.copied")))
-                  .catch(() => showToast(t("common.copyFailed")));
-              }}
-            >
-              <Copy size={16} weight="regular" />
-            </button>
+              resetKey={code}
+              onCopy={copyCode}
+              onError={copyFailed}
+            />
           )}
         </div>
       </div>

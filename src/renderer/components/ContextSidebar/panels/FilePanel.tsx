@@ -24,6 +24,7 @@ import type { TranslateFn } from "../../../../shared/i18n";
 import type { FsPreviewResult, FsSearchHit } from "../../../../shared/ipc";
 import { applyLineEnding, toSavedContent } from "../../../../shared/lineEndings";
 import type { CodeEditorHandle, CodeScrollAnchor } from "../../../editor/codeEditorTypes";
+import { useAsyncFeedback } from "../../../hooks/useAsyncFeedback";
 import { useOfficeSearchProvider } from "../../../hooks/useOfficeSearchProvider";
 import { usePreviewFind } from "../../../hooks/usePreviewFind";
 import { useT } from "../../../hooks/useT";
@@ -64,6 +65,7 @@ import type { TextSelectionSource } from "../../../utils/textSelection";
 import { MermaidBlock } from "../../markdown/MermaidBlock";
 import { SelectionToolbar } from "../../SessionArea/SelectionToolbar";
 import { WorkdirChip } from "../../SessionArea/WorkdirChip";
+import { ActionFeedbackIcon } from "../../ui/ActionFeedbackIcon";
 import { CodeEditor } from "../../ui/CodeEditor";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { ContextMenu } from "../../ui/ContextMenu";
@@ -194,7 +196,6 @@ export function FilePanel({ active = true }: { active?: boolean }) {
   const [externalChanged, setExternalChanged] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
-  const [saveBusy, setSaveBusy] = useState(false);
   const editorRef = useRef<CodeEditorHandle | null>(null);
   const previewScrollAnchorRef = useRef<CodeScrollAnchor | undefined>(undefined);
   /** 自己刚写盘的时刻：目录 watch 会回推同一次改动，别把自家保存读成外部改动。 */
@@ -225,6 +226,10 @@ export function FilePanel({ active = true }: { active?: boolean }) {
   /** 当前有效的预览；项目切换确认期间暂时保留旧预览，避免编辑器先卸载导致草稿丢失。 */
   const activePreview =
     preview && (preview.root === rootKey || (editing && preview.root !== rootKey)) ? preview : null;
+  const { state: saveFeedback, run: runSaveFeedback } = useAsyncFeedback(
+    JSON.stringify([activePreview?.root, activePreview?.path, editing, editorReloadTick]),
+  );
+  const saveBusy = saveFeedback === "loading";
   const activePreviewRef = useRef(activePreview);
   activePreviewRef.current = activePreview;
   const editingRef = useRef(editing);
@@ -427,80 +432,86 @@ export function FilePanel({ active = true }: { active?: boolean }) {
 
   /** 保存草稿。 */
   const saveDraft = useCallback(
-    async (force = false): Promise<boolean | "conflict"> => {
-      const editor = editorRef.current;
-      const target = activePreviewRef.current;
-      if (
-        !editingRef.current ||
-        !editor?.isReady() ||
-        !target ||
-        target.result.kind !== "text" ||
-        target.result.truncated
-      )
-        return false;
-      const edited = editor.getValue();
-      // 写盘内容还原原文件的换行风格；编辑器文档本身是纯 LF 形态（基线同形）
-      const content = toSavedContent(edited, target.result.content);
-      setSaveBusy(true);
-      try {
-        const result = await fsService.saveText({
-          path: target.path,
-          content,
-          expectedMtimeMs: target.result.mtimeMs,
-          force,
-        });
-        if (result.status === "conflict") {
-          setConflictOpen(true);
-          return "conflict";
-        }
-        selfWriteAtRef.current = Date.now();
-        if (editorRef.current !== editor) return false;
-        // Save-and-continue may run before React commits this update.
-        // Keep the authoritative disk snapshot current before leaving edit mode.
-        const current = activePreviewRef.current;
-        if (current?.result.kind !== "text" || current.path !== target.path) return false;
-        activePreviewRef.current = {
-          ...current,
-          result: {
-            ...current.result,
+    (force = false): Promise<boolean | "conflict"> =>
+      runSaveFeedback<boolean | "conflict">(async (isCurrent) => {
+        const editor = editorRef.current;
+        const target = activePreviewRef.current;
+        if (
+          !editingRef.current ||
+          !editor?.isReady() ||
+          !target ||
+          target.result.kind !== "text" ||
+          target.result.truncated
+        )
+          return false;
+        const edited = editor.getValue();
+        // 写盘内容还原原文件的换行风格；编辑器文档本身是纯 LF 形态（基线同形）
+        const content = toSavedContent(edited, target.result.content);
+        const isCurrentTarget = (): boolean =>
+          isCurrent() &&
+          editingRef.current &&
+          editorRef.current === editor &&
+          activePreviewRef.current?.root === target.root &&
+          activePreviewRef.current?.path === target.path;
+        try {
+          const result = await fsService.saveText({
+            path: target.path,
             content,
-            byteLength: result.byteLength,
-            mtimeMs: result.mtimeMs,
-          },
-        };
-        setPreview((prev) =>
-          prev &&
-          prev.result.kind === "text" &&
-          normalizePathKey(prev.path) === normalizePathKey(target.path)
-            ? {
-                ...prev,
-                result: {
-                  ...prev.result,
-                  content,
-                  byteLength: result.byteLength,
-                  mtimeMs: result.mtimeMs,
-                },
-              }
-            : prev,
-        );
-        editor.setBaseline(edited);
-        setEditorBaseline(edited);
-        setDirty(editor.isDirty());
-        setExternalChanged(false);
-        showToast(t("panels.files.savedToast"));
-        return true;
-      } catch (err) {
-        showToast(
-          t("panels.files.saveFailed", {
-            message: err instanceof Error ? err.message : String(err),
-          }),
-        );
-        return false;
-      } finally {
-        setSaveBusy(false);
-      }
-    },
-    [showToast, t],
+            expectedMtimeMs: target.result.mtimeMs,
+            force,
+          });
+          if (!isCurrentTarget()) return false;
+          if (result.status === "conflict") {
+            setConflictOpen(true);
+            return "conflict";
+          }
+          selfWriteAtRef.current = Date.now();
+          if (editorRef.current !== editor) return false;
+          // Save-and-continue may run before React commits this update.
+          // Keep the authoritative disk snapshot current before leaving edit mode.
+          const current = activePreviewRef.current;
+          if (current?.result.kind !== "text" || current.path !== target.path) return false;
+          activePreviewRef.current = {
+            ...current,
+            result: {
+              ...current.result,
+              content,
+              byteLength: result.byteLength,
+              mtimeMs: result.mtimeMs,
+            },
+          };
+          setPreview((prev) =>
+            prev &&
+            prev.result.kind === "text" &&
+            normalizePathKey(prev.path) === normalizePathKey(target.path)
+              ? {
+                  ...prev,
+                  result: {
+                    ...prev.result,
+                    content,
+                    byteLength: result.byteLength,
+                    mtimeMs: result.mtimeMs,
+                  },
+                }
+              : prev,
+          );
+          editor.setBaseline(edited);
+          setEditorBaseline(edited);
+          setDirty(editor.isDirty());
+          setExternalChanged(false);
+          showToast(t("panels.files.savedToast"));
+          return true;
+        } catch (err) {
+          if (!isCurrentTarget()) return false;
+          showToast(
+            t("panels.files.saveFailed", {
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+          return false;
+        }
+      }),
+    [runSaveFeedback, showToast, t],
   );
   /** Ctrl+S 监听器只注册一次，通过 ref 取最新的保存函数。 */
   const saveDraftRef = useRef(saveDraft);
@@ -1091,11 +1102,26 @@ export function FilePanel({ active = true }: { active?: boolean }) {
             {editing ? (
               <>
                 <IconButton
-                  title={t("panels.files.saveHint")}
-                  disabled={saveBusy || !dirty}
-                  onClick={() => void saveDraft()}
+                  title={t(
+                    saveBusy
+                      ? "panels.files.saving"
+                      : saveFeedback === "success"
+                        ? "panels.files.savedToast"
+                        : "panels.files.saveHint",
+                  )}
+                  disabled={!dirty && saveFeedback === "idle"}
+                  aria-disabled={saveBusy || !dirty || undefined}
+                  aria-busy={saveBusy || undefined}
+                  data-feedback-state={saveFeedback}
+                  onClick={() => {
+                    if (dirty) void saveDraft();
+                  }}
                 >
-                  <FloppyDisk size={16} weight="regular" />
+                  <ActionFeedbackIcon
+                    state={saveFeedback}
+                    size={16}
+                    idleIcon={<FloppyDisk size={16} weight="regular" />}
+                  />
                 </IconButton>
                 <IconButton title={t("panels.files.exitEdit")} onClick={requestExitEdit}>
                   <X size={16} weight="regular" />

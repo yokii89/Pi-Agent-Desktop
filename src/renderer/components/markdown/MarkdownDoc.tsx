@@ -1,6 +1,6 @@
-import { Copy, ImageSquare } from "@phosphor-icons/react";
+import { ImageSquare } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
-import { isValidElement, memo, useMemo, useRef, useState } from "react";
+import { isValidElement, memo, useMemo, useRef } from "react";
 import type { Components } from "react-markdown";
 import Markdown from "react-markdown";
 import { useT } from "../../hooks/useT";
@@ -16,6 +16,7 @@ import { normalizeFenceLang, resolveMarkdownRef } from "../../utils/markdownRefs
 import { canRenderMermaid } from "../../utils/mermaidPreview";
 import { FileLink, looksLikeFilePath } from "../SessionArea/FileLink";
 import { CodeHighlight } from "../ui/CodeHighlight";
+import { CopyButton } from "../ui/CopyButton";
 import { UrlLink } from "../ui/UrlLink";
 import { LocalMarkdownLink } from "./LocalMarkdownLink";
 import { MarkdownImage, MarkdownImageLinkContext } from "./MarkdownImage";
@@ -99,7 +100,6 @@ function FenceShell({
   const { showToast } = useUiStore();
   const t = useT();
   const fenceRef = useRef<HTMLDivElement>(null);
-  const [rendering, setRendering] = useState(false);
   const child = isValidElement(children)
     ? (children.props as { className?: string; children?: ReactNode })
     : null;
@@ -118,43 +118,36 @@ function FenceShell({
     knownLang &&
     code.length <= MAX_HIGHLIGHT_CHARS &&
     countCodeLines(code) <= MAX_HIGHLIGHT_LINES;
-  const copyText = (): void => {
-    void navigator.clipboard
-      .writeText(code)
-      .then(() => showToast(t("common.copied")))
-      .catch(() => showToast(t("common.copyFailed")));
+  const copyText = async (): Promise<void> => {
+    await navigator.clipboard.writeText(code);
   };
-  const copyImage = (): void => {
+  const copyImage = async (): Promise<void> => {
     const el = fenceRef.current;
-    if (!el || rendering) return;
-    setRendering(true);
-    void elementToPng(el, { expandWidth: true })
-      .then((png) => clipboardService.writeImageDataUrl(png.dataUrl))
-      .then(() => showToast(t("common.codeImageCopied")))
-      .catch(() => showToast(t("common.copyFailed")))
-      .finally(() => setRendering(false));
+    if (!el) throw new Error("Code block is no longer available");
+    const png = await elementToPng(el, { expandWidth: true });
+    await clipboardService.writeImageDataUrl(png.dataUrl);
   };
+  const copyFailed = (): void => showToast(t("common.copyFailed"));
   const tools = codeCopy ? (
     <div className={styles.fenceActions} data-capture-skip="">
-      <button
-        type="button"
+      <CopyButton
         className={styles.fenceCopy}
         title={t("common.copyCodeImage")}
-        aria-label={t("common.copyCodeImage")}
-        disabled={rendering}
-        onClick={copyImage}
-      >
-        <ImageSquare size={14} weight="regular" />
-      </button>
-      <button
-        type="button"
+        successLabel={t("common.codeImageCopied")}
+        resetKey={code}
+        onCopy={copyImage}
+        onError={copyFailed}
+        idleIcon={<ImageSquare size={14} weight="regular" />}
+        iconSize={14}
+      />
+      <CopyButton
         className={styles.fenceCopy}
         title={t("common.copyCodeText")}
-        aria-label={t("common.copyCodeText")}
-        onClick={copyText}
-      >
-        <Copy size={14} weight="regular" />
-      </button>
+        resetKey={code}
+        onCopy={copyText}
+        onError={copyFailed}
+        iconSize={14}
+      />
     </div>
   ) : null;
   return (

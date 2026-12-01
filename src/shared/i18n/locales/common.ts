@@ -11,6 +11,7 @@ export const commonMessages = defineMessages({
   "common.change": { "zh-CN": "更改…", "en-US": "Change…" },
   "common.selectDirectory": { "zh-CN": "选择目录", "en-US": "Choose folder" },
   "common.copy": { "zh-CN": "复制", "en-US": "Copy" },
+  "common.copying": { "zh-CN": "复制中…", "en-US": "Copying…" },
   "common.copied": { "zh-CN": "已复制", "en-US": "Copied" },
   "common.more": { "zh-CN": "更多", "en-US": "More" },
   "common.done": { "zh-CN": "完成", "en-US": "Done" },

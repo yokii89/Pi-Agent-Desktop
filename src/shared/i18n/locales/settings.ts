@@ -1244,6 +1244,10 @@ export const settingsMessages = defineMessages({
     "zh-CN": "检查中…",
     "en-US": "Checking…",
   },
+  "settings.about.update.checked": {
+    "zh-CN": "已检查",
+    "en-US": "Checked",
+  },
   "settings.about.update.upToDate": {
     "zh-CN": "已是最新版本",
     "en-US": "You're up to date",

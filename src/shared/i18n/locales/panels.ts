@@ -323,6 +323,7 @@ export const panelMessages = defineMessages({
   "panels.files.edit": { "zh-CN": "编辑文件", "en-US": "Edit file" },
   "panels.files.save": { "zh-CN": "保存", "en-US": "Save" },
   "panels.files.saveHint": { "zh-CN": "保存（Ctrl+S）", "en-US": "Save (Ctrl+S)" },
+  "panels.files.saving": { "zh-CN": "保存中…", "en-US": "Saving…" },
   "panels.files.exitEdit": { "zh-CN": "退出编辑", "en-US": "Exit editing" },
   "panels.files.unsaved": { "zh-CN": "未保存", "en-US": "Unsaved" },
   "panels.files.savedToast": { "zh-CN": "已保存", "en-US": "Saved" },

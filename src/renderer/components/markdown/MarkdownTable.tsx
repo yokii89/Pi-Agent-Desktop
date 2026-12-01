@@ -1,11 +1,12 @@
-import { Copy, ImageSquare } from "@phosphor-icons/react";
+import { ImageSquare } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { useT } from "../../hooks/useT";
 import { clipboardService } from "../../services/clipboardService";
 import { useUiStore } from "../../stores/uiStore";
 import { elementToPng } from "../../utils/elementToPng";
 import { type TableHastNode, tableToMarkdown } from "../../utils/tableToMarkdown";
+import { CopyButton } from "../ui/CopyButton";
 import styles from "./markdown.module.css";
 
 interface MarkdownTableProps {
@@ -24,31 +25,21 @@ interface MarkdownTableProps {
 export function MarkdownTable({ node, tools, children }: MarkdownTableProps) {
   const t = useT();
   const { showToast } = useUiStore();
-  const [rendering, setRendering] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const copyMarkdown = (): void => {
-    const markdown = node ? tableToMarkdown(node) : "";
-    if (markdown === "") {
-      showToast(t("common.copyFailed"));
-      return;
-    }
-    void navigator.clipboard
-      .writeText(markdown)
-      .then(() => showToast(t("common.copied")))
-      .catch(() => showToast(t("common.copyFailed")));
+  const markdown = tools && node ? tableToMarkdown(node) : "";
+  const copyMarkdown = async (): Promise<void> => {
+    if (markdown === "") throw new Error("Table Markdown is empty");
+    await navigator.clipboard.writeText(markdown);
   };
 
-  const copyImage = (): void => {
+  const copyImage = async (): Promise<void> => {
     const el = scrollRef.current;
-    if (!el || rendering) return;
-    setRendering(true);
-    void elementToPng(el)
-      .then((png) => clipboardService.writeImageDataUrl(png.dataUrl))
-      .then(() => showToast(t("common.tableImageCopied")))
-      .catch(() => showToast(t("common.copyFailed")))
-      .finally(() => setRendering(false));
+    if (!el) throw new Error("Table is no longer available");
+    const png = await elementToPng(el);
+    await clipboardService.writeImageDataUrl(png.dataUrl);
   };
+  const copyFailed = (): void => showToast(t("common.copyFailed"));
 
   return (
     <div className={styles.tableWrap}>
@@ -57,25 +48,22 @@ export function MarkdownTable({ node, tools, children }: MarkdownTableProps) {
       </div>
       {tools && (
         <div className={styles.tableTools}>
-          <button
-            type="button"
+          <CopyButton
             className={styles.tableTool}
             title={t("common.copyTableImage")}
-            aria-label={t("common.copyTableImage")}
-            disabled={rendering}
-            onClick={copyImage}
-          >
-            <ImageSquare size={16} weight="regular" />
-          </button>
-          <button
-            type="button"
+            successLabel={t("common.tableImageCopied")}
+            resetKey={markdown}
+            onCopy={copyImage}
+            onError={copyFailed}
+            idleIcon={<ImageSquare size={16} weight="regular" />}
+          />
+          <CopyButton
             className={styles.tableTool}
             title={t("common.copyTableMarkdown")}
-            aria-label={t("common.copyTableMarkdown")}
-            onClick={copyMarkdown}
-          >
-            <Copy size={16} weight="regular" />
-          </button>
+            resetKey={markdown}
+            onCopy={copyMarkdown}
+            onError={copyFailed}
+          />
         </div>
       )}
     </div>

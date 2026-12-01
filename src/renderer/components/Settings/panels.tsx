@@ -19,6 +19,7 @@ import { updateService } from "../../services/updateService";
 import { useProjectStore } from "../../stores/projectStore";
 import { type Theme, useUiStore } from "../../stores/uiStore";
 import { useUpdateStatus } from "../../stores/updateStore";
+import { AsyncActionButton } from "../ui/AsyncActionButton";
 import { Button } from "../ui/Button";
 import { GlideChevron } from "../ui/GlideChevron";
 import { Menu, type MenuItem } from "../ui/Menu";
@@ -490,6 +491,7 @@ function formatReleaseDate(iso: string | null): string | null {
 /** 应用更新 / 关于（原设置页「关于」）。 */
 export function AboutPanel() {
   const t = useT();
+  const { showToast } = useUiStore();
   const [piInfo, setPiInfo] = useState<PiInfo | null>(null);
   const [pideskVersion, setPideskVersion] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -514,12 +516,14 @@ export function AboutPanel() {
     }
   }, [status]);
 
-  const runCheck = useCallback(() => {
+  const runCheck = useCallback(async (): Promise<boolean> => {
     setBusy(true);
-    void updateService
-      .check()
-      .catch(() => {})
-      .finally(() => setBusy(false));
+    try {
+      const result = await updateService.check();
+      return result.state === "not-available" || result.state === "available";
+    } finally {
+      setBusy(false);
+    }
   }, []);
 
   const runDownload = useCallback(() => {
@@ -620,16 +624,27 @@ export function AboutPanel() {
                 </Button>
               )}
               {(status.state === "idle" ||
+                status.state === "checking" ||
                 status.state === "not-available" ||
+                status.state === "available" ||
                 status.state === "error") && (
-                <Button disabled={isChecking} onClick={runCheck}>
-                  <span className={styles.updateBtnIcon}>
-                    <ArrowsClockwise size={16} weight="regular" />
-                  </span>
-                  {isChecking
-                    ? t("settings.about.update.checking")
-                    : t("settings.about.checkUpdates")}
-                </Button>
+                <AsyncActionButton
+                  disabled={busy || isChecking}
+                  loading={isChecking}
+                  loadingLabel={t("settings.about.update.checking")}
+                  successLabel={t("settings.about.update.checked")}
+                  icon={<ArrowsClockwise size={16} weight="regular" />}
+                  onAction={runCheck}
+                  onError={(error) =>
+                    showToast(
+                      t("settings.about.update.error", {
+                        message: error instanceof Error ? error.message : String(error),
+                      }),
+                    )
+                  }
+                >
+                  {t("settings.about.checkUpdates")}
+                </AsyncActionButton>
               )}
               {status.state === "error" && (
                 <Button onClick={openDownloads}>{t("settings.about.update.openDownloads")}</Button>

@@ -107,6 +107,15 @@ export const QUESTION_NAV_MOTION = {
   },
 } as const;
 
+/** 复制与异步按钮的局部反馈；时长单位秒。 */
+export const ACTION_FEEDBACK_MOTION = {
+  successDuration: 1.25,
+  loadingCycle: 0.9,
+  iconPop: NAV_MOTION.press,
+  enterScale: 0.72,
+  enterRotation: -10,
+} as const;
+
 /**
  * 横向分段控件的橡皮筋动效令牌（docs/design/52，复刻 `docs/ui-design/rubber-segment-rubber-band.html`）。
  * 曲线复用 GLIDE_MOTION.easeOut、时间轴复用 glideMotion（同为封顶 60fps），
