@@ -18,7 +18,8 @@ export function fileMentionName(path: string): string {
 
 /**
  * Keep exact chip positions and kinds in the existing text transport/history.
- * `extraPaths` are strip file attachments (docs/design/25): path payload only,
+ * Workspace `@` references use their root-relative display path in the payload.
+ * `extraPaths` are strip file attachments (docs/design/25): absolute paths,
  * no inline `@token` — history renders them as the trailing `files` chip row.
  */
 export function formatFileMentionPrompt(
@@ -27,14 +28,18 @@ export function formatFileMentionPrompt(
   extraPaths: readonly string[] = [],
 ): string {
   const body = text.trim();
-  const paths = [...new Set([...mentions.map((mention) => mention.path), ...extraPaths])];
+  const leading = text.length - text.trimStart().length;
+  const positions = mentions.map((mention) => ({
+    ...mention,
+    path: mention.displayPath,
+    offset: mention.offset - leading,
+  }));
+  const paths = [...new Set([...positions.map((mention) => mention.path), ...extraPaths])];
   if (paths.length === 0) return body;
   const pathNote = `引用路径：\n${paths.map((path) => `- ${path}`).join("\n")}`;
   if (mentions.length === 0) {
     return body ? `${body}\n\n${pathNote}` : pathNote;
   }
-  const leading = text.length - text.trimStart().length;
-  const positions = mentions.map((mention) => ({ ...mention, offset: mention.offset - leading }));
   // Escape comment terminators in filenames while retaining ordinary JSON for the agent.
   const metadata = JSON.stringify(positions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
   return `${body}\n\n${FILE_MENTION_PREFIX}${metadata} -->\n\n${pathNote}`;

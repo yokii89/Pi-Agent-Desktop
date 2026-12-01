@@ -8,11 +8,8 @@ import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import type { UserMessageImage } from "../../utils/imageAttach";
 import { splitMessageUrls } from "../../utils/linkify";
-import {
-  parseUserMessageSegments,
-  readableUserMessageWithImages,
-  type UserMessagePart,
-} from "../../utils/userMessageSegments";
+import { copyUserMessage } from "../../utils/userMessageClipboard";
+import { parseUserMessageSegments, type UserMessagePart } from "../../utils/userMessageSegments";
 import { UrlLink } from "../ui/UrlLink";
 import { ContextChip } from "./ContextChip";
 import { FileMentionChip } from "./FileMentionChip";
@@ -136,8 +133,7 @@ export function UserMessage({
         title: t("session.copyMessage.title"),
         icon: Copy,
         onClick: () => {
-          void navigator.clipboard
-            .writeText(readableUserMessageWithImages(segments, images?.length ?? 0))
+          void copyUserMessage(segments, images)
             .then(() => showToast(t("common.copied")))
             .catch(() => showToast(t("session.copyFailed")));
         },

@@ -1,6 +1,7 @@
 import type { ClipboardEvent, MouseEvent } from "react";
 import { useUiStore } from "../stores/uiStore";
 import { pasteIntoElement } from "../utils/nativePaste";
+import { readUserMessageClipboard } from "../utils/userMessageClipboard";
 import { useT } from "./useT";
 
 interface ComposerPasteOptions {
@@ -30,6 +31,18 @@ export function useComposerPaste({ disabled, onFiles, onImages }: ComposerPasteO
   const onPaste = (event: ClipboardEvent<HTMLDivElement>): void => {
     event.preventDefault();
     if (disabled || !event.currentTarget.isContentEditable) return;
+
+    const message = readUserMessageClipboard(event.clipboardData.getData("text/html"));
+    if (message && (onFiles || onImages)) {
+      if (onFiles) onFiles(message.images);
+      else
+        onImages?.(
+          message.images,
+          message.images.map((image) => image.name),
+        );
+      if (message.text) document.execCommand("insertText", false, message.text);
+      return;
+    }
 
     const files = Array.from(event.clipboardData.files);
     if (files.length > 0 && onFiles) {

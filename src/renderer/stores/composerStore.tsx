@@ -10,7 +10,7 @@ import { ComposerDraftStore } from "./composerDrafts";
 
 /** @ 引用的工作区文件。 */
 export interface FileMention {
-  /** 绝对路径。 */
+  /** 定位路径：草稿中为绝对路径，发送后的 @ 引用为相对项目根路径。 */
   path: string;
   /** 相对项目根的展示路径（/ 分隔）。 */
   displayPath: string;

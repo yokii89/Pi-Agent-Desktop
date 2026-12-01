@@ -23,7 +23,10 @@ describe("composer prompt serialization", () => {
       const segments = parseUserMessageSegments(prompt.text);
       expect(readableUserMessage(segments)).toBe("手打 @src/a.ts 然后@a.ts继续\n\n@notes.pdf");
       expect(segments[0].parts?.filter((part) => part.kind === "file")).toMatchObject([
-        { kind: "file", mention: { ...file, offset: body.lastIndexOf("@") } },
+        {
+          kind: "file",
+          mention: { ...file, path: file.displayPath, offset: body.lastIndexOf("@") },
+        },
       ]);
       expect(mention.offset).toBe(raw.lastIndexOf("@"));
     },
@@ -44,6 +47,35 @@ describe("composer prompt serialization", () => {
       body: "",
       intent: "followUp",
     });
+  });
+
+  it("sends workspace mentions as relative paths and preserves absolute attachment paths", () => {
+    const raw = "检查 @src/a.ts 和附件";
+    const mention = { ...file, offset: raw.indexOf("@") };
+    const attachments = [
+      "D:/project/notes.pdf",
+      "C:\\外部资料\\a.ts",
+      "\\\\server\\share\\spec.pdf",
+    ];
+    const prompt = buildComposerPrompt(raw, [mention], attachments);
+    expect(prompt.text).toContain(
+      `引用路径：\n- src/a.ts\n${attachments.map((path) => `- ${path}`).join("\n")}`,
+    );
+    expect(prompt.text).not.toContain(file.path);
+    const segments = parseUserMessageSegments(prompt.text);
+    expect(segments[0].parts?.filter((part) => part.kind === "file")).toMatchObject([
+      { mention: { ...mention, path: "src/a.ts" } },
+    ]);
+    expect(segments[1].kind).toBe("files");
+    expect(
+      segments[1].parts?.flatMap((part) => (part.kind === "file" ? [part.mention.path] : [])),
+    ).toEqual(attachments);
+    expect(mention.path).toBe(file.path);
+    expect(attachments).toEqual([
+      "D:/project/notes.pdf",
+      "C:\\外部资料\\a.ts",
+      "\\\\server\\share\\spec.pdf",
+    ]);
   });
 
   it("leaves real pi slash commands intact", () => {
