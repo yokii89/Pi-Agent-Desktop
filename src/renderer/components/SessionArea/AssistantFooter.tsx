@@ -3,6 +3,7 @@ import { useT } from "../../hooks/useT";
 import type { AssistantBlock } from "../../stores/sessionTranscript";
 import { useUiStore } from "../../stores/uiStore";
 import { formatMessageTime } from "../../utils/time";
+import { CopyButton } from "../ui/CopyButton";
 import styles from "./AssistantFooter.module.css";
 import { assistantReplyMarkdown, markdownToPlainText } from "./assistantReplyText";
 
@@ -14,36 +15,28 @@ export function AssistantFooter({ blocks, at }: { blocks: AssistantBlock[]; at: 
   const t = useT();
   const { showToast } = useUiStore();
 
-  const copy = (text: string): void => {
-    void navigator.clipboard
-      .writeText(text)
-      .then(() => showToast(t("common.copied")))
-      .catch(() => showToast(t("session.copyFailed")));
-  };
-
-  const copyMarkdown = (): void => copy(assistantReplyMarkdown(blocks));
-  const copyPlainText = (): void => copy(markdownToPlainText(assistantReplyMarkdown(blocks)));
+  const copy = (text: string): Promise<void> => navigator.clipboard.writeText(text);
+  const onCopyError = (): void => showToast(t("session.copyFailed"));
+  const markdown = assistantReplyMarkdown(blocks);
 
   return (
     <footer className={styles.footer}>
-      <button
-        type="button"
+      <CopyButton
         className={styles.action}
         title={t("session.copyMarkdown")}
-        aria-label={t("session.copyMarkdown")}
-        onClick={copyMarkdown}
-      >
-        <MarkdownLogo size={20} weight="regular" />
-      </button>
-      <button
-        type="button"
+        onCopy={() => copy(markdown)}
+        onError={onCopyError}
+        idleIcon={<MarkdownLogo size={20} weight="regular" />}
+        iconSize={20}
+      />
+      <CopyButton
         className={styles.action}
         title={t("session.copyPlainText")}
-        aria-label={t("session.copyPlainText")}
-        onClick={copyPlainText}
-      >
-        <TextT size={20} weight="regular" />
-      </button>
+        onCopy={() => copy(markdownToPlainText(markdown))}
+        onError={onCopyError}
+        idleIcon={<TextT size={20} weight="regular" />}
+        iconSize={20}
+      />
       {at ? (
         <time className={styles.time} dateTime={new Date(at).toISOString()}>
           {formatMessageTime(at)}

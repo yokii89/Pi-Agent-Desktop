@@ -40,10 +40,19 @@
   line-height: 1.5;
 }
 
-/* 路径单行尾部截断：word-break 断行会把文件名甩到下一行，更难读；
-   hover 有 title 全文，点击复制（docs/design/40 MCP优化方案 3） */
-.configFile {
+/* 路径单行尾部截断，复制操作由相邻的共享 CopyButton 承担。 */
+.configFileGroup {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
   max-width: 100%;
+  vertical-align: middle;
+}
+
+.configFile {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -53,12 +62,38 @@
   padding: 0;
   font: inherit;
   color: inherit;
+  cursor: default;
+}
+
+.configFileCopy {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  vertical-align: middle;
   cursor: pointer;
 }
 
-.configFile:hover {
+.configFileCopy:hover:not(:disabled) {
+  background: var(--color-bg-hover);
   color: var(--color-text);
-  text-decoration: underline;
+}
+
+.configFileCopy:focus-visible {
+  outline: 1px solid var(--color-accent-border);
+}
+
+.configFileCopy:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .headerActions {

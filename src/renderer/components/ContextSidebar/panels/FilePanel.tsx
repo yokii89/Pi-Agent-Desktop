@@ -69,6 +69,7 @@ import { ActionFeedbackIcon } from "../../ui/ActionFeedbackIcon";
 import { CodeEditor } from "../../ui/CodeEditor";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { ContextMenu } from "../../ui/ContextMenu";
+import { CopyButton } from "../../ui/CopyButton";
 import { IconButton } from "../../ui/IconButton";
 import type { MenuItem } from "../../ui/Menu";
 import styles from "../ContextSidebar.module.css";
@@ -871,6 +872,11 @@ export function FilePanel({ active = true }: { active?: boolean }) {
     [showToast, t],
   );
 
+  /** 复制预览全文的异步边界：只有系统剪贴板实际写入成功才进入成功态。 */
+  const copyPreviewContent = useCallback(async (text: string): Promise<void> => {
+    if (!(await copyTextToClipboard(text))) throw new Error("clipboard-write-failed");
+  }, []);
+
   /** 「全选预览内容」：直接对滚动容器建选区，不依赖用户光标位置。 */
   const selectAllPreview = useCallback((): void => {
     if (sourcePreview) {
@@ -1176,13 +1182,16 @@ export function FilePanel({ active = true }: { active?: boolean }) {
                     <Globe size={16} weight="regular" />
                   </IconButton>
                 )}
-                {previewText !== null && (
-                  <IconButton
+                {previewText !== null && activePreview && (
+                  <CopyButton
+                    className={panelStyles.copyButton}
                     title={t("panels.files.copyContent")}
-                    onClick={() => copyToClipboard(previewText)}
-                  >
-                    <Copy size={16} weight="regular" />
-                  </IconButton>
+                    onCopy={() => copyPreviewContent(previewText)}
+                    onError={() => showToast(t("toast.copyFailed"))}
+                    resetKey={`${activePreview.root}:${activePreview.path}:${activePreview.result.kind === "text" ? activePreview.result.mtimeMs : 0}`}
+                    idleIcon={<Copy size={16} weight="regular" />}
+                    iconSize={16}
+                  />
                 )}
                 {editablePreview && (
                   <IconButton title={t("panels.files.edit")} onClick={beginEdit}>

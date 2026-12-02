@@ -1,4 +1,4 @@
-import { ArrowClockwise, ArrowUp, Check, Copy, SignOut, User } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowUp, Copy, SignOut, User } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   GitHubAuthState,
@@ -8,6 +8,7 @@ import type {
 import { getI18nLocale } from "../../../shared/i18n";
 import { useT } from "../../hooks/useT";
 import { githubService } from "../../services/githubService";
+import { AsyncActionButton } from "../ui/AsyncActionButton";
 import { Button } from "../ui/Button";
 import { SettingRow, SettingsSection } from "./SettingRow";
 import styles from "./Settings.module.css";
@@ -50,7 +51,6 @@ export function ProfilePanel() {
   const [remoteOlder, setRemoteOlder] = useState(false);
   const [preview, setPreview] = useState<GitHubSyncPreview | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const [copied, setCopied] = useState(false);
   const deviceRef = useRef<GitHubDeviceStatus | null>(null);
   deviceRef.current = device;
 
@@ -108,8 +108,8 @@ export function ProfilePanel() {
     setBusy(true);
     setMessage(null);
     setError(null);
-    setCopied(false);
     setPreview(null);
+    setRemoteOlder(false);
     try {
       await githubService.deviceStart();
     } catch (err) {
@@ -124,15 +124,15 @@ export function ProfilePanel() {
     setBusy(false);
   }, []);
 
-  const copyCode = useCallback(async () => {
+  const copyCode = useCallback(async (): Promise<boolean> => {
     const code = deviceRef.current?.userCode;
-    if (!code) return;
+    if (!code) return false;
     try {
       await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      return true;
     } catch {
       setError(t("settings.profile.copyFailed"));
+      return false;
     }
   }, [t]);
 
@@ -152,7 +152,7 @@ export function ProfilePanel() {
     setBusy(false);
   }, []);
 
-  const runPush = useCallback(async () => {
+  const runPush = useCallback(async (): Promise<boolean> => {
     setSyncBusy("push");
     setError(null);
     setMessage(null);
@@ -166,15 +166,17 @@ export function ProfilePanel() {
           time: formatTime(result.syncedAt),
         }),
       );
+      return true;
     } catch (err) {
       setError(syncErrorText(t, err instanceof Error ? err.message : String(err)));
+      return false;
     } finally {
       setSyncBusy(null);
     }
   }, [refreshAuth, t]);
 
   /** 点「下载」：先拉差异预览，不写本地。 */
-  const openPullPreview = useCallback(async () => {
+  const openPullPreview = useCallback(async (): Promise<boolean> => {
     setSyncBusy("preview");
     setError(null);
     setMessage(null);
@@ -183,16 +185,18 @@ export function ProfilePanel() {
       const next = await githubService.syncPreview();
       setPreview(next);
       if (!next.remoteWasNewer) setRemoteOlder(true);
+      return true;
     } catch (err) {
       setPreview(null);
       setError(syncErrorText(t, err instanceof Error ? err.message : String(err)));
+      return false;
     } finally {
       setSyncBusy(null);
     }
   }, [t]);
 
   const confirmPull = useCallback(
-    async (force: boolean) => {
+    async (force: boolean): Promise<boolean> => {
       setSyncBusy("pull");
       setError(null);
       setMessage(null);
@@ -206,6 +210,7 @@ export function ProfilePanel() {
             count: String(result.keys.length),
           }),
         );
+        return true;
       } catch (err) {
         const text = err instanceof Error ? err.message : String(err);
         if (text === "remote-older") {
@@ -214,6 +219,7 @@ export function ProfilePanel() {
         } else {
           setError(syncErrorText(t, text));
         }
+        return false;
       } finally {
         setSyncBusy(null);
       }
@@ -269,14 +275,18 @@ export function ProfilePanel() {
             <p className={styles.rowDescription}>{t("settings.profile.deviceHint")}</p>
             <div className={styles.deviceCodeRow}>
               <code className={styles.deviceCode}>{device.userCode}</code>
-              <Button onClick={() => void copyCode()}>
-                {copied ? (
-                  <Check size={16} weight="regular" />
-                ) : (
-                  <Copy size={16} weight="regular" />
-                )}{" "}
-                {copied ? t("common.copied") : t("settings.profile.copyCode")}
-              </Button>
+              <AsyncActionButton
+                resetKey={device.userCode}
+                loadingLabel={t("common.copying")}
+                successLabel={t("common.copied")}
+                icon={<Copy size={16} weight="regular" />}
+                onAction={copyCode}
+                onError={(error) =>
+                  setError(error instanceof Error ? error.message : String(error))
+                }
+              >
+                {t("settings.profile.copyCode")}
+              </AsyncActionButton>
             </div>
             <p className={styles.rowDescription}>
               {t("settings.profile.deviceExpiry", {
@@ -316,34 +326,34 @@ export function ProfilePanel() {
             label={t("settings.profile.syncPush")}
             description={t("settings.profile.syncPushHint")}
             control={
-              <Button
+              <AsyncActionButton
                 disabled={syncBusy !== null}
-                onClick={() => {
-                  void runPush();
-                }}
+                loading={syncBusy === "push"}
+                loadingLabel={t("settings.profile.syncing")}
+                successLabel={t("common.done")}
+                icon={<ArrowUp size={16} weight="regular" />}
+                onAction={runPush}
+                onError={(err) => setError(err instanceof Error ? err.message : String(err))}
               >
-                <ArrowUp size={16} weight="regular" />{" "}
-                {syncBusy === "push"
-                  ? t("settings.profile.syncing")
-                  : t("settings.profile.syncPush")}
-              </Button>
+                {t("settings.profile.syncPush")}
+              </AsyncActionButton>
             }
           />
           <SettingRow
             label={t("settings.profile.syncPull")}
             description={t("settings.profile.syncPullHint")}
             control={
-              <Button
+              <AsyncActionButton
                 disabled={syncBusy !== null}
-                onClick={() => {
-                  void openPullPreview();
-                }}
+                loading={syncBusy === "preview" || syncBusy === "pull"}
+                loadingLabel={t("settings.profile.syncing")}
+                successLabel={t("common.done")}
+                icon={<ArrowClockwise size={16} weight="regular" />}
+                onAction={openPullPreview}
+                onError={(err) => setError(err instanceof Error ? err.message : String(err))}
               >
-                <ArrowClockwise size={16} weight="regular" />{" "}
-                {syncBusy === "preview" || syncBusy === "pull"
-                  ? t("settings.profile.syncing")
-                  : t("settings.profile.syncPull")}
-              </Button>
+                {t("settings.profile.syncPull")}
+              </AsyncActionButton>
             }
           />
 
@@ -371,17 +381,21 @@ export function ProfilePanel() {
                 </ul>
               )}
               <div className={styles.authFormActions}>
-                <Button
+                <AsyncActionButton
                   variant="primary"
                   disabled={syncBusy !== null || preview.changes.length === 0}
-                  onClick={() => {
-                    void confirmPull(!preview.remoteWasNewer);
-                  }}
+                  loading={syncBusy === "pull"}
+                  loadingLabel={t("settings.profile.syncing")}
+                  successLabel={t("common.done")}
+                  icon={<ArrowClockwise size={16} weight="regular" />}
+                  resetKey={preview}
+                  onAction={() => confirmPull(!preview.remoteWasNewer)}
+                  onError={(err) => setError(err instanceof Error ? err.message : String(err))}
                 >
                   {preview.remoteWasNewer
                     ? t("settings.profile.previewConfirm")
                     : t("settings.profile.syncPullForced")}
-                </Button>
+                </AsyncActionButton>
                 <Button
                   disabled={syncBusy !== null}
                   onClick={() => {
@@ -410,14 +424,17 @@ export function ProfilePanel() {
           </p>
           {!preview && remoteOlder ? (
             <div className={styles.authFormActions}>
-              <Button
+              <AsyncActionButton
                 disabled={syncBusy !== null}
-                onClick={() => {
-                  void confirmPull(true);
-                }}
+                loading={syncBusy === "pull"}
+                loadingLabel={t("settings.profile.syncing")}
+                successLabel={t("common.done")}
+                icon={<ArrowClockwise size={16} weight="regular" />}
+                onAction={() => confirmPull(true)}
+                onError={(err) => setError(err instanceof Error ? err.message : String(err))}
               >
                 {t("settings.profile.syncPullForced")}
-              </Button>
+              </AsyncActionButton>
             </div>
           ) : null}
         </SettingsSection>

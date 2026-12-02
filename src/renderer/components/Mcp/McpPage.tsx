@@ -1,4 +1,4 @@
-import { ArrowClockwise, Plus, Storefront, Warning } from "@phosphor-icons/react";
+import { ArrowClockwise, Copy, Plus, Storefront, Warning } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   McpExposure,
@@ -13,8 +13,10 @@ import { mcpStore, useMcpPageState } from "../../stores/mcpStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
+import { AsyncActionButton } from "../ui/AsyncActionButton";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { CopyButton } from "../ui/CopyButton";
 import { McpMarketDialog, type McpMarketPrefill } from "./McpMarketDialog";
 import styles from "./McpPage.module.css";
 import { type McpCardAction, McpServerCard } from "./McpServerCard";
@@ -111,7 +113,7 @@ export function McpPage() {
     })();
   }, [refreshList]);
 
-  const runProbe = useCallback(async (): Promise<void> => {
+  const runProbe = useCallback(async (): Promise<boolean> => {
     const cwd = projectDir;
     mcpStore.set({
       probing: true,
@@ -123,8 +125,10 @@ export function McpPage() {
       // cwd 用当前项目目录：pi 才能读到项目级 .pi/mcp.json（未信任项目走 note 提示）
       const result = await mcpService.probe(cwd);
       mcpStore.set({ probe: result });
+      return true;
     } catch (err) {
       mcpStore.set({ probeError: err instanceof Error ? err.message : String(err) });
+      return false;
     } finally {
       mcpStore.set({ probing: false, probingStartedAt: null });
     }
@@ -341,16 +345,6 @@ export function McpPage() {
     [showToast, t],
   );
 
-  const handleCopyConfigPath = useCallback(async (): Promise<void> => {
-    if (!configFile) return;
-    try {
-      await navigator.clipboard.writeText(configFile);
-      showToast(t("common.copiedWhat", { what: configFile }));
-    } catch {
-      showToast(t("common.copyFailed"));
-    }
-  }, [configFile, showToast, t]);
-
   const openAdd = useCallback(() => {
     setSaveError(null);
     setEditTarget(null);
@@ -382,23 +376,37 @@ export function McpPage() {
             {configFile ? (
               <>
                 {" · "}
-                <button
-                  type="button"
-                  className={styles.configFile}
-                  title={configFile}
-                  onClick={() => void handleCopyConfigPath()}
-                >
-                  {configFile}
-                </button>
+                <span className={styles.configFileGroup}>
+                  <span className={styles.configFile} title={configFile}>
+                    {configFile}
+                  </span>
+                  <CopyButton
+                    className={styles.configFileCopy}
+                    title={t("mcp.page.copyConfigPath")}
+                    resetKey={configFile}
+                    onCopy={() => navigator.clipboard.writeText(configFile)}
+                    onError={() => showToast(t("common.copyFailed"))}
+                    idleIcon={<Copy size={14} weight="regular" />}
+                    iconSize={14}
+                  />
+                </span>
               </>
             ) : null}
           </p>
         </div>
         <div className={styles.headerActions}>
-          <Button disabled={mcpFrozen || probing} onClick={() => void runProbe()}>
-            <ArrowClockwise size={16} weight="regular" />
+          <AsyncActionButton
+            disabled={mcpFrozen}
+            resetKey={projectDir}
+            loading={probing}
+            loadingLabel={t("common.loading")}
+            successLabel={t("common.done")}
+            icon={<ArrowClockwise size={16} weight="regular" />}
+            onAction={runProbe}
+            onError={(err) => showToast(err instanceof Error ? err.message : String(err))}
+          >
             {t("mcp.page.refreshStatus")}
-          </Button>
+          </AsyncActionButton>
           <Button disabled={mcpFrozen} onClick={() => setMarketOpen(true)}>
             <Storefront size={16} weight="regular" />
             {t("mcp.page.browseMarket")}

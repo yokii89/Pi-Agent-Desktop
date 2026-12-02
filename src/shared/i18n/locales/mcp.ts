@@ -43,6 +43,10 @@ export const mcpMessages = defineMessages({
   "mcp.market.required": { "zh-CN": "必填", "en-US": "required" },
   "mcp.market.secret": { "zh-CN": "密钥", "en-US": "secret" },
   "mcp.page.refreshStatus": { "zh-CN": "刷新状态", "en-US": "Refresh status" },
+  "mcp.page.copyConfigPath": {
+    "zh-CN": "复制配置文件路径",
+    "en-US": "Copy config file path",
+  },
   "mcp.page.probing": {
     "zh-CN": "正在连接所有服务器…（已等待 {seconds} 秒）",
     "en-US": "Connecting to all servers… ({seconds}s elapsed)",

@@ -1,3 +1,4 @@
+import { FloppyDisk } from "@phosphor-icons/react";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import type { PideskSettings } from "../../../shared/ipc";
 import {
@@ -18,6 +19,7 @@ import { useT } from "../../hooks/useT";
 import { settingsService } from "../../services/settingsService";
 import { useUiStore } from "../../stores/uiStore";
 import { PiMark } from "../Splash/PiMark";
+import { AsyncActionButton } from "../ui/AsyncActionButton";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { Toggle } from "../ui/Toggle";
@@ -107,15 +109,21 @@ export function StartupPanel() {
 
   const persist = async (next: SplashDraft, notify = true): Promise<boolean> => {
     setSaving(true);
-    const saved = await settingsService.set(patchFromDraft(next));
-    setSaving(false);
-    if (!saved) {
+    try {
+      const saved = await settingsService.set(patchFromDraft(next));
+      if (!saved) {
+        showToast(t("settings.startup.saveFailed"));
+        return false;
+      }
+      setDraft(next);
+      if (notify) showToast(t("settings.startup.saved"));
+      return true;
+    } catch {
       showToast(t("settings.startup.saveFailed"));
       return false;
+    } finally {
+      setSaving(false);
     }
-    setDraft(next);
-    if (notify) showToast(t("settings.startup.saved"));
-    return true;
   };
 
   const chooseLogo = (): void => fileRef.current?.click();
@@ -314,9 +322,19 @@ export function StartupPanel() {
       </SettingsSection>
 
       <div className={styles.splashActions}>
-        <Button variant="primary" disabled={disabled} onClick={() => void persist(draft)}>
-          {saving ? t("settings.startup.saving") : t("settings.startup.save")}
-        </Button>
+        <AsyncActionButton
+          variant="primary"
+          disabled={disabled}
+          resetKey={draft}
+          loading={saving}
+          loadingLabel={t("settings.startup.saving")}
+          successLabel={t("common.done")}
+          icon={<FloppyDisk size={16} weight="regular" />}
+          onAction={() => persist(draft)}
+          onError={() => showToast(t("settings.startup.saveFailed"))}
+        >
+          {t("settings.startup.save")}
+        </AsyncActionButton>
         <Button disabled={disabled} onClick={() => void preview()}>
           {t("settings.startup.preview")}
         </Button>
