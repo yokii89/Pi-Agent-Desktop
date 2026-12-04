@@ -1,10 +1,25 @@
 .container {
+  display: flex;
   width: 100%;
   height: 100%;
   min-height: 0;
   padding: var(--spacing-sm) var(--spacing-md);
   background: var(--terminal-bg);
   overflow: hidden;
+}
+
+/* 非操作侧保持相同字符网格；空间不足时可滚动查看，不能另行折行破坏光标坐标。 */
+.viewport {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.viewport > :global(.xterm) {
+  width: max-content;
+  min-width: 100%;
 }
 
 /* 滚动条在 xterm 6 里是自绘的（VS Code 血统）：容器与滑条尺寸由 JS 写在内联样式上

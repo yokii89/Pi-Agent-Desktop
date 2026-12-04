@@ -1,6 +1,6 @@
 # @pidesk/view-sdk
 
-## 0.7.0 — Unreleased (local source only)
+## 0.7.0 — 2026-11-28
 
 - Consolidate Bash management into extension workspaces. Add optional original-call,
   OS creation identity/liveness, and stable saved-log-owner metadata. Host diagnostics
@@ -21,7 +21,7 @@
   each capped raw job entry consumes one node even if discarded. SDK preflight
   mirrors the Host budget.
 - Bump only this SDK package from 0.6.0 to 0.7.0 (additive backward-compatible
-  capability); no host app version change or publication is included.
+  capability).
 
 ## 0.6.0 — Unreleased (local source only)
 

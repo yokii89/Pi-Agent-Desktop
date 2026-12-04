@@ -18,16 +18,19 @@ function input(overrides: Partial<SidebarFeatureInput> = {}): SidebarFeatureInpu
 }
 
 describe("buildSidebarFeatures", () => {
-  it("内置功能按文件/浏览器/审阅排序，关闭浏览器开关后移除浏览器", () => {
+  it("内置功能按文件/浏览器/审阅/终端排序，关闭浏览器开关后仍保留终端", () => {
     const all = buildSidebarFeatures(input());
-    expect(all.map((feature) => feature.id)).toEqual(["files", "browser", "review"]);
+    expect(all.map((feature) => feature.id)).toEqual(["files", "browser", "review", "terminal"]);
     expect(all[0]?.shortcut).toBe("Ctrl+P");
     expect(all[0]?.title).toBe("panels.context.openFiles");
     expect(all[0]?.tabTitle).toBe("panels.context.files");
     expect(all[1]?.shortcut).toBeUndefined();
 
+    expect(all[3]?.title).toBe("panels.context.openTerminal");
+    expect(all[3]?.tabTitle).toBe("panels.context.terminal");
+    expect(all[3]?.shortcut).toBeUndefined();
     const noBrowser = buildSidebarFeatures(input({ browserEnabled: false }));
-    expect(noBrowser.map((feature) => feature.id)).toEqual(["files", "review"]);
+    expect(noBrowser.map((feature) => feature.id)).toEqual(["files", "review", "terminal"]);
   });
 
   it("Catalog 行按 id 作为页签身份，live 面板不再生成第二枚页签", () => {
@@ -92,7 +95,7 @@ describe("buildSidebarFeatures", () => {
   it("加号菜单排除已打开页签与审查浮窗", () => {
     const features = buildSidebarFeatures(
       input({
-        tabs: ["files", "ext:queue"],
+        tabs: ["files", "terminal", "ext:queue"],
         reviewWindowOpen: true,
         visiblePanels: [{ id: "view-4", panelId: "queue", title: "Queue" }],
         allPanels: [{ id: "view-4", panelId: "queue", title: "Queue" }],

@@ -6,6 +6,11 @@ export const panelMessages = defineMessages({
   "panels.context.files": { "zh-CN": "工作区文件", "en-US": "Workspace files" },
   "panels.context.browser": { "zh-CN": "浏览器", "en-US": "Browser" },
   "panels.context.terminal": { "zh-CN": "终端", "en-US": "Terminal" },
+  "panels.context.openTerminal": { "zh-CN": "打开终端", "en-US": "Open terminal" },
+  "panels.context.openTerminalHint": {
+    "zh-CN": "与底部面板共用终端、页签和输出",
+    "en-US": "Use the same terminals, tabs and output as the bottom panel",
+  },
   "panels.context.extStarting": {
     "zh-CN": "正在启动会话并连接扩展…",
     "en-US": "Starting session and connecting extensions…",

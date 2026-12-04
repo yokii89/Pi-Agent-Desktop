@@ -12,16 +12,17 @@ const GAP = 8;
 const VIEWPORT_MARGIN = 8;
 
 interface SelectionToolbarProps {
-  /** 会话流滚动容器：选区两端都落在它内才算数。 */
+  /** 选区所属的阅读容器；DOM 选区两端都落在它内才算数。 */
   containerRef: RefObject<HTMLDivElement | null>;
   /** Virtualized surfaces supply document-backed text and selection geometry. */
   selectionSource?: TextSelectionSource;
   /** 输入栏锁定（切换中 / 阻断浮层）时「添加到输入栏」不可用。 */
-  quoteDisabled: boolean;
+  quoteDisabled?: boolean;
   /** 引用置灰原因（title 提示）。 */
-  quoteDisabledHint: string;
+  quoteDisabledHint?: string;
   onCopy: (text: string) => void;
-  onQuote: (text: string) => void;
+  /** 省略时仅显示复制动作。 */
+  onQuote?: (text: string) => void;
 }
 
 /**
@@ -202,16 +203,18 @@ export function SelectionToolbar({
           <Copy size={16} weight="regular" />
           <span>{t("ui.selectBar.copy")}</span>
         </button>
-        <button
-          type="button"
-          className={styles.action}
-          disabled={quoteDisabled}
-          title={quoteDisabledHint || undefined}
-          onClick={() => run(onQuote, true)}
-        >
-          <ChatCircleDots size={16} weight="regular" />
-          <span>{t("ui.selectBar.quote")}</span>
-        </button>
+        {onQuote && (
+          <button
+            type="button"
+            className={styles.action}
+            disabled={quoteDisabled}
+            title={quoteDisabledHint || undefined}
+            onClick={() => run(onQuote, true)}
+          >
+            <ChatCircleDots size={16} weight="regular" />
+            <span>{t("ui.selectBar.quote")}</span>
+          </button>
+        )}
       </div>
     </div>,
     document.body,

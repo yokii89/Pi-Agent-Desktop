@@ -1,7 +1,7 @@
 import { X } from "@phosphor-icons/react";
 import { useT } from "../../hooks/useT";
 import type { TerminalTab as TerminalTabData } from "../../stores/terminalPanes";
-import styles from "./TerminalPanel.module.css";
+import styles from "./TerminalWorkspace.module.css";
 
 interface TerminalTabProps {
   tab: TerminalTabData;

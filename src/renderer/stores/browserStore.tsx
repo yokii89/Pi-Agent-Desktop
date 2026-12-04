@@ -8,6 +8,7 @@ import {
   useReducer,
   useRef,
 } from "react";
+import { MAX_BROWSER_INSTANCES } from "../../shared/browserLimits";
 import { t } from "../../shared/i18n";
 import type {
   BrowserConsoleError,
@@ -36,8 +37,7 @@ function isInspectorFloatSurface(): boolean {
 export const ZOOM_MIN = 0.5;
 export const ZOOM_MAX = 3;
 export const ZOOM_STEP = 0.1;
-/** 浏览器页面实例上限（与主进程一致）。 */
-export const MAX_BROWSER_INSTANCES = 8;
+export { MAX_BROWSER_INSTANCES };
 
 /** 区域截图会话：整屏冻结帧 + 视口 CSS 尺寸，供渲染层框选后裁剪。 */
 export interface RegionCaptureSession {

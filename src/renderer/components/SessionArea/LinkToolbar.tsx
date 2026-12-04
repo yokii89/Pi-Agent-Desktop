@@ -5,15 +5,17 @@ import { useGlideOverlay } from "../../hooks/useGlideOverlay";
 import { useT } from "../../hooks/useT";
 import { useBrowserStore } from "../../stores/browserStore";
 import { useUiStore } from "../../stores/uiStore";
+import type { LinkSource, LinkTarget } from "../../utils/linkSource";
 import styles from "./SelectionToolbar.module.css";
 
-interface LinkTarget {
-  url: string;
-  anchor: HTMLAnchorElement;
+interface LinkToolbarProps {
+  containerRef: RefObject<HTMLDivElement | null>;
+  /** 终端等非 DOM 表面提供链接激活与失效通知。 */
+  linkSource?: LinkSource;
 }
 
-/** 会话流外链的打开方式工具条，与划选操作共用外观和浮层动效。 */
-export function LinkToolbar({ containerRef }: { containerRef: RefObject<HTMLDivElement | null> }) {
+/** 网页链接的打开方式工具条，与划选操作共用外观和浮层动效。 */
+export function LinkToolbar({ containerRef, linkSource }: LinkToolbarProps) {
   const t = useT();
   const browser = useBrowserStore();
   const { dispatch, showToast } = useUiStore();
@@ -25,6 +27,12 @@ export function LinkToolbar({ containerRef }: { containerRef: RefObject<HTMLDivE
   }, [overlay]);
 
   useEffect(() => {
+    if (linkSource) {
+      return linkSource.subscribe((next) => {
+        if (next) setTarget(next);
+        else close();
+      });
+    }
     const container = containerRef.current;
     if (!container) return;
     const onClick = (event: MouseEvent): void => {
@@ -34,18 +42,22 @@ export function LinkToolbar({ containerRef }: { containerRef: RefObject<HTMLDivE
       event.preventDefault();
       event.stopPropagation();
       window.getSelection()?.removeAllRanges();
-      setTarget({ url: anchor.href, anchor });
+      setTarget({
+        url: anchor.href,
+        getRect: () => anchor.getBoundingClientRect(),
+        focus: () => anchor.focus({ preventScroll: true }),
+      });
     };
     // 在 UrlLink 的默认系统打开动作之前接管，仅限中央会话流。
     container.addEventListener("click", onClick, true);
     return () => container.removeEventListener("click", onClick, true);
-  }, [containerRef]);
+  }, [containerRef, linkSource, close]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!target || !panel) return;
     overlay.prime();
-    const rect = target.anchor.getBoundingClientRect();
+    const rect = target.getRect();
     const gap = 8;
     const above = rect.top - gap - panel.offsetHeight >= gap;
     const top = above ? rect.top - gap - panel.offsetHeight : rect.bottom + gap;
@@ -64,7 +76,7 @@ export function LinkToolbar({ containerRef }: { containerRef: RefObject<HTMLDivE
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
-      target.anchor.focus({ preventScroll: true });
+      target.focus();
       close();
     };
     const onScroll = (event: Event): void => {
@@ -114,6 +126,7 @@ export function LinkToolbar({ containerRef }: { containerRef: RefObject<HTMLDivE
           type="button"
           className={styles.action}
           onClick={() => {
+            target.focus();
             close();
             void window.pidesk?.window
               .openExternal(target.url)

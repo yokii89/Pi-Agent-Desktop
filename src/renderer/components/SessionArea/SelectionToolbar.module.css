@@ -1,4 +1,4 @@
-/* 划选工具条（docs/design/81）：外壳沿用浮层配方，横向两个动作。
+/* 划选工具条（docs/design/81）：外壳沿用浮层配方，动作横向排列。
    进出场是 useGlideOverlay 逐帧写内联样式，这里只描述静息态；
    left/top 与 transform-origin 由组件按选区矩形写入。
    .panel 自身不写 display：hidden 靠 UA 的 display:none 生效（子层才摆 flex）。 */

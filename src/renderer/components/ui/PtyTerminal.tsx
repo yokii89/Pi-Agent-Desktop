@@ -1,8 +1,18 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useImperativeHandle, useRef } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { useT } from "../../hooks/useT";
+import type { TerminalViewport } from "../../services/terminalViewports";
+import { useUiStore } from "../../stores/uiStore";
+import { copyTextToClipboard } from "../../utils/clipboard";
+import type { LinkSource } from "../../utils/linkSource";
+import { createTerminalLinkSource } from "../../utils/terminalLinks";
+import { createTerminalSelectionSource } from "../../utils/terminalSelection";
 import { readTerminalTheme, subscribeTerminalTheme } from "../../utils/terminalTheme";
+import type { TextSelectionSource } from "../../utils/textSelection";
+import { LinkToolbar } from "../SessionArea/LinkToolbar";
+import { SelectionToolbar } from "../SessionArea/SelectionToolbar";
 import styles from "./PtyTerminal.module.css";
 
 interface PtyTerminalProps {
@@ -11,7 +21,8 @@ interface PtyTerminalProps {
   /** 取挂载时刻的积压输出（与订阅同帧取值，事件循环保证无竞态）。 */
   backlog: () => string;
   onData: (data: string) => void;
-  onResize: (cols: number, rows: number) => void;
+  connectViewport: (apply: (cols: number, rows: number) => void) => TerminalViewport;
+  visible: boolean;
   ariaLabel: string;
   /** 等宽 font-family 栈：变化时热更新 xterm（xterm 不支持 var()，不能直接吃 tokens）。 */
   fontFamily: string;
@@ -24,21 +35,46 @@ export interface PtyTerminalHandle {
 
 /**
  * pty 终端视图：xterm 渲染 + fit 自适应 + 输出回放。
- * 仅用于中央工作区底部终端面板（pi 会话已改走 RPC 模式 + 自研 UI，不再内嵌终端）。
+ * 底部面板与右侧栏共用 pty 输出与字符网格；显示位置的生命周期独立于 pty。
  */
 export function PtyTerminal({
   subscribeData,
   backlog,
   onData,
-  onResize,
+  connectViewport,
+  visible,
   ariaLabel,
   fontFamily,
   ref,
 }: PtyTerminalProps & { ref?: React.Ref<PtyTerminalHandle> }) {
+  const t = useT();
+  const { showToast } = useUiStore();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  const viewportRef = useRef<TerminalViewport | null>(null);
+  const fitRef = useRef<(() => void) | null>(null);
+  const [selectionSource, setSelectionSource] = useState<TextSelectionSource | null>(null);
+  const [linkSource, setLinkSource] = useState<LinkSource | null>(null);
+  const handleCopySelection = useCallback(
+    (text: string): void => {
+      void copyTextToClipboard(text).then((copied) => {
+        showToast(t(copied ? "toast.copied" : "toast.copyFailed"));
+      });
+    },
+    [showToast, t],
+  );
 
-  useImperativeHandle(ref, () => ({ focus: () => termRef.current?.focus() }), []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => {
+        fitRef.current?.();
+        viewportRef.current?.activate();
+        termRef.current?.focus();
+      },
+    }),
+    [],
+  );
 
   // pty 绑定不随渲染变化：仅挂载时建立一次（父层按实例 id 用 key 强制重建）
   // biome-ignore lint/correctness/useExhaustiveDependencies: 生命周期只与挂载相关
@@ -59,13 +95,32 @@ export function PtyTerminal({
     term.open(container);
     term.element?.setAttribute("aria-label", ariaLabel);
     termRef.current = term;
+    setSelectionSource(createTerminalSelectionSource(term, container));
+    const links = createTerminalLinkSource(term);
+    setLinkSource(links);
+    const viewport = connectViewport((cols, rows) => term.resize(cols, rows));
+    viewportRef.current = viewport;
+    viewport.setVisible(visible);
     const unsubscribeTheme = subscribeTerminalTheme((theme) => {
       term.options.theme = theme;
     });
 
-    // 挂载时回放积压输出，再订阅实时 chunk（同一同步块内完成，无竞态窗口）
+    const fitNow = (): void => {
+      // display:none 时 proposeDimensions 仍可能给出最小网格，不能用它覆盖另一处的尺寸。
+      if (container.clientWidth === 0 || container.clientHeight === 0) return;
+      const dimensions = fit.proposeDimensions();
+      if (dimensions) viewport.measure(dimensions.cols, dimensions.rows);
+    };
+    fitRef.current = fitNow;
+    fitNow();
+
+    // 回放不向 shell 回答历史控制查询；实时输出只有当前操作的视图应答一次。
     const buffered = backlog();
-    if (buffered) term.write(buffered);
+    let replaying = buffered.length > 0;
+    if (buffered)
+      term.write(buffered, () => {
+        replaying = false;
+      });
     const unsubscribe = subscribeData((chunk) => term.write(chunk));
 
     // 剪贴板：桌面终端惯例走 Ctrl+Shift+C / Ctrl+Shift+V（Ctrl+C 归 SIGINT）。
@@ -97,36 +152,59 @@ export function PtyTerminal({
     });
 
     // 用户键盘输入 → 上层写入 pty
-    const dataDisposable = term.onData((data) => onData(data));
-
-    const fitNow = (): void => {
-      const dimensions = fit.proposeDimensions();
-      if (!dimensions || dimensions.cols < 2 || dimensions.rows < 2) return;
-      fit.fit();
-      onResize(term.cols, term.rows);
+    const dataDisposable = term.onData((data) => {
+      if (!replaying && viewport.isActive()) onData(data);
+    });
+    const activate = (): void => {
+      fitNow();
+      viewport.activate();
     };
-    fitNow();
-
+    container.addEventListener("focusin", activate);
     const observer = new ResizeObserver(fitNow);
     observer.observe(container);
 
     return () => {
       observer.disconnect();
+      container.removeEventListener("focusin", activate);
+      viewport.dispose();
+      viewportRef.current = null;
+      fitRef.current = null;
       unsubscribeTheme();
       unsubscribe();
       dataDisposable.dispose();
+      links.dispose();
       term.dispose();
       termRef.current = null;
     };
   }, []);
 
+  useEffect(() => {
+    viewportRef.current?.setVisible(visible);
+    if (visible) fitRef.current?.();
+  }, [visible]);
+
   // 等宽字体预设切换时热更新（挂载时已按当时栈初始化）
   useEffect(() => {
     const term = termRef.current;
-    if (term && fontFamily) term.options.fontFamily = fontFamily;
+    if (term && fontFamily) {
+      term.options.fontFamily = fontFamily;
+      fitRef.current?.();
+    }
   }, [fontFamily]);
 
-  return <div ref={containerRef} className={styles.container} />;
+  return (
+    <div className={styles.container} data-selectable-text>
+      <div ref={containerRef} className={styles.viewport} />
+      {visible && linkSource && <LinkToolbar containerRef={containerRef} linkSource={linkSource} />}
+      {visible && selectionSource && (
+        <SelectionToolbar
+          containerRef={containerRef}
+          selectionSource={selectionSource}
+          onCopy={handleCopySelection}
+        />
+      )}
+    </div>
+  );
 }
 
 /** 读取 tokens.css 变量的计算值（xterm 的 canvas 测量不支持 var() 表达式）。 */

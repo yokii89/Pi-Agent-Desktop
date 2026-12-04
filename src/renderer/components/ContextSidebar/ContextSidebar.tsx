@@ -18,6 +18,7 @@ import { readGridTracks } from "../../utils/navGeometry";
 import { panelGeometry, writePanelGeometry } from "../../utils/panelGeometry";
 import { PanelMount } from "../ExtensionView/PanelMount";
 import { ReviewPanel } from "../ReviewWindow/ReviewPanel";
+import { TerminalWorkspace } from "../TerminalPanel/TerminalWorkspace";
 import styles from "./ContextSidebar.module.css";
 import { BrowserPanel } from "./panels/BrowserPanel";
 import { FilePanel } from "./panels/FilePanel";
@@ -441,6 +442,16 @@ export function ContextSidebar() {
             {rightSidebarTabs.includes("files") && (
               <div className={activeTab === "files" ? styles.panelAlive : styles.panelAliveHidden}>
                 <FilePanel active={activeTab === "files" && rightSidebarOpen} />
+              </div>
+            )}
+            {rightSidebarTabs.includes("terminal") && (
+              <div
+                className={activeTab === "terminal" ? styles.panelAlive : styles.panelAliveHidden}
+              >
+                <TerminalWorkspace
+                  surface="sidebar"
+                  visible={activeTab === "terminal" && rightSidebarOpen}
+                />
               </div>
             )}
             {activeTab === "review" && reviewMode === "docked" && <ReviewPanel />}

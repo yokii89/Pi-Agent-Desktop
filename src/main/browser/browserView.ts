@@ -2,6 +2,7 @@ import { type Stats, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, shell, type WebContents, WebContentsView } from "electron";
+import { MAX_BROWSER_INSTANCES } from "../../shared/browserLimits";
 import { t } from "../../shared/i18n";
 import type {
   BrowserBoundsRequest,
@@ -72,8 +73,8 @@ import {
 
 const MAX_CONSOLE_ERRORS = 50;
 const MAX_RECENT_URLS = 20;
-/** 浏览器页面实例上限，与终端对齐的产品直觉。 */
-export const MAX_BROWSER_INSTANCES = 8;
+
+export { MAX_BROWSER_INSTANCES };
 
 interface BrowserInstance {
   id: string;

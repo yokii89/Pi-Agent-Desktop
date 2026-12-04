@@ -2,11 +2,11 @@
 
 Client SDK for the **PiDesk extension View protocol** (`view/v1`).
 
-The local source version is **0.7.0 (unpublished)**. Bash workspace support is
+The current package version is **0.7.0**. Bash workspace support is
 opt-in and requires a Host advertising `view-bash-workspace`; the SDK package
 version alone does not establish Host support. This additive capability keeps
 `view/v1` and existing nodes compatible. Older Hosts need an existing-node/TUI
-fallback. This source change does not publish a package.
+fallback. The 0.7.0 package includes the additive capability.
 
 **Maintainers:** changes to public APIs, protocols, placements, and extension
 lifecycle must follow the SDK development standards (Chinese), including the

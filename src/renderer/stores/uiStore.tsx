@@ -154,7 +154,7 @@ interface UiState {
   localePreference: LocalePreference;
   /** 当前实际生效的界面语言。 */
   locale: LocaleId;
-  /** 右侧上下文侧栏（启动页 / 文件 / 浏览器 / 审查 / 扩展面板）是否展开。 */
+  /** 右侧上下文侧栏（启动页 / 文件 / 浏览器 / 审查 / 终端 / 扩展面板）是否展开。 */
   rightSidebarOpen: boolean;
   /** 已打开的右侧栏页签，按打开顺序排列；收起侧栏不改变它们。 */
   rightSidebarTabs: RightSidebarTab[];

@@ -65,7 +65,7 @@ PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户�
 | 代码质量 | Biome | 格式化 + Lint 一体，配置沿用 pi 仓库的 `biome.json`，禁止再引入 ESLint/Prettier |
 | 测试 | vitest | 仅用于 `packages/view-sdk` 与可纯测的主进程协议逻辑（如 `viewHostProtocol`）；不引入渲染层测试框架 |
 | pi 会话集成 | pi `--mode rpc`（JSONL over stdio） | 中央会话区唯一方案：主进程以子进程驱动 pi RPC，渲染层**完全自研 UI**（见下文"中央会话区规范"）；禁止内嵌 pi TUI |
-| 独立终端 | node-pty + @xterm/xterm | 仅用于中央工作区底部的终端面板（Bottom Panel）；禁止用于 pi 会话 |
+| 独立终端 | node-pty + @xterm/xterm | 用于中央工作区底部面板和右侧栏，两处共享实例、页签与输出；禁止用于 pi 会话 |
 | 打包 | electron-builder | 仅针对 Windows：NSIS 安装包，配置进仓库（编排脚本 `scripts/package.mjs`，CI 分发见 `.github/workflows/release.yml`） |
 
 任何新增依赖（运行时或开发时）必须先在此处登记用途，再安装。
@@ -93,7 +93,8 @@ node_modules 解析**的包（当前为 `electron-updater` / `node-pty` / `ws`�
 - `@types/node`（dev）：主进程 / 预加载的 Node API 类型，TypeScript strict 必需。
 - `@phosphor-icons/react`（devDep，渲染层构建期打包）：UI 图标唯一图标库，见上文图标规范。
 - `@lobehub/icons`（devDep，渲染层构建期打包）：AI / 模型厂商品牌 logo（设置 →「模型」的 provider 图标），见「第三方 AI 品牌 logo」一节；**只允许深引单图标组件**（`@lobehub/icons/es/<Icon>/components/Mono` / `Color`），禁止整包 `import … from "@lobehub/icons"`——主入口会把 @lobehub/ui、lucide-react 等 peer 一并拉进依赖图。
-- `@xterm/addon-fit`（devDep，渲染层构建期打包）：xterm 终端的容器尺寸自适应插件，与 `@xterm/xterm` 配套使用（仅中央工作区底部的终端面板）。
+- `@xterm/addon-fit`（devDep，渲染层构建期打包）：xterm 终端的容器尺寸自适应插件，与 `@xterm/xterm` 配套使用（底部面板与右侧栏共享的独立终端）。
+- `@xterm/addon-web-links`（devDep，渲染层构建期打包）：底部面板与右侧栏终端的 HTTP(S) 地址识别，支持缓冲区自动换行；点击复用会话流的链接操作浮层，由用户选择侧栏浏览器或系统浏览器。终端 OSC 8 网页超链接使用同一入口，禁止插件自行打开新窗口。
 - `react-markdown` + `remark-gfm`（devDep，渲染层构建期打包）：会话区 AI 回复的 Markdown 文档流渲染（GFM 表格/任务列表/删除线）。
 - `remark-math` + `katex` + `@types/katex`（devDep，渲染层构建期打包）：共享 Markdown 内核解析数学公式；KaTeX 引擎、样式与本地字体按需加载，禁用可信 HTML / 外部资源命令，公式不经过代码高亮或文件路径识别。
 - `remark-breaks`（devDep，渲染层构建期打包）：会话正文与思考流的软换行渲染为 `<br>`（模型输出的单换行是段内换行语义）；仅 `MarkdownDoc` 的 `breaks` surface 使用，文件面板预览与 ExtensionView 不开。
@@ -151,7 +152,8 @@ import { Play } from "@phosphor-icons/react";
 - 主/渲染通信一律使用 `ipcMain.handle` / `ipcRenderer.invoke`（请求-响应）或 `webContents.send`（主进程推送，如终端流式输出）。
 - IPC channel 命名：`"pidesk:<域>:<动作>"`，如 `"pidesk:session:start"`、`"pidesk:session:output"`。
 - **返回值统一信封**：请求-响应类 handler 一律返回 `{ ok: true, data }` 或 `{ ok: false, error: string }`，渲染层通过统一工具函数（如 `unwrap()`）解包，禁止 handler 直接 throw 或返回裸值。
-- **终端流式输出消息格式固定（仅中央工作区底部的终端面板）**：主进程推送的消息为 `{ type: "data" | "exit" | "error", payload: string | number }`；多实例域（终端 Tab）在此基础上附加 `id` 字段以区分实例，渲染层按 `type` 分发，不得发明其他结构。面板可见性与终端进程生命周期是两个独立概念：隐藏面板不得 kill pty。
+- **终端流式输出消息格式固定（底部面板与右侧栏共享）**：主进程推送的消息为 `{ type: "data" | "exit" | "error", payload: string | number }`；多实例域（终端 Tab）在此基础上附加 `id` 字段以区分实例，渲染层按 `type` 分发，不得发明其他结构。面板可见性与终端进程生命周期是两个独立概念：隐藏面板不得 kill pty。
+- **两处终端共用一个工作区模型**：`terminalStore` 管理实例、页签、焦点窗格、分屏与一次性自动创建，`TerminalWorkspace` 供底部外壳和右侧栏复用。两处同时显示同一实例时，`terminalService` 按实例协调显示位置，共用字符网格，由最近操作的可见视图决定 pty 尺寸；只有该视图应答实时终端查询，历史回放不应答。隐藏或卸载视图仅注销显示位置，关闭终端页签才销毁进程。
 - **会话推送消息格式固定（中央会话区）**：主进程推送的消息为 `{ sessionId, type: "event" | "eventBatch" | "exit" | "error", payload }`（多实例并行：对齐终端条款，**必带** `sessionId`）；`event` 时 `payload` 为单条 pi RPC 事件对象，`eventBatch` 时为约 32ms 合批后的事件数组（边界事件仍走单条 `event` 并立即 flush）；事件经白名单转发，类型见 `src/shared/ipc.ts`，渲染层按 `sessionId` 路由到对应会话桶，不得发明其他结构。同 `sessionFile` 至多一个存活进程；切换 active / 隐藏不 kill，手动结束入口为侧栏行菜单「结束进程」与设置 →「存活会话」；设置入口仅允许结束空闲实例，必须二次确认，并经 `SESSION_IPC.disposeIdle` 在主进程复核 RPC 状态与进程身份，保留会话历史及后台项目进程。
 - **扩展 UI 子协议是独立域（`pidesk:sessionUi:*`）**：pi RPC 的第四个记录族 `extension_ui_request`
   **不进会话事件白名单**，必须在 `handleProtocolLine` 里先于白名单分流给

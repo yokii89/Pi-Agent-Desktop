@@ -6,17 +6,27 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
 } from "react";
+import { t } from "../../shared/i18n";
 import { terminalService } from "../services/terminalService";
 import {
   INITIAL_PANE_STATE,
   pickSplitPartner,
+  type TerminalPaneAction,
   type TerminalSplitDirection,
   type TerminalTab,
   terminalPaneReducer,
 } from "./terminalPanes";
 
+export type TerminalSurface = "bottom" | "sidebar";
+
 interface TerminalStoreValue {
+  /** 最近操作的显示位置，避免共享页签变化时两处同时抢键盘焦点。 */
+  focusedSurface: TerminalSurface;
+  focusSurface: (surface: TerminalSurface) => void;
+  /** 整个工作区仅自动初始化一次，两处同时展开也只创建一个 pty。 */
+  ensureInitialized: (cwd?: string) => void;
   tabs: TerminalTab[];
   activeTabId: string | null;
   activeTab: TerminalTab | null;
@@ -44,24 +54,37 @@ const TerminalStoreContext = createContext<TerminalStoreValue | null>(null);
 
 export const MAX_TERMINAL_TABS = 4;
 
-/** 底部终端 Tab 状态。每个 Tab 对应主进程一个 node-pty 实例（docs/design/03 §4）。 */
+/** 底部面板与右侧栏共用的终端状态，每个 Tab 对应主进程一个 node-pty 实例。 */
 export function TerminalProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(terminalPaneReducer, INITIAL_PANE_STATE);
+  const [state, rawDispatch] = useReducer(terminalPaneReducer, INITIAL_PANE_STATE);
   const stateRef = useRef(state);
-  stateRef.current = state;
+  const dispatch = useCallback((action: TerminalPaneAction) => {
+    // 异步创建尚未触发 React 提交时，下一次创建也要看到已登记的实例。
+    stateRef.current = terminalPaneReducer(stateRef.current, action);
+    rawDispatch(action);
+  }, []);
+  const [focusedSurface, focusSurface] = useState<TerminalSurface>("bottom");
+  const initializedRef = useRef(false);
+  const pendingCreates = useRef(0);
   // 标题序号只增不减，避免关闭中间 Tab 后标题重复
   const titleSeqRef = useRef(0);
 
   /** 新建 pty 并登记 Tab；install=false 时只入列，落位交给后续的 splitEntered。 */
   const addTab = useCallback(
     async (cwd: string | undefined, install: boolean): Promise<TerminalTab | null> => {
-      if (stateRef.current.tabs.length >= MAX_TERMINAL_TABS) return null;
-      const id = await terminalService.create(cwd);
+      if (stateRef.current.tabs.length + pendingCreates.current >= MAX_TERMINAL_TABS) return null;
+      pendingCreates.current++;
+      let id: string | null;
+      try {
+        id = await terminalService.create(cwd);
+      } finally {
+        pendingCreates.current--;
+      }
       if (!id) return null;
       const n = ++titleSeqRef.current;
       const tab: TerminalTab = {
         id,
-        title: n === 1 ? "终端" : `终端 ${n}`,
+        title: n === 1 ? t("panels.terminal.title") : `${t("panels.terminal.title")} ${n}`,
         cwd,
       };
       // create 期间用户可能已关掉其它 Tab，reducer 基于最新列表追加
@@ -72,7 +95,18 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       );
       return tab;
     },
-    [],
+    [dispatch],
+  );
+
+  const ensureInitialized = useCallback(
+    (cwd?: string): void => {
+      if (initializedRef.current) return;
+      initializedRef.current = true;
+      if (stateRef.current.tabs.length === 0 && pendingCreates.current === 0) {
+        void addTab(cwd, true);
+      }
+    },
+    [addTab],
   );
 
   const createTab = useCallback(
@@ -80,24 +114,36 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     [addTab],
   );
 
-  const closeTab = useCallback((id: string) => {
-    terminalService.dispose(id);
-    dispatch({ type: "tabClosed", id });
-  }, []);
+  const closeTab = useCallback(
+    (id: string) => {
+      terminalService.dispose(id);
+      dispatch({ type: "tabClosed", id });
+    },
+    [dispatch],
+  );
 
-  const renameTab = useCallback((id: string, title: string) => {
-    const next = title.trim();
-    if (!next) return;
-    dispatch({ type: "tabRenamed", id, title: next });
-  }, []);
+  const renameTab = useCallback(
+    (id: string, title: string) => {
+      const next = title.trim();
+      if (!next) return;
+      dispatch({ type: "tabRenamed", id, title: next });
+    },
+    [dispatch],
+  );
 
-  const setActiveTab = useCallback((id: string) => {
-    dispatch({ type: "tabActivated", id });
-  }, []);
+  const setActiveTab = useCallback(
+    (id: string) => {
+      dispatch({ type: "tabActivated", id });
+    },
+    [dispatch],
+  );
 
-  const focusPane = useCallback((index: number) => {
-    dispatch({ type: "paneFocused", index });
-  }, []);
+  const focusPane = useCallback(
+    (index: number) => {
+      dispatch({ type: "paneFocused", index });
+    },
+    [dispatch],
+  );
 
   const toggleSplit = useCallback(
     async (direction: TerminalSplitDirection, cwd?: string): Promise<void> => {
@@ -120,12 +166,15 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       const tab = await addTab(cwd, false);
       if (tab) dispatch({ type: "splitEntered", direction, secondary: tab.id });
     },
-    [addTab],
+    [addTab, dispatch],
   );
 
   const value = useMemo<TerminalStoreValue>(() => {
     const activeTabId = state.panes[state.focusedPane] ?? null;
     return {
+      focusedSurface,
+      focusSurface,
+      ensureInitialized,
       tabs: state.tabs,
       activeTabId,
       activeTab: state.tabs.find((tab) => tab.id === activeTabId) ?? null,
@@ -139,7 +188,17 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       toggleSplit,
       focusPane,
     };
-  }, [state, createTab, closeTab, renameTab, setActiveTab, toggleSplit, focusPane]);
+  }, [
+    state,
+    focusedSurface,
+    ensureInitialized,
+    createTab,
+    closeTab,
+    renameTab,
+    setActiveTab,
+    toggleSplit,
+    focusPane,
+  ]);
 
   return <TerminalStoreContext.Provider value={value}>{children}</TerminalStoreContext.Provider>;
 }

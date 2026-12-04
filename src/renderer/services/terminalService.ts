@@ -1,6 +1,7 @@
 import type { TerminalPushMessage } from "../../shared/ipc";
 import { unwrap } from "./ipc";
 import { pideskApi } from "./pideskApi";
+import { type TerminalViewport, TerminalViewports } from "./terminalViewports";
 
 /** 单终端实例积压缓冲上限（字符数）。 */
 const MAX_BACKLOG_CHARS = 512 * 1024;
@@ -8,6 +9,7 @@ const MAX_BACKLOG_CHARS = 512 * 1024;
 const backlogs = new Map<string, string>();
 const dataListeners = new Map<string, Set<(chunk: string) => void>>();
 const exitListeners = new Map<string, Set<(exitCode: number) => void>>();
+const viewports = new Map<string, TerminalViewports>();
 let bound = false;
 
 function ensureBound(): void {
@@ -25,15 +27,17 @@ function ensureBound(): void {
       backlogs.delete(id);
       dataListeners.delete(id);
       exitListeners.delete(id);
+      viewports.delete(id);
     }
   });
 }
 
-/** 独立终端实例（底部面板，每 Tab 一个 pty）。 */
+/** 底部面板与右侧栏共用的独立终端实例（每 Tab 一个 pty）。 */
 export const terminalService = {
   create(cwd?: string): Promise<string | null> {
     const api = pideskApi();
     if (!api) return Promise.resolve(null);
+    ensureBound();
     return unwrap(api.terminal.create({ cwd })).catch(() => null);
   },
   write(id: string, data: string): void {
@@ -49,7 +53,17 @@ export const terminalService = {
     backlogs.delete(id);
     dataListeners.delete(id);
     exitListeners.delete(id);
+    viewports.delete(id);
     api?.terminal.dispose(id).catch(() => {});
+  },
+  /** 挂载共享终端视图；dispose 仅注销显示位置，不销毁 pty 或输出缓冲。 */
+  connectViewport(id: string, apply: (cols: number, rows: number) => void): TerminalViewport {
+    let coordinator = viewports.get(id);
+    if (!coordinator) {
+      coordinator = new TerminalViewports((cols, rows) => terminalService.resize(id, cols, rows));
+      viewports.set(id, coordinator);
+    }
+    return coordinator.connect(apply);
   },
   /** 订阅指定实例的数据 chunk。 */
   subscribeData(id: string, callback: (chunk: string) => void): () => void {
