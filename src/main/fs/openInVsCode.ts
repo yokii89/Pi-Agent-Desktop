@@ -47,10 +47,15 @@ function findCodeOnPath(): Promise<string | null> {
 
 function spawnDetached(command: string, target: string): Promise<void> {
   return new Promise((resolve, reject) => {
+    // Electron 启动器会把此变量转交给 Code.exe，令 GUI 误按 Node 脚本模式运行。
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
     const child = spawn(command, [target], {
       detached: true,
       stdio: "ignore",
-      windowsHide: true,
+      // Windows 会套用隐藏启动信息给 GUI 的首次窗口，导致工作区打开在后台且不可见。
+      windowsHide: false,
+      env,
     });
     child.once("error", reject);
     child.once("spawn", () => {

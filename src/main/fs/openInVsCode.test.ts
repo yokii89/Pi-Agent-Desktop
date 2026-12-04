@@ -1,4 +1,4 @@
-import type { ExecFileOptions } from "node:child_process";
+import type { ChildProcess, ExecFileOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -6,6 +6,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../shared/i18n";
 import { openInVsCode } from "./openInVsCode";
+
+const nativeVsCodeExe =
+  process.env.PIDESK_VSCODE_EXE ??
+  path.join(process.env.LOCALAPPDATA ?? "", "Programs/Microsoft VS Code/Code.exe");
 
 const processes = vi.hoisted(() => ({
   execFile:
@@ -80,10 +84,23 @@ describe("VS Code workspace opening", () => {
     expect(processes.spawn).toHaveBeenCalledWith(exe, [target], {
       detached: true,
       stdio: "ignore",
-      windowsHide: true,
+      windowsHide: false,
+      env: expect.objectContaining({}),
     });
     expect(child.unref).toHaveBeenCalledOnce();
     expect(processes.execFile).not.toHaveBeenCalled();
+  });
+
+  it("does not inherit Node execution mode when opening the GUI", async () => {
+    await executable(
+      path.join(process.env.LOCALAPPDATA ?? "", "Programs/Microsoft VS Code/Code.exe"),
+    );
+    vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
+    await openInVsCode(target);
+    const options = processes.spawn.mock.calls[0]?.[2];
+    expect(options.env).toBeDefined();
+    expect(options.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    expect(process.env.ELECTRON_RUN_AS_NODE).toBe("1");
   });
 
   it("finds a system installation after skipping a directory named Code.exe", async () => {
@@ -151,6 +168,104 @@ describe("VS Code workspace opening", () => {
     await rejected;
     expect(processes.spawn).not.toHaveBeenCalled();
   });
+
+  // 使用独立配置并短暂显示本机 VS Code：PIDESK_VSCODE_INTEGRATION=1 pnpm exec vitest run --config src/main/vitest.config.ts fs/openInVsCode.test.ts
+  it
+    .skipIf(process.platform !== "win32" || process.env.PIDESK_VSCODE_INTEGRATION !== "1")
+    .each([undefined, "1"])(
+    "opens a visible VS Code window with inherited Node mode %s",
+    async (nodeMode) => {
+      onPath(nativeVsCodeExe);
+      vi.stubEnv("ELECTRON_RUN_AS_NODE", nodeMode);
+      const actual =
+        await vi.importActual<typeof import("node:child_process")>("node:child_process");
+      let nativeChild: ChildProcess | undefined;
+      let exited: Promise<number | null> | undefined;
+      processes.spawn.mockImplementation((command, args, options) => {
+        nativeChild = actual.spawn(
+          command,
+          [
+            "--user-data-dir",
+            path.join(root, "profile"),
+            "--extensions-dir",
+            path.join(root, "extensions"),
+            "--disable-extensions",
+            "--skip-welcome",
+            "--skip-release-notes",
+            "--new-window",
+            ...args,
+          ],
+          { ...options, timeout: 12000 },
+        );
+        exited = new Promise((resolve) => {
+          nativeChild?.once("error", () => resolve(-1));
+          nativeChild?.once("exit", (code) => resolve(code));
+        });
+        return nativeChild;
+      });
+      try {
+        await openInVsCode(target);
+        // Electron 的 isVisible() 不一定反映 Windows 启动参数造成的隐藏，直接核对系统窗口。
+        const probe = `Add-Type -TypeDefinition @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public class PiDeskVisibility {
+ public delegate bool Callback(IntPtr window, IntPtr parameter);
+ [DllImport("user32.dll")] public static extern bool EnumWindows(Callback callback, IntPtr parameter);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+ [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+ [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+ [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+}
+"@
+$windows = New-Object System.Collections.Generic.List[object]
+[PiDeskVisibility]::EnumWindows({ param($handle, $parameter)
+ [uint32]$owner = 0
+ [void][PiDeskVisibility]::GetWindowThreadProcessId($handle, [ref]$owner)
+ if ($owner -eq ${nativeChild?.pid}) {
+  $text = New-Object System.Text.StringBuilder 1024
+  [void][PiDeskVisibility]::GetWindowText($handle, $text, 1024)
+  if ($text.ToString().Contains('${path.basename(target).replaceAll("'", "''")}')) {
+   $windows.Add([PSCustomObject]@{ title=$text.ToString(); visible=[PiDeskVisibility]::IsWindowVisible($handle) })
+   [void][PiDeskVisibility]::PostMessage($handle, 16, [IntPtr]::Zero, [IntPtr]::Zero)
+  }
+ }
+ return $true
+}, [IntPtr]::Zero) | Out-Null
+ConvertTo-Json -InputObject @($windows.ToArray()) -Compress`;
+        let windows: unknown;
+        await vi.waitFor(
+          async () => {
+            windows = await new Promise<unknown>((resolve, reject) => {
+              actual.execFile(
+                "powershell.exe",
+                ["-NoProfile", "-NonInteractive", "-Command", probe],
+                { windowsHide: true, encoding: "utf8", timeout: 5000 },
+                (error, stdout) => {
+                  if (error) reject(error);
+                  else {
+                    try {
+                      resolve(JSON.parse(stdout));
+                    } catch (parseError) {
+                      reject(parseError);
+                    }
+                  }
+                },
+              );
+            });
+            expect(windows).toEqual(
+              expect.arrayContaining([expect.objectContaining({ title: expect.any(String) })]),
+            );
+          },
+          { timeout: 10000, interval: 250 },
+        );
+        await expect(exited).resolves.toBe(0);
+        expect(windows).toEqual([expect.objectContaining({ visible: true })]);
+      } finally {
+        if (nativeChild && nativeChild.exitCode === null) nativeChild.kill();
+      }
+    },
+    20000,
+  );
 
   it.skipIf(process.platform !== "win32")(
     "passes literal percent, ampersand, exclamation and Unicode paths through real cmd.exe",
