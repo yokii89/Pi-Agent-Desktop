@@ -1,5 +1,5 @@
 import { ipcMain } from "electron";
-import type { IpcResult, TerminalCreateRequest } from "../../shared/ipc";
+import type { IpcResult, TerminalCreateRequest, TerminalCreateResult } from "../../shared/ipc";
 import { TERMINAL_IPC } from "../../shared/ipc";
 import { envelope, envelopeAsync } from "../ipc/envelope";
 import { createTerminal, disposeTerminal, resizeTerminal, writeTerminal } from "./terminal";
@@ -8,7 +8,7 @@ import { createTerminal, disposeTerminal, resizeTerminal, writeTerminal } from "
 export function registerTerminalIpc(): void {
   ipcMain.handle(
     TERMINAL_IPC.create,
-    (_event, req: TerminalCreateRequest): Promise<IpcResult<string>> =>
+    (_event, req: TerminalCreateRequest): Promise<IpcResult<TerminalCreateResult>> =>
       envelopeAsync(async () => createTerminal(req?.cwd)),
   );
 

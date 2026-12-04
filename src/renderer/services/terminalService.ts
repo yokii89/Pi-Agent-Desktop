@@ -1,12 +1,21 @@
-import type { TerminalPushMessage } from "../../shared/ipc";
+import type { TerminalPushMessage, TerminalWindowsPty } from "../../shared/ipc";
 import { unwrap } from "./ipc";
 import { pideskApi } from "./pideskApi";
+import { TerminalHistory, type TerminalReplay } from "./terminalHistory";
 import { type TerminalViewport, TerminalViewports } from "./terminalViewports";
 
-/** 单终端实例积压缓冲上限（字符数）。 */
-const MAX_BACKLOG_CHARS = 512 * 1024;
+const histories = new Map<string, TerminalHistory>();
+const windowsPtys = new Map<string, TerminalWindowsPty>();
 
-const backlogs = new Map<string, string>();
+function historyFor(id: string): TerminalHistory {
+  let history = histories.get(id);
+  if (!history) {
+    history = new TerminalHistory();
+    histories.set(id, history);
+  }
+  return history;
+}
+
 const dataListeners = new Map<string, Set<(chunk: string) => void>>();
 const exitListeners = new Map<string, Set<(exitCode: number) => void>>();
 const viewports = new Map<string, TerminalViewports>();
@@ -19,12 +28,12 @@ function ensureBound(): void {
   api.terminal.onOutput((message: TerminalPushMessage) => {
     const { id, type, payload } = message;
     if (type === "data" && typeof payload === "string") {
-      const previous = backlogs.get(id) ?? "";
-      backlogs.set(id, (previous + payload).slice(-MAX_BACKLOG_CHARS));
+      historyFor(id).append(payload);
       for (const listener of dataListeners.get(id) ?? []) listener(payload);
     } else if (type === "exit") {
       for (const listener of exitListeners.get(id) ?? []) listener(Number(payload));
-      backlogs.delete(id);
+      histories.delete(id);
+      windowsPtys.delete(id);
       dataListeners.delete(id);
       exitListeners.delete(id);
       viewports.delete(id);
@@ -38,19 +47,26 @@ export const terminalService = {
     const api = pideskApi();
     if (!api) return Promise.resolve(null);
     ensureBound();
-    return unwrap(api.terminal.create({ cwd })).catch(() => null);
+    return unwrap(api.terminal.create({ cwd }))
+      .then(({ id, windowsPty }) => {
+        if (windowsPty) windowsPtys.set(id, windowsPty);
+        return id;
+      })
+      .catch(() => null);
   },
   write(id: string, data: string): void {
     const api = pideskApi();
     api?.terminal.input(id, data).catch(() => {});
   },
   resize(id: string, cols: number, rows: number): void {
+    historyFor(id).resize(cols, rows);
     const api = pideskApi();
     api?.terminal.resize(id, cols, rows).catch(() => {});
   },
   dispose(id: string): void {
     const api = pideskApi();
-    backlogs.delete(id);
+    histories.delete(id);
+    windowsPtys.delete(id);
     dataListeners.delete(id);
     exitListeners.delete(id);
     viewports.delete(id);
@@ -87,9 +103,22 @@ export const terminalService = {
     listeners.add(callback);
     return () => listeners.delete(callback);
   },
-  /** 指定实例的积压输出（挂载 xterm 时回放）。 */
+  /** 指定实例保留的原始输出；视图恢复应使用包含尺寸变化的 getReplay。 */
   peekBacklog(id: string): string {
     ensureBound();
-    return backlogs.get(id) ?? "";
+    return historyFor(id)
+      .snapshot()
+      .events.filter((event) => event.type === "data")
+      .map((event) => event.data)
+      .join("");
+  },
+  /** 回放包含原始字符网格，不能在当前面板尺寸下重放全部控制序列。 */
+  getReplay(id: string): TerminalReplay {
+    ensureBound();
+    return historyFor(id).snapshot();
+  },
+  /** 同一实例的所有显示位置使用主进程确认的 Windows PTY 配置。 */
+  getWindowsPty(id: string): TerminalWindowsPty | undefined {
+    return windowsPtys.get(id);
   },
 };

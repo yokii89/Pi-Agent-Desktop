@@ -344,7 +344,8 @@ export function TerminalWorkspace({ surface, visible, onHide }: TerminalWorkspac
                         subscribeData={(callback) =>
                           terminalService.subscribeData(tab.id, callback)
                         }
-                        backlog={() => terminalService.peekBacklog(tab.id)}
+                        replay={() => terminalService.getReplay(tab.id)}
+                        windowsPty={terminalService.getWindowsPty(tab.id)}
                         onData={(data) => terminalService.write(tab.id, data)}
                         visible={visible}
                         connectViewport={(apply) => terminalService.connectViewport(tab.id, apply)}

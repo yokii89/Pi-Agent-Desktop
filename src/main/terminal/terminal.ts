@@ -4,12 +4,13 @@ import path from "node:path";
 import { app } from "electron";
 import type { IPty } from "node-pty";
 import { spawn } from "node-pty";
-import type { TerminalPushMessage } from "../../shared/ipc";
-import { TERMINAL_IPC } from "../../shared/ipc";
+import type { TerminalCreateResult, TerminalPushMessage } from "../../shared/ipc";
+import { INITIAL_TERMINAL_SIZE, TERMINAL_IPC } from "../../shared/ipc";
 import { resolveBashForTerminal } from "../session/piShell";
 import { getSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import { buildPowerShellCommand, ensureBashInputrc } from "./completionInit";
+import { resolveTerminalWindowsPty } from "./terminalRuntime";
 
 interface TerminalEntry {
   pty: IPty;
@@ -85,9 +86,10 @@ function resolveShell(): ShellLaunch {
   return powershell();
 }
 
-/** 新建终端实例，返回实例 id。cwd 不存在时回落到用户主目录。 */
-export function createTerminal(cwd?: string): string {
+/** 新建终端并返回实例 id 与 PTY 配置；cwd 不存在时回落到用户主目录。 */
+export function createTerminal(cwd?: string): TerminalCreateResult {
   const id = `term-${++terminalSeq}`;
+  const windowsPty = resolveTerminalWindowsPty(process.platform, os.release());
   const shell = resolveShell();
   const workdir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
   // 回退提示要在 pty 数据之前送达，否则用户看不到开头的那行说明
@@ -96,8 +98,8 @@ export function createTerminal(cwd?: string): string {
   }
   const pty = spawn(shell.file, shell.args, {
     name: "xterm-256color",
-    cols: 80,
-    rows: 24,
+    ...INITIAL_TERMINAL_SIZE,
+    useConpty: windowsPty?.backend === "conpty",
     cwd: workdir,
     env: { ...(process.env as Record<string, string>), ...shell.env },
   });
@@ -117,7 +119,7 @@ export function createTerminal(cwd?: string): string {
     push({ id, type: "exit", payload: exitCode });
   });
   terminals.set(id, entry);
-  return id;
+  return { id, windowsPty };
 }
 
 export function writeTerminal(id: string, data: string): void {

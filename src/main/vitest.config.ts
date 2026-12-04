@@ -20,6 +20,7 @@ export default defineConfig({
       "browser/**/*.test.ts",
       "clipboard/**/*.test.ts",
       "session/**/*.test.ts",
+      "terminal/**/*.test.ts",
       "proc/**/*.test.ts",
       "extension/**/*.test.ts",
       "favicon/**/*.test.ts",

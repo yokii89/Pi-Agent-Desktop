@@ -130,6 +130,7 @@ import type {
   StylePatchRequest,
   StylePatchResult,
   TerminalCreateRequest,
+  TerminalCreateResult,
   TerminalPushMessage,
 } from "../shared/ipc";
 import type {
@@ -315,7 +316,7 @@ export interface PideskGlobalApi {
     onOutput(callback: (message: ProcOutputPushMessage) => void): () => void;
   };
   terminal: {
-    create(req: TerminalCreateRequest): Promise<IpcResult<string>>;
+    create(req: TerminalCreateRequest): Promise<IpcResult<TerminalCreateResult>>;
     input(id: string, data: string): Promise<IpcResult<null>>;
     resize(id: string, cols: number, rows: number): Promise<IpcResult<null>>;
     dispose(id: string): Promise<IpcResult<null>>;

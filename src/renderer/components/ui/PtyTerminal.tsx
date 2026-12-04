@@ -2,7 +2,10 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import type { TerminalWindowsPty } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
+import type { TerminalReplay } from "../../services/terminalHistory";
+import { TerminalPlayback } from "../../services/terminalPlayback";
 import type { TerminalViewport } from "../../services/terminalViewports";
 import { useUiStore } from "../../stores/uiStore";
 import { copyTextToClipboard } from "../../utils/clipboard";
@@ -18,8 +21,9 @@ import styles from "./PtyTerminal.module.css";
 interface PtyTerminalProps {
   /** 订阅该 pty 的数据 chunk。 */
   subscribeData: (callback: (chunk: string) => void) => () => void;
-  /** 取挂载时刻的积压输出（与订阅同帧取值，事件循环保证无竞态）。 */
-  backlog: () => string;
+  /** 挂载时按原始网格和尺寸变化回放；与订阅同帧取值。 */
+  replay: () => TerminalReplay;
+  windowsPty?: TerminalWindowsPty;
   onData: (data: string) => void;
   connectViewport: (apply: (cols: number, rows: number) => void) => TerminalViewport;
   visible: boolean;
@@ -39,7 +43,8 @@ export interface PtyTerminalHandle {
  */
 export function PtyTerminal({
   subscribeData,
-  backlog,
+  replay,
+  windowsPty,
   onData,
   connectViewport,
   visible,
@@ -88,6 +93,7 @@ export function PtyTerminal({
       fontSize: 13,
       cursorBlink: true,
       scrollback: 5000,
+      windowsPty,
       theme: readTerminalTheme(),
     });
     const fit = new FitAddon();
@@ -98,7 +104,8 @@ export function PtyTerminal({
     setSelectionSource(createTerminalSelectionSource(term, container));
     const links = createTerminalLinkSource(term);
     setLinkSource(links);
-    const viewport = connectViewport((cols, rows) => term.resize(cols, rows));
+    const playback = new TerminalPlayback(term, replay());
+    const viewport = connectViewport((cols, rows) => playback.resize(cols, rows));
     viewportRef.current = viewport;
     viewport.setVisible(visible);
     const unsubscribeTheme = subscribeTerminalTheme((theme) => {
@@ -115,13 +122,7 @@ export function PtyTerminal({
     fitNow();
 
     // 回放不向 shell 回答历史控制查询；实时输出只有当前操作的视图应答一次。
-    const buffered = backlog();
-    let replaying = buffered.length > 0;
-    if (buffered)
-      term.write(buffered, () => {
-        replaying = false;
-      });
-    const unsubscribe = subscribeData((chunk) => term.write(chunk));
+    const unsubscribe = subscribeData((chunk) => playback.write(chunk));
 
     // 剪贴板：桌面终端惯例走 Ctrl+Shift+C / Ctrl+Shift+V（Ctrl+C 归 SIGINT）。
     // 必须抢在 xterm 之前拦下：xterm 把 Ctrl 字母组合一律折成控制字符写进 pty，
@@ -153,7 +154,7 @@ export function PtyTerminal({
 
     // 用户键盘输入 → 上层写入 pty
     const dataDisposable = term.onData((data) => {
-      if (!replaying && viewport.isActive()) onData(data);
+      if (!playback.isReplaying() && viewport.isActive()) onData(data);
     });
     const activate = (): void => {
       fitNow();
@@ -173,6 +174,7 @@ export function PtyTerminal({
       unsubscribe();
       dataDisposable.dispose();
       links.dispose();
+      playback.dispose();
       term.dispose();
       termRef.current = null;
     };

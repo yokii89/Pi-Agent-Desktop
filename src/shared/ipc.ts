@@ -1537,6 +1537,20 @@ export const TERMINAL_IPC = {
   output: "pidesk:terminal:output",
 } as const;
 
+/** The pty and every terminal view start with the same character grid. */
+export const INITIAL_TERMINAL_SIZE = { cols: 80, rows: 24 } as const;
+
+export interface TerminalWindowsPty {
+  backend: "conpty" | "winpty";
+  buildNumber: number;
+}
+
+export interface TerminalCreateResult {
+  id: string;
+  /** Present only for Windows terminals; controls xterm's ConPTY resize behavior. */
+  windowsPty?: TerminalWindowsPty;
+}
+
 export interface TerminalCreateRequest {
   /** 终端工作目录；缺省时落到用户主目录。 */
   cwd?: string;

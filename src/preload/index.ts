@@ -136,6 +136,7 @@ import type {
   StylePatchRequest,
   StylePatchResult,
   TerminalCreateRequest,
+  TerminalCreateResult,
   TerminalPushMessage,
 } from "../shared/ipc";
 import {
@@ -520,7 +521,7 @@ contextBridge.exposeInMainWorld("pidesk", {
   },
 
   terminal: {
-    create: (req: TerminalCreateRequest): Promise<IpcResult<string>> =>
+    create: (req: TerminalCreateRequest): Promise<IpcResult<TerminalCreateResult>> =>
       ipcRenderer.invoke(TERMINAL_IPC.create, req),
     input: (id: string, data: string): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(TERMINAL_IPC.input, { id, data }),
