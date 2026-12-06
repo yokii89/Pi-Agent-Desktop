@@ -63,6 +63,9 @@ MUI 侧栏图控件；保留 `nsis.installerSidebar` / `nsis.uninstallerSidebar`
 进度条建立层级，当前文件操作放在进度条下方，长文本仅视觉省略，保留完整原生文字。
 底部详情按钮可反复展开、收起浅灰圆角区域内的原生日志；列宽按实际条目内容调整，新增日志只测量
 该条目，DPI 重排时重建宽度缓存，短日志不预留横向滚动，长路径仍可横向查看。
+app-builder-lib 默认在非静默安装段执行 `SetDetailsPrint none`，会让详情控件始终没有条目；
+`patches/app-builder-lib@26.15.3.patch` 将其改为 `both`，同时保留当前文件状态与详情列表。升级
+app-builder-lib 时必须复核此行为并更新补丁，使用无副作用预览 EXE 验证详情中确实有安装日志。
 MUI 通过 `IfAbort` 设置本地化失败标题后，helper 才显示中断状态、自动展开日志，并将原生退出按钮
 呈现为右侧「关闭」主操作，百分比与进度条同步使用错误色；不根据按钮启用状态或百分比推测安装结果。
 安装失败时仍展示 NSIS 启用的退出操作。卸载在 `customUnInit` 中按 builder 保留于 `$OUTDIR` 的

@@ -72,6 +72,7 @@ PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户�
 
 - `build/installer/` 的 `titlebar.cpp`、`wizard.cpp`、`controls.cpp` / `ui.h` / `titlebar.def` 是 NSIS 安装/卸载程序的唯一原生代码例外：由 `scripts/build-installer-helper.ps1` 用本机安装的 Visual Studio C++ x86 工具链静态编译为临时 UI helper，负责非客户区标题栏、560×400 逻辑像素布局及原生控件的安装器配色。控件保留 Windows 类、焦点、键盘和可访问性语义；提权盾牌用系统图标，完成勾为原生状态装饰。只加载于 NSIS 安装器进程，不进入 PiDesk 应用，不引入运行时 DLL。打包入口 `pnpm dist` 会自动构建它。维护此 helper 时必须在无副作用预览 EXE 中检查双语页面、标题栏交互、详情折叠、实际进度、启动勾选、错误退出及升级跳页；不要改成应用依赖或额外运行时安装项。
 
+- `patches/app-builder-lib@26.15.3.patch` 保留非静默 NSIS 安装的日志列表与当前文件状态；electron-builder 升级后须复核并同步更新该补丁，避免「详细信息」再次为空。
 - `qrcode`、`@types/qrcode`（devDep，渲染层构建期）：手机配对邀请二维码本地生成；二维码秘密只在内存，不进入 URL、日志、剪贴板或持久设置。
 - `src/shared/remote/` 作为 `@pidesk/remote-protocol` 零依赖源码包供相邻 Pi-Mobile 工程链接；桌面继续相对导入并由现有 tsc 编译，无新增主进程外部依赖。
 - `ws`（runtime，主进程）与 `@types/ws`（dev）：v2 WSS 握手携带账号认证头，禁止重定向与压缩，限制帧大小。Auth0 PKCE 会话由主进程管理；access/refresh token 经 Electron `safeStorage` 加密保存，渲染进程只看到账号显示信息和登录阶段，不接触令牌、授权 URL 或 PKCE 材料。
