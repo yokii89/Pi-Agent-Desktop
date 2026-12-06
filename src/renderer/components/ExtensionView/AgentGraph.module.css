@@ -28,13 +28,13 @@
   color: var(--color-text-muted);
 }
 .canvasLevelNumber {
-  font: calc(var(--font-size-sm) - 2px) var(--font-family-mono);
+  font: calc(var(--font-size-sm) - 2px) var(--font-family-ui);
   color: var(--color-accent-fg);
 }
 .canvasLevelCount {
   margin-left: auto;
   color: var(--color-text-muted);
-  font: calc(var(--font-size-sm) - 2px) var(--font-family-mono);
+  font: calc(var(--font-size-sm) - 2px) var(--font-family-ui);
 }
 .canvasViewport {
   overscroll-behavior: contain;
@@ -266,8 +266,7 @@
   justify-content: space-between;
   gap: var(--spacing-sm);
   color: var(--color-text-muted);
-  font: calc(var(--font-size-sm) - 2px) var(--font-family-mono);
-  letter-spacing: 0.1em;
+  font: calc(var(--font-size-sm) - 2px) var(--font-family-ui);
   margin-bottom: var(--spacing-sm);
 }
 .canvasCard > strong {
@@ -298,7 +297,7 @@
 }
 .canvasCardFooter > span:last-child {
   color: var(--color-text-muted);
-  font: calc(var(--font-size-sm) - 2px) var(--font-family-mono);
+  font: calc(var(--font-size-sm) - 2px) var(--font-family-ui);
 }
 .canvasCardFooter [data-agent-state] {
   font-size: calc(var(--font-size-sm) - 1px);
@@ -427,7 +426,7 @@
   border: 1px solid var(--color-border-strong);
   background: var(--color-bg-surface-solid);
   color: var(--color-text-muted);
-  font: calc(var(--font-size-sm) - 2px) var(--font-family-mono);
+  font: calc(var(--font-size-sm) - 2px) var(--font-family-ui);
 }
 .canvasBranchToggle:hover {
   color: var(--color-accent-fg);
@@ -538,7 +537,7 @@
 .zoom {
   min-width: 4em;
   color: var(--color-text-muted);
-  font: var(--font-size-sm) var(--font-family-mono);
+  font: var(--font-size-sm) var(--font-family-ui);
 }
 .graphHeading {
   flex-wrap: wrap;

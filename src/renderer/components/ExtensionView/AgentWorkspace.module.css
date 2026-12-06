@@ -138,7 +138,7 @@
   align-items: center;
   gap: var(--spacing-sm);
   font-weight: 600;
-  font-family: var(--font-family-mono);
+  font-family: var(--font-family-ui);
   font-size: var(--font-size-md);
   min-width: 0;
   overflow-wrap: anywhere;
