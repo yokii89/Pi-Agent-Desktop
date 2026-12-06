@@ -15,6 +15,7 @@ import { useUiStore } from "../../stores/uiStore";
 import { ReviewDiffCache } from "../../utils/reviewDiffCache";
 import { ROLLBACK_BLOCK_REASON_TEXT } from "../../utils/rollbackLastRound";
 import { FileDiffInline } from "../Review/FileDiffInline";
+import { ReviewCommentsPanel } from "../Review/ReviewCommentsPanel";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Segmented } from "../ui/Segmented";
 import { ChangeList } from "./ChangeList";
@@ -399,6 +400,7 @@ function ChangesPaneImpl() {
           )}
         </div>
       </div>
+      <ReviewCommentsPanel />
       <CommitBar
         message={message}
         writing={writing}

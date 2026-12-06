@@ -59,6 +59,8 @@ Real components, not iframe placeholders: a real terminal on node-pty, a real em
 
 Audio and video previews include seeking, volume and playback speed, and pause when the file panel is hidden. Playback depends on the file's codec; unavailable files retain a system-open action. Standalone `.mmd` and `.mermaid` files open as diagrams, with zoom, image copy and a source view for editing.
 
+In **Review**, comment on a single diff line or select several lines and right-click. Collect comments across files, edit them in the review footer, then choose **Add to composer** to append a batch with paths, original code and old/new line numbers. Changed or unverifiable code requires confirmation and carries a warning. Comments stay in memory for the current app run; adding them preserves your existing draft and leaves sending to you.
+
 Splitting reuses a terminal that is already running rather than starting another session, and hiding the panel never kills the pty — panes are a way of looking at terminals, not a way of killing them.
 
 ### pi's ecosystem, hosted in a panel

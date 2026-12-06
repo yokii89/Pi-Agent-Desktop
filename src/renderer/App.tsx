@@ -7,6 +7,7 @@ import { ExtensionsPage } from "./components/Extensions/ExtensionsPage";
 import { ExtensionViewHost } from "./components/ExtensionView/ExtensionViewHost";
 import { McpPage } from "./components/Mcp/McpPage";
 import { MobilePage } from "./components/Mobile/MobilePage";
+import { ReviewCommentEditorHost } from "./components/Review/ReviewCommentEditorHost";
 import { RollbackPromptHost } from "./components/Review/RollbackPromptHost";
 import { ReviewWindow } from "./components/ReviewWindow/ReviewWindow";
 import { ScheduledTasksPage } from "./components/ScheduledTasks/ScheduledTasksPage";
@@ -251,6 +252,7 @@ export function App() {
                     <SchedulerSessionBridge />
                     <ReviewProvider>
                       <RollbackPromptHost />
+                      <ReviewCommentEditorHost />
                       <TerminalProvider>
                         <SessionBrowserProvider>
                           <InspectorProvider>

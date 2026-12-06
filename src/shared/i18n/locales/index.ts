@@ -16,6 +16,7 @@ import { panelMessages } from "./panels";
 import { procMessages } from "./proc";
 import { remoteAccountMessages } from "./remoteAccount";
 import { remoteSettingsMessages } from "./remoteSettings";
+import { reviewCommentMessages } from "./reviewComments";
 import { scheduledMessages } from "./scheduled";
 import { sessionMessages } from "./session";
 import { settingsMessages } from "./settings";
@@ -31,6 +32,7 @@ const ALL_DEFS: MessageDefs = {
   ...settingsMessages,
   ...remoteSettingsMessages,
   ...remoteAccountMessages,
+  ...reviewCommentMessages,
   ...sidenavMessages,
   ...sessionMessages,
   ...panelMessages,

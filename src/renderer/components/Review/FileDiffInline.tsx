@@ -1,17 +1,42 @@
-import { CircleNotch, GitDiff, GitMerge } from "@phosphor-icons/react";
-import { type RefObject, useEffect, useState } from "react";
-import type { GitChange, GitFileDiff } from "../../../shared/ipc";
+import { ChatText, CircleNotch, GitDiff, GitMerge } from "@phosphor-icons/react";
+import { type RefObject, useCallback, useEffect, useState } from "react";
+import type { GitChange, GitDiffLine, GitFileDiff } from "../../../shared/ipc";
+import { useReviewCommentTarget } from "../../hooks/useReviewComments";
 import { useT } from "../../hooks/useT";
 import { gitService } from "../../services/gitService";
+import { reviewCommentDrafts } from "../../stores/reviewCommentDrafts";
+import { reviewCommentEditors } from "../../stores/reviewCommentEditors";
 import { useReviewStore } from "../../stores/reviewStore";
+import { useUiStore } from "../../stores/uiStore";
+import {
+  createReviewCommentSource,
+  REVIEW_COMMENT_EXCERPT_LIMIT,
+  REVIEW_COMMENT_LIMIT,
+  REVIEW_COMMENT_LINE_LIMIT,
+  reviewDiffFingerprint,
+} from "../../utils/reviewComments";
 import { type ReviewDiffCache, reviewDiffKey } from "../../utils/reviewDiffCache";
 import { DiffView } from "./DiffView";
 import styles from "./FileDiffInline.module.css";
 
 interface DiffState {
+  key: string;
   loading: boolean;
   diff: GitFileDiff | null;
   error: string | null;
+}
+
+/** 无变化的轮询保留正文身份，避免每次保鲜都撤掉正在操作的选区菜单。 */
+function loadedDiffState(current: DiffState, key: string, diff: GitFileDiff): DiffState {
+  if (
+    current.key === key &&
+    current.diff &&
+    !current.loading &&
+    !current.error &&
+    reviewDiffFingerprint(current.diff) === reviewDiffFingerprint(diff)
+  )
+    return current;
+  return { key, loading: false, diff, error: null };
 }
 
 function fileName(repoPath: string): string {
@@ -31,10 +56,18 @@ export function FileDiffInline({
 }) {
   const t = useT();
   const { cwd, repoRoot } = useReviewStore();
-  const [state, setState] = useState<DiffState>({ loading: false, diff: null, error: null });
+  const { scope } = useReviewCommentTarget();
+  const { showToast } = useUiStore();
+  const [state, setState] = useState<DiffState>({
+    key: "",
+    loading: false,
+    diff: null,
+    error: null,
+  });
+  const currentKey = cwd ? reviewDiffKey(repoRoot ?? cwd, change) : "";
   useEffect(() => {
     if (!cwd) {
-      setState({ loading: false, diff: null, error: null });
+      setState({ key: "", loading: false, diff: null, error: null });
       return;
     }
     // 普通文件轮询复用同一个键；请求令牌保证缓存和界面都只接收有效结果。
@@ -43,13 +76,10 @@ export function FileDiffInline({
     const request = diffCache.begin(key);
     const cached = diffCache.get(key);
     if (cached) {
-      setState(
-        cached.ok
-          ? { loading: false, diff: cached.diff, error: null }
-          : { loading: false, diff: null, error: cached.error },
-      );
+      if (cached.ok) setState((current) => loadedDiffState(current, key, cached.diff));
+      else setState({ key, loading: false, diff: null, error: cached.error });
     } else {
-      setState({ loading: true, diff: null, error: null });
+      setState({ key, loading: true, diff: null, error: null });
     }
     gitService
       .diff({
@@ -61,19 +91,48 @@ export function FileDiffInline({
       })
       .then((diff) => {
         if (request.settle({ ok: true, diff })) {
-          setState({ loading: false, diff, error: null });
+          setState((current) => loadedDiffState(current, key, diff));
         }
       })
       .catch((err) => {
         const message = err instanceof Error ? err.message : String(err);
         if (request.settle({ ok: false, error: message })) {
-          setState({ loading: false, diff: null, error: message });
+          setState({ key, loading: false, diff: null, error: message });
         }
       });
     return request.cancel;
   }, [change, cwd, cache, repoRoot]);
 
-  if (state.loading) {
+  const addComment = useCallback(
+    (lines: GitDiffLine[]): void => {
+      if (!scope || !cwd || !repoRoot || !state.diff || state.key !== currentKey) return;
+      const currentLines = new Set(state.diff.hunks.flatMap((hunk) => hunk.lines));
+      if (lines.some((line) => !currentLines.has(line))) {
+        showToast(t("ui.review.comments.selectionChanged"));
+        return;
+      }
+      if (reviewCommentDrafts.get(scope).length >= REVIEW_COMMENT_LIMIT) {
+        showToast(t("ui.review.comments.limit", { count: REVIEW_COMMENT_LIMIT }));
+        return;
+      }
+      if (
+        lines.length === 0 ||
+        lines.length > REVIEW_COMMENT_LINE_LIMIT ||
+        lines.reduce((size, line) => size + line.text.length + 2, 0) > REVIEW_COMMENT_EXCERPT_LIMIT
+      ) {
+        showToast(t("ui.review.comments.selectionTooLarge", { count: REVIEW_COMMENT_LINE_LIMIT }));
+        return;
+      }
+      reviewCommentEditors.open(
+        scope,
+        createReviewCommentSource(cwd, repoRoot, change, state.diff),
+        lines,
+      );
+    },
+    [scope, cwd, repoRoot, state, currentKey, change, showToast, t],
+  );
+
+  if (state.loading || state.key !== currentKey) {
     return (
       <div className={styles.wrap}>
         <div className={styles.notice}>
@@ -122,8 +181,16 @@ export function FileDiffInline({
   if (state.diff && state.diff.hunks.length > 0) {
     return (
       <div className={styles.wrap}>
+        <div className={styles.commentHint}>
+          <ChatText size={16} weight="regular" />
+          <span>{t("ui.review.comments.selectionHint")}</span>
+        </div>
         <div className={styles.scroll}>
-          <DiffView hunks={state.diff.hunks} filePath={change.path} />
+          <DiffView
+            hunks={state.diff.hunks}
+            filePath={change.path}
+            onComment={scope ? addComment : undefined}
+          />
         </div>
         {state.diff.truncated && <p className={styles.truncated}>{t("ui.review.truncated")}</p>}
       </div>

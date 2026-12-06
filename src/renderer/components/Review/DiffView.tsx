@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
-import type { GitDiffHunk } from "../../../shared/ipc";
+import { ChatText } from "@phosphor-icons/react";
+import { memo, useEffect, useRef, useState } from "react";
+import type { GitDiffHunk, GitDiffLine } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
 import { useUiStore } from "../../stores/uiStore";
 import { copyTextToClipboard } from "../../utils/clipboard";
@@ -36,12 +37,40 @@ interface DiffMenuState {
   line: string;
   /** 右键时 diff 内已有选区的话，这里保存选区文本。 */
   selected: string;
+  lines: GitDiffLine[];
+  hunks: GitDiffHunk[];
 }
 
 interface DiffViewProps {
   hunks: GitDiffHunk[];
   /** 相对仓库根的文件路径：提供时右键菜单多一条「复制路径」。 */
   filePath?: string;
+  /** 宿主捕获完整 diff 身份，视图只提交原始行快照。 */
+  onComment?: (lines: GitDiffLine[]) => void;
+}
+
+/** 选区只按代码正文计行，忽略行号、辅助说明和选区边缘的零长度相交。 */
+function selectedDiffLines(root: HTMLElement | null, hunks: GitDiffHunk[]): GitDiffLine[] {
+  const selection = root?.ownerDocument.getSelection();
+  if (!root || !selection || selection.isCollapsed || selection.rangeCount === 0) return [];
+  const range = selection.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) return [];
+  const selected: GitDiffLine[] = [];
+  for (const code of root.querySelectorAll<HTMLElement>("[data-diff-code]")) {
+    if (!range.intersectsNode(code)) continue;
+    const content = code.ownerDocument.createRange();
+    content.selectNodeContents(code);
+    if (range.compareBoundaryPoints(Range.START_TO_START, content) > 0) {
+      content.setStart(range.startContainer, range.startOffset);
+    }
+    if (range.compareBoundaryPoints(Range.END_TO_END, content) < 0) {
+      content.setEnd(range.endContainer, range.endOffset);
+    }
+    if (content.collapsed && code.textContent) continue;
+    const line = hunks[Number(code.dataset.hunk)]?.lines[Number(code.dataset.line)];
+    if (line) selected.push(line);
+  }
+  return selected;
 }
 
 /** 只序列化正文节点，保留空白行；浏览器会跳过没有可选文本的空行。 */
@@ -74,11 +103,12 @@ function selectedDiffText(root: HTMLElement | null): string | null {
  * 代码正文可鼠标选取（行号槽仍为 none），右键给「复制选中 / 复制这一行 / 复制路径」：
  * 审阅时把一行扔进输入栏或外部工具是最常见动作，只读视图不该只让人看。
  */
-export function DiffView({ hunks, filePath }: DiffViewProps) {
+export const DiffView = memo(function DiffView({ hunks, filePath, onComment }: DiffViewProps) {
   const t = useT();
   const { showToast } = useUiStore();
   const rootRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<DiffMenuState | null>(null);
+  useEffect(() => setMenu((current) => (current?.hunks === hunks ? current : null)), [hunks]);
 
   const copy = (text: string): void => {
     void copyTextToClipboard(text).then((ok) =>
@@ -86,42 +116,60 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
     );
   };
 
-  const openMenu = (event: React.MouseEvent, line: string): void => {
+  const linesFor = (line: GitDiffLine): GitDiffLine[] => {
+    const selected = selectedDiffLines(rootRef.current, hunks);
+    return selected.includes(line) ? selected : [line];
+  };
+
+  const openMenu = (event: React.MouseEvent, line: GitDiffLine): void => {
     event.preventDefault();
     setMenu({
       x: event.clientX,
       y: event.clientY,
-      line,
+      line: line.text,
       selected: selectedDiffText(rootRef.current) ?? "",
+      lines: linesFor(line),
+      hunks,
     });
   };
 
-  const menuItems: MenuItem[] = menu
-    ? [
-        {
-          key: "selection",
-          label: t("ui.review.copySelection"),
-          disabled: menu.selected.length === 0,
-          onSelect: () => copy(menu.selected),
-        },
-        {
-          key: "line",
-          label: t("ui.review.copyLine"),
-          disabled: menu.line.length === 0,
-          onSelect: () => copy(menu.line),
-        },
-        ...(filePath
-          ? [
-              {
-                key: "path",
-                label: t("panels.files.copyPath"),
-                dividerBefore: true,
-                onSelect: () => copy(filePath),
-              },
-            ]
-          : []),
-      ]
-    : [];
+  const menuItems: MenuItem[] =
+    menu && menu.hunks === hunks
+      ? [
+          ...(onComment
+            ? [
+                {
+                  key: "comment",
+                  label: t("ui.review.comments.add"),
+                  icon: <ChatText size={16} weight="regular" />,
+                  onSelect: () => onComment(menu.lines),
+                },
+              ]
+            : []),
+          {
+            key: "selection",
+            label: t("ui.review.copySelection"),
+            disabled: menu.selected.length === 0,
+            onSelect: () => copy(menu.selected),
+          },
+          {
+            key: "line",
+            label: t("ui.review.copyLine"),
+            disabled: menu.line.length === 0,
+            onSelect: () => copy(menu.line),
+          },
+          ...(filePath
+            ? [
+                {
+                  key: "path",
+                  label: t("panels.files.copyPath"),
+                  dividerBefore: true,
+                  onSelect: () => copy(filePath),
+                },
+              ]
+            : []),
+        ]
+      : [];
 
   return (
     <div
@@ -172,8 +220,20 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
                     styles.row,
                     line.kind === "add" ? styles.rowAdd : line.kind === "del" ? styles.rowDel : "",
                   ].join(" ")}
-                  onContextMenu={(event) => openMenu(event, line.text)}
+                  onContextMenu={(event) => openMenu(event, line)}
                 >
+                  {onComment && (
+                    <button
+                      type="button"
+                      className={styles.commentButton}
+                      title={t("ui.review.comments.addAtLine", { location })}
+                      aria-label={t("ui.review.comments.addAtLine", { location })}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => onComment(linesFor(line))}
+                    >
+                      <ChatText size={16} weight="regular" />
+                    </button>
+                  )}
                   <span className={styles.num} aria-hidden="true">
                     {lineNo ?? ""}
                   </span>
@@ -188,7 +248,12 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
                         })}
                     {": "}
                   </span>
-                  <span className={styles.code} data-diff-code="">
+                  <span
+                    className={styles.code}
+                    data-diff-code=""
+                    data-hunk={index}
+                    data-line={lineIndex}
+                  >
                     {line.text}
                   </span>
                   {presentation.noNewline && (
@@ -210,7 +275,7 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
           </div>
         );
       })}
-      {menu && (
+      {menu && menu.hunks === hunks && (
         <ContextMenu
           position={{ x: menu.x, y: menu.y }}
           items={menuItems}
@@ -219,4 +284,4 @@ export function DiffView({ hunks, filePath }: DiffViewProps) {
       )}
     </div>
   );
-}
+});

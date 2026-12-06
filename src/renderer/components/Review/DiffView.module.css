@@ -37,6 +37,32 @@
   border-left: 3px solid transparent;
 }
 
+.commentButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  opacity: 0.35;
+  user-select: none;
+}
+
+.row:hover .commentButton,
+.commentButton:focus-visible {
+  opacity: 1;
+  color: var(--color-accent-fg);
+}
+
+.commentButton:hover,
+.commentButton:focus-visible {
+  background: var(--color-accent-subtle);
+}
+
 .num {
   flex: none;
   width: 40px;
