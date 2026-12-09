@@ -162,22 +162,22 @@ describe("review comment source validation", () => {
 
   it("marks a staged note changed when unstaged edits changed the live file", async () => {
     const git = reader();
+    vi.mocked(git.diff).mockResolvedValue(diff({ worktreeMatchesIndex: false }));
     const result = await validateReviewComments([comment("one", { layer: "staged" })], git);
     expect(result.get("one")).toBe("changed");
-    expect(git.diff).toHaveBeenCalledTimes(2);
-    expect(git.diff).toHaveBeenLastCalledWith({
+    expect(git.diff).toHaveBeenCalledExactlyOnceWith({
       cwd: "D:/project",
       path: "src/a.ts",
       oldPath: null,
-      layer: "unstaged",
+      layer: "staged",
+      snapshot: undefined,
+      verifyWorktree: true,
     });
   });
 
   it("accepts a staged note only when the index matches and no live edits exist", async () => {
     const git = reader();
-    vi.mocked(git.diff).mockImplementation(async (request) =>
-      request.layer === "staged" ? diff() : diff({ hunks: [] }),
-    );
+    vi.mocked(git.diff).mockResolvedValue(diff({ worktreeMatchesIndex: true }));
     expect(
       (await validateReviewComments([comment("one", { layer: "staged" })], git)).get("one"),
     ).toBe("current");
@@ -186,13 +186,33 @@ describe("review comment source validation", () => {
   it("does not accept staged comments when the live-file check is truncated or fails", async () => {
     for (const fails of [false, true]) {
       const git = reader();
-      vi.mocked(git.diff).mockImplementation(async (request) => {
-        if (request.layer === "staged") return diff();
+      vi.mocked(git.diff).mockImplementation(async () => {
         if (fails) throw new Error("live read failed");
         return diff({ truncated: true });
       });
       const result = await validateReviewComments([comment("one", { layer: "staged" })], git);
       expect(result.get("one")).toBe("unavailable");
+    }
+  });
+
+  it("does not infer matching worktree contents when a host omits verification", async () => {
+    expect(
+      (await validateReviewComments([comment("one", { layer: "staged" })], reader())).get("one"),
+    ).toBe("unavailable");
+  });
+
+  it("requires confirmation when a deleted or renamed path is recreated outside the index", async () => {
+    for (const status of ["deleted", "renamed"] as const) {
+      const git = reader();
+      vi.mocked(git.diff).mockImplementation(async (request) =>
+        request.layer === "staged" ? diff({ worktreeMatchesIndex: false }) : diff({ hunks: [] }),
+      );
+      const result = await validateReviewComments(
+        [comment("one", { layer: "staged", status })],
+        git,
+      );
+      expect(result.get("one")).toBe("changed");
+      expect(git.diff).toHaveBeenCalledTimes(1);
     }
   });
 

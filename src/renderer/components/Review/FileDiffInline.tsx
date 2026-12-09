@@ -1,4 +1,4 @@
-import { ChatText, CircleNotch, GitDiff, GitMerge } from "@phosphor-icons/react";
+import { CircleNotch, GitDiff, GitMerge } from "@phosphor-icons/react";
 import { type RefObject, useCallback, useEffect, useState } from "react";
 import type { GitChange, GitDiffLine, GitFileDiff } from "../../../shared/ipc";
 import { useReviewCommentTarget } from "../../hooks/useReviewComments";
@@ -181,10 +181,6 @@ export function FileDiffInline({
   if (state.diff && state.diff.hunks.length > 0) {
     return (
       <div className={styles.wrap}>
-        <div className={styles.commentHint}>
-          <ChatText size={16} weight="regular" />
-          <span>{t("ui.review.comments.selectionHint")}</span>
-        </div>
         <div className={styles.scroll}>
           <DiffView
             hunks={state.diff.hunks}

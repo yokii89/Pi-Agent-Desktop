@@ -460,6 +460,12 @@ export async function getFileDiff(cwd: string, req: GitDiffRequest): Promise<Git
   if (!["staged", "unstaged", "untracked"].includes(req.layer)) {
     throw new GitError(t("ui.review.invalidDiffRequest"));
   }
+  if (
+    (req.verifyWorktree !== undefined && typeof req.verifyWorktree !== "boolean") ||
+    (req.verifyWorktree && (req.layer !== "staged" || req.snapshot !== undefined))
+  ) {
+    throw new GitError(t("ui.review.invalidDiffRequest"));
+  }
   if (req.snapshot !== undefined) {
     if (!req.snapshot || typeof req.snapshot !== "object") {
       throw new GitError("无效的快照标识");
@@ -537,7 +543,48 @@ export async function getFileDiff(cwd: string, req: GitDiffRequest): Promise<Git
     ]);
   }
 
-  return parseUnifiedDiff(output, req.path, req.oldPath ?? null);
+  const diff = parseUnifiedDiff(output, req.path, req.oldPath ?? null);
+  if (req.verifyWorktree) {
+    diff.worktreeMatchesIndex = await worktreeMatchesIndex(repoRoot, pathspecs);
+  }
+  return diff;
+}
+
+/** Diff alone misses untracked/ignored files recreated at staged deletion or rename sources. */
+async function worktreeMatchesIndex(repoRoot: string, paths: string[]): Promise<boolean> {
+  const key = (value: string): string =>
+    process.platform === "win32" ? value.toLowerCase() : value;
+  const targets = new Map(
+    paths.map((value) => {
+      const relative = path
+        .relative(repoRoot, resolveRepoPath(repoRoot, value))
+        .split(path.sep)
+        .join("/");
+      return [key(relative), relative];
+    }),
+  );
+  const entries = await runGit(repoRoot, [
+    "--literal-pathspecs",
+    "ls-files",
+    "--stage",
+    "-z",
+    "--",
+    ...targets.values(),
+  ]);
+  const blobs = new Map<string, string>();
+  for (const entry of entries.split("\0")) {
+    if (!entry) continue;
+    const match = /^(\d+) ([0-9a-f]+) (\d)\t([\s\S]+)$/.exec(entry);
+    if (match?.[3] !== "0" || !["100644", "100755"].includes(match[1])) {
+      throw new GitError(t("ui.review.invalidDiffRequest"));
+    }
+    blobs.set(key(match[4]), match[2]);
+  }
+  for (const [targetKey, relative] of targets) {
+    if ((await worktreeOid(repoRoot, relative, true)) !== (blobs.get(targetKey) ?? null))
+      return false;
+  }
+  return true;
 }
 
 /** 解析统一 diff 为 hunks；combined diff（冲突）与二进制文件只标记、不解析。 */
@@ -761,7 +808,11 @@ async function snapshotBlobs(
   return blobs;
 }
 
-async function worktreeOid(repoRoot: string, relPath: string): Promise<string | null> {
+async function worktreeOid(
+  repoRoot: string,
+  relPath: string,
+  clean = false,
+): Promise<string | null> {
   const abs = resolveRepoPath(repoRoot, relPath);
   await assertRollbackPath(repoRoot, abs);
   try {
@@ -770,7 +821,14 @@ async function worktreeOid(repoRoot: string, relPath: string): Promise<string | 
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
     throw error;
   }
-  return (await runGit(repoRoot, ["hash-object", "--no-filters", "--", relPath])).trim();
+  return (
+    await runGit(repoRoot, [
+      "hash-object",
+      clean ? `--path=${relPath}` : "--no-filters",
+      "--",
+      relPath,
+    ])
+  ).trim();
 }
 
 /**

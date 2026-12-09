@@ -138,6 +138,15 @@ function excerpt(lines: readonly GitDiffLine[], t: TranslateFn): string {
   return `${fence}diff\n${body}\n${fence}`;
 }
 
+/** Quote every logical line so user Markdown stays inside its own review section. */
+function quoteComment(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+}
+
 /** Build a visible, editable batch; captured code is context rather than a claim about current files. */
 export function formatReviewComments(comments: readonly ReviewComment[], t: TranslateFn): string {
   if (!comments.length) return "";
@@ -212,7 +221,7 @@ export function formatReviewComments(comments: readonly ReviewComment[], t: Tran
         "\n\n" +
         t("ui.review.comments.promptComment") +
         "\n" +
-        comment.text,
+        quoteComment(comment.text),
     );
   }
   return sections.join("\n\n");

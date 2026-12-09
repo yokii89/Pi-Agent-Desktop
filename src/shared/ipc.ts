@@ -1998,6 +1998,8 @@ export interface GitDiffRequest {
   layer: GitChangeLayer;
   /** 指定时读取两个快照之间的 diff；省略时沿用 layer 基线。 */
   snapshot?: GitSnapshotRange;
+  /** 仅普通 staged diff 可用：同时核对新旧路径的工作区内容与暂存区是否一致。 */
+  verifyWorktree?: boolean;
 }
 
 export interface GitDiffLine {
@@ -2029,6 +2031,8 @@ export interface GitFileDiff {
   truncated: boolean;
   /** hunks 为空且非 binary/conflicted 时表示内容无差异（如纯重命名）。 */
   hunks: GitDiffHunk[];
+  /** 仅 verifyWorktree 请求返回；包含暂存区中已不存在、却在工作区重新创建的路径。 */
+  worktreeMatchesIndex?: boolean;
 }
 
 /** 工作区完整快照（含未跟踪文件）；tree OID 可用于后续还原。 */

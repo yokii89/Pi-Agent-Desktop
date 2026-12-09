@@ -550,10 +550,73 @@ describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () 
     expect(await repo.read("a.txt")).toBe("base\n");
   });
 
+  it("暂存删除后重新创建的文件不能被空的未暂存 Diff 误判为一致", async () => {
+    const repo = await createRepo();
+    await repo.git("rm", "a.txt");
+    const request: GitDiffRequest = {
+      cwd: repo.cwd,
+      path: "a.txt",
+      layer: "staged",
+      verifyWorktree: true,
+    };
+    expect((await getFileDiff(repo.cwd, request)).worktreeMatchesIndex).toBe(true);
+    // Ignore the recreated path too: status --porcelain cannot reliably catch this case.
+    await repo.write(".gitignore", "a.txt\n");
+    await repo.write("a.txt", "");
+    const unstaged = await getFileDiff(repo.cwd, {
+      ...request,
+      layer: "unstaged",
+      verifyWorktree: false,
+    });
+    expect(unstaged.hunks).toEqual([]);
+    expect((await getFileDiff(repo.cwd, request)).worktreeMatchesIndex).toBe(false);
+  });
+
+  it("暂存重命名需要同时核对新路径和被重新创建的旧路径", async () => {
+    const repo = await createRepo();
+    await repo.git("mv", "a.txt", "renamed.txt");
+    const request: GitDiffRequest = {
+      cwd: repo.cwd,
+      path: "renamed.txt",
+      oldPath: "a.txt",
+      layer: "staged",
+      verifyWorktree: true,
+    };
+    expect((await getFileDiff(repo.cwd, request)).worktreeMatchesIndex).toBe(true);
+    await repo.write("a.txt", "recreated old path\n");
+    expect((await getFileDiff(repo.cwd, request)).worktreeMatchesIndex).toBe(false);
+  });
+
+  it("暂存内容核对应用 Git clean 规则且不改写真实暂存区", async () => {
+    const repo = await createRepo({ "a.txt": "base\n", ".gitattributes": "*.txt text eol=crlf\n" });
+    await repo.write("a.txt", "staged\r\n");
+    await repo.git("add", "a.txt");
+    const index = (await repo.git("ls-files", "--stage")).stdout;
+    const request: GitDiffRequest = {
+      cwd: repo.cwd,
+      path: "a.txt",
+      layer: "staged",
+      verifyWorktree: true,
+    };
+    expect((await getFileDiff(repo.cwd, request)).worktreeMatchesIndex).toBe(true);
+    await repo.write("a.txt", "later\r\n");
+    expect((await getFileDiff(repo.cwd, request)).worktreeMatchesIndex).toBe(false);
+    await fs.unlink(path.join(repo.cwd, "a.txt"));
+    expect((await getFileDiff(repo.cwd, request)).worktreeMatchesIndex).toBe(false);
+    expect((await repo.git("ls-files", "--stage")).stdout).toBe(index);
+  });
+
   it("差异范围与快照结构非法时拒绝请求，读取失效快照不伪装成不存在", async () => {
     const repo = await createRepo();
     for (const extra of [
       { layer: "bogus" },
+      { layer: "staged", verifyWorktree: "true" },
+      { verifyWorktree: true },
+      {
+        layer: "staged",
+        verifyWorktree: true,
+        snapshot: { before: repo.headOid, after: repo.headOid },
+      },
       { snapshot: null },
       { snapshot: { before: "HEAD", after: "HEAD" } },
       { snapshot: {} },

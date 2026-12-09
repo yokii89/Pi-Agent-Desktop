@@ -12,6 +12,13 @@
   font-family: var(--font-family-ui);
 }
 
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
 .title {
   margin: 0;
   font-size: var(--font-size-lg);
@@ -20,7 +27,6 @@
 
 .path,
 .location,
-.hint,
 .error {
   margin: 0;
   font-size: var(--font-size-sm);
@@ -48,9 +54,10 @@
   white-space: pre;
 }
 
-.label {
+.shortcut {
   font-size: var(--font-size-sm);
-  color: var(--color-text);
+  font-family: var(--font-family-ui);
+  color: var(--color-text-muted);
 }
 
 .input {
@@ -77,6 +84,7 @@
 
 .actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--spacing-sm);
 }

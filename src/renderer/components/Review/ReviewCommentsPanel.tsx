@@ -1,4 +1,4 @@
-import { ChatText, PaperPlaneTilt, Trash, Warning } from "@phosphor-icons/react";
+import { ArrowBendDownLeft, ChatText, CircleNotch } from "@phosphor-icons/react";
 import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
 import { useCollapseAnimation } from "../../hooks/useCollapseAnimation";
 import { useReviewComments } from "../../hooks/useReviewComments";
@@ -7,11 +7,7 @@ import { gitService } from "../../services/gitService";
 import { useComposerStore } from "../../stores/composerStore";
 import { reviewCommentDrafts } from "../../stores/reviewCommentDrafts";
 import { useUiStore } from "../../stores/uiStore";
-import {
-  REVIEW_COMMENT_TEXT_LIMIT,
-  type ReviewComment,
-  reviewCommentLocation,
-} from "../../utils/reviewComments";
+import type { ReviewComment } from "../../utils/reviewComments";
 import {
   type ReviewCommentTransferBatch,
   transferReviewCommentBatch,
@@ -24,14 +20,11 @@ import {
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { GlideChevron } from "../ui/GlideChevron";
+import { ReviewCommentItem } from "./ReviewCommentItem";
 import styles from "./ReviewCommentsPanel.module.css";
 
 interface PendingBatch extends ReviewCommentTransferBatch {
   epoch: number;
-}
-
-function lineRange(start: number, end: number | null): string {
-  return end !== null && start !== end ? `${start}–${end}` : String(start);
 }
 
 /** Saved review notes share one model across docked and floating hosts. */
@@ -188,91 +181,57 @@ export function ReviewCommentsPanel() {
           className={styles.toggle}
           aria-expanded={expanded}
           aria-controls={listId}
+          aria-label={t("ui.review.comments.count", { count: comments.length })}
+          title={t("ui.review.comments.count", { count: comments.length })}
           onClick={() => setExpanded((value) => !value)}
           style={{ "--gs-chev": expanded ? "180deg" : "0deg" } as CSSProperties}
         >
           <ChatText size={16} weight="regular" />
-          <span>{t("ui.review.comments.count", { count: comments.length })}</span>
+          <span className={styles.fullCount} aria-hidden="true">
+            {t("ui.review.comments.count", { count: comments.length })}
+          </span>
+          <span className={styles.compactCount} aria-hidden="true">
+            {comments.length}
+          </span>
           <GlideChevron />
         </button>
         <Button
           className={styles.transfer}
           disabled={editingDisabled || hasBlank}
-          title={hasBlank ? t("ui.review.comments.emptyText") : undefined}
+          title={
+            hasBlank ? t("ui.review.comments.emptyText") : t("ui.review.comments.transferHint")
+          }
+          aria-label={t("ui.review.comments.transferHint")}
+          aria-busy={checking}
           onClick={() => void startTransfer()}
         >
-          <PaperPlaneTilt size={16} weight="regular" />
-          {t(checking ? "ui.review.comments.checking" : "ui.review.comments.transfer")}
+          {checking ? (
+            <CircleNotch size={16} weight="regular" className={styles.spin} />
+          ) : (
+            <ArrowBendDownLeft size={16} weight="regular" />
+          )}
+          <span className={styles.transferText}>{t("ui.review.comments.transfer")}</span>
         </Button>
+        <span className={styles.srOnly} role="status">
+          {checking ? t("ui.review.comments.checking") : ""}
+        </span>
       </div>
       {collapse.rendered && (
         <div ref={collapse.ref} id={listId}>
           <div ref={collapse.innerRef} className={styles.list}>
-            <p className={styles.hint}>{t("ui.review.comments.draftHint")}</p>
-            {comments.map((comment, index) => {
-              const location = reviewCommentLocation(comment.lines);
-              const status = validated.get(comment) ?? comment.status;
-              return (
-                <div key={comment.id} className={styles.comment}>
-                  <div className={styles.commentHeader}>
-                    <span className={styles.path} title={comment.source.change.path}>
-                      {comment.source.change.path}
-                    </span>
-                    <button
-                      type="button"
-                      className={styles.remove}
-                      disabled={editingDisabled}
-                      title={t("ui.review.comments.remove")}
-                      aria-label={t("ui.review.comments.removeItem", { index: index + 1 })}
-                      onClick={() => reviewCommentDrafts.remove(scope, comment.id)}
-                    >
-                      <Trash size={16} weight="regular" />
-                    </button>
-                  </div>
-                  <div className={styles.location}>
-                    <span>
-                      {comment.source.change.snapshot
-                        ? t("ui.review.comments.snapshot")
-                        : t(`panels.review.layer.${comment.source.change.layer}`)}
-                    </span>
-                    {location.oldStart !== null && (
-                      <span>
-                        {t("ui.review.comments.oldLines", {
-                          range: lineRange(location.oldStart, location.oldEnd),
-                        })}
-                      </span>
-                    )}
-                    {location.newStart !== null && (
-                      <span>
-                        {t("ui.review.comments.newLines", {
-                          range: lineRange(location.newStart, location.newEnd),
-                        })}
-                      </span>
-                    )}
-                  </div>
-                  <textarea
-                    className={styles.input}
-                    value={comment.text}
-                    maxLength={REVIEW_COMMENT_TEXT_LIMIT}
-                    rows={2}
-                    disabled={editingDisabled}
-                    aria-label={t("ui.review.comments.editItem", { index: index + 1 })}
-                    onChange={(event) =>
-                      reviewCommentDrafts.update(scope, comment.id, event.target.value)
-                    }
-                  />
-                  {!comment.text.trim() && (
-                    <p className={styles.warning}>{t("ui.review.comments.emptyText")}</p>
-                  )}
-                  {(status === "changed" || status === "unavailable") && (
-                    <p className={styles.warning} role="status">
-                      <Warning size={16} weight="regular" />
-                      {t(`ui.review.comments.${status}`)}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
+            <p className={styles.hint} data-selectable-text="">
+              {t("ui.review.comments.draftHint")}
+            </p>
+            {comments.map((comment, index) => (
+              <ReviewCommentItem
+                key={`${scope}:${comment.id}`}
+                scope={scope}
+                comment={comment}
+                index={index}
+                disabled={editingDisabled}
+                status={validated.get(comment) ?? comment.status}
+              />
+            ))}
           </div>
         </div>
       )}

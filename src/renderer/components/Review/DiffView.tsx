@@ -49,6 +49,29 @@ interface DiffViewProps {
   onComment?: (lines: GitDiffLine[]) => void;
 }
 
+/** Strict overlap excludes endpoint-only rows while retaining empty lines inside a selection. */
+function selectedCodeRange(range: Range, code: HTMLElement): Range | null {
+  if (!range.intersectsNode(code)) return null;
+  const content = code.ownerDocument.createRange();
+  content.selectNodeContents(code);
+  const end = range.cloneRange();
+  end.collapse(false);
+  if (end.compareBoundaryPoints(Range.START_TO_START, content) <= 0) return null;
+  const start = range.cloneRange();
+  start.collapse(true);
+  const contentEnd = content.cloneRange();
+  contentEnd.collapse(false);
+  if (start.compareBoundaryPoints(Range.START_TO_START, contentEnd) >= 0) return null;
+  if (range.compareBoundaryPoints(Range.START_TO_START, content) > 0) {
+    content.setStart(range.startContainer, range.startOffset);
+  }
+  if (range.compareBoundaryPoints(Range.END_TO_END, content) < 0) {
+    content.setEnd(range.endContainer, range.endOffset);
+  }
+  // A span boundary and its text node at offset zero are distinct DOM positions.
+  return code.textContent && content.toString().length === 0 ? null : content;
+}
+
 /** 选区只按代码正文计行，忽略行号、辅助说明和选区边缘的零长度相交。 */
 function selectedDiffLines(root: HTMLElement | null, hunks: GitDiffHunk[]): GitDiffLine[] {
   const selection = root?.ownerDocument.getSelection();
@@ -57,16 +80,7 @@ function selectedDiffLines(root: HTMLElement | null, hunks: GitDiffHunk[]): GitD
   if (!root.contains(range.commonAncestorContainer)) return [];
   const selected: GitDiffLine[] = [];
   for (const code of root.querySelectorAll<HTMLElement>("[data-diff-code]")) {
-    if (!range.intersectsNode(code)) continue;
-    const content = code.ownerDocument.createRange();
-    content.selectNodeContents(code);
-    if (range.compareBoundaryPoints(Range.START_TO_START, content) > 0) {
-      content.setStart(range.startContainer, range.startOffset);
-    }
-    if (range.compareBoundaryPoints(Range.END_TO_END, content) < 0) {
-      content.setEnd(range.endContainer, range.endOffset);
-    }
-    if (content.collapsed && code.textContent) continue;
+    if (!selectedCodeRange(range, code)) continue;
     const line = hunks[Number(code.dataset.hunk)]?.lines[Number(code.dataset.line)];
     if (line) selected.push(line);
   }
@@ -81,16 +95,8 @@ function selectedDiffText(root: HTMLElement | null): string | null {
   if (!root.contains(selected.commonAncestorContainer)) return null;
   const parts: string[] = [];
   for (const code of root.querySelectorAll<HTMLElement>("[data-diff-code]")) {
-    if (!selected.intersectsNode(code)) continue;
-    const content = code.ownerDocument.createRange();
-    content.selectNodeContents(code);
-    if (selected.compareBoundaryPoints(Range.START_TO_START, content) > 0) {
-      content.setStart(selected.startContainer, selected.startOffset);
-    }
-    if (selected.compareBoundaryPoints(Range.END_TO_END, content) < 0) {
-      content.setEnd(selected.endContainer, selected.endOffset);
-    }
-    parts.push(content.toString());
+    const content = selectedCodeRange(selected, code);
+    if (content) parts.push(content.toString());
   }
   return parts.length > 0 ? parts.join("\n") : null;
 }
@@ -226,7 +232,10 @@ export const DiffView = memo(function DiffView({ hunks, filePath, onComment }: D
                     <button
                       type="button"
                       className={styles.commentButton}
-                      title={t("ui.review.comments.addAtLine", { location })}
+                      title={[
+                        t("ui.review.comments.addAtLine", { location }),
+                        t("ui.review.comments.selectionHint"),
+                      ].join("\n")}
                       aria-label={t("ui.review.comments.addAtLine", { location })}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => onComment(linesFor(line))}

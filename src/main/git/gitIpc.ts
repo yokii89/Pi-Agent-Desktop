@@ -67,6 +67,7 @@ function normalizeDiffRequest(req: GitDiffRequest): GitDiffRequest {
     oldPath: typeof req.oldPath === "string" && req.oldPath ? req.oldPath : null,
     layer: req.layer,
     snapshot: req.snapshot,
+    verifyWorktree: req.verifyWorktree,
   };
 }
 

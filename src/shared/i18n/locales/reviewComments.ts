@@ -33,27 +33,26 @@ export const reviewCommentMessages = defineMessages({
     "zh-CN": "说明需要如何修改…",
     "en-US": "Describe what should change…",
   },
-  "ui.review.comments.localHint": {
-    "zh-CN": "保存后可继续批注其他文件，最后统一添加到输入栏。Ctrl+Enter 保存。",
-    "en-US": "Save, review more files, then add all comments to the composer. Ctrl+Enter to save.",
-  },
   "ui.review.comments.saveFailed": {
     "zh-CN": "批注未保存，请检查选区大小及批注数量后重试。",
     "en-US": "Comment was not saved. Check the selection size and pending comment limit.",
   },
-  "ui.review.comments.save": { "zh-CN": "保存批注", "en-US": "Save comment" },
+  "ui.review.comments.save": { "zh-CN": "保存", "en-US": "Save" },
   "ui.review.comments.title": { "zh-CN": "审查批注", "en-US": "Review comments" },
   "ui.review.comments.count": { "zh-CN": "{count} 条批注", "en-US": "Comments ({count})" },
   "ui.review.comments.transfer": { "zh-CN": "添加到输入栏", "en-US": "Add to composer" },
+  "ui.review.comments.transferHint": {
+    "zh-CN": "添加到输入栏，尚未发送",
+    "en-US": "Add to the composer without sending",
+  },
   "ui.review.comments.checking": { "zh-CN": "核对中…", "en-US": "Checking…" },
   "ui.review.comments.emptyText": {
     "zh-CN": "请填写批注意见后再添加。",
     "en-US": "Fill in each comment before adding to the composer.",
   },
   "ui.review.comments.draftHint": {
-    "zh-CN": "批注仅保留在本次应用运行期间；添加到输入栏后由你确认发送。",
-    "en-US":
-      "Comments stay in memory until the app closes. Review them in the composer before sending.",
+    "zh-CN": "批注在关闭应用后清除。",
+    "en-US": "Comments are cleared when the app closes.",
   },
   "ui.review.comments.remove": { "zh-CN": "删除批注", "en-US": "Remove comment" },
   "ui.review.comments.removeItem": {

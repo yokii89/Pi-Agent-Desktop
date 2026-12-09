@@ -184,7 +184,7 @@ describe("review comment locations and prompts", () => {
     expect(prompt).toContain('promptNewLines {"range":"10–11"}');
     expect(prompt).toContain("panels.review.layer.unstaged");
     expect(prompt).toContain(" function greet() {\n-  return 'old';\n+  return 'new';");
-    expect(prompt).toContain("promptComment\nPlease handle empty input.");
+    expect(prompt).toContain("promptComment\n> Please handle empty input.");
     expect(prompt).not.toContain("promptChanged");
     expect(prompt).not.toContain("promptUnavailable");
   });
@@ -287,6 +287,26 @@ describe("review comment locations and prompts", () => {
     expect(prompt.match(/promptRepository/g)).toHaveLength(1);
     expect(prompt).toContain('"index":2');
     expect(prompt).toContain("Second note");
+  });
+
+  it("quotes every user comment line so Markdown cannot swallow following review sections", () => {
+    const ticks = String.fromCharCode(96).repeat(3);
+    const text = [
+      "Use this example:",
+      "",
+      "### This heading belongs to the comment",
+      `${ticks}ts`,
+      "return null;",
+    ].join("\n");
+    const prompt = formatReviewComments(
+      [comment({ text }), comment({ id: "two", text: "Second note" })],
+      translate,
+    );
+
+    expect(prompt).toContain(
+      `promptComment\n> Use this example:\n> \n> ### This heading belongs to the comment\n> ${ticks}ts\n> return null;\n\npromptItem`,
+    );
+    expect(prompt).toContain("promptComment\n> Second note");
   });
 
   it("refuses to format empty edits or oversized captured content instead of silently dropping it", () => {

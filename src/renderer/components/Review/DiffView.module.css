@@ -48,7 +48,7 @@
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-muted);
-  opacity: 0.35;
+  opacity: 0;
   user-select: none;
 }
 
@@ -61,6 +61,12 @@
 .commentButton:hover,
 .commentButton:focus-visible {
   background: var(--color-accent-subtle);
+}
+
+@media (hover: none) {
+  .commentButton {
+    opacity: 1;
+  }
 }
 
 .num {

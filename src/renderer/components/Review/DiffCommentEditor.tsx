@@ -1,4 +1,5 @@
-import { useId, useRef, useState } from "react";
+import { X } from "@phosphor-icons/react";
+import { useRef, useState } from "react";
 import { useT } from "../../hooks/useT";
 import { reviewCommentDrafts } from "../../stores/reviewCommentDrafts";
 import {
@@ -7,6 +8,7 @@ import {
 } from "../../stores/reviewCommentEditors";
 import { REVIEW_COMMENT_TEXT_LIMIT, reviewCommentLocation } from "../../utils/reviewComments";
 import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 import { Modal } from "../ui/Modal";
 import styles from "./DiffCommentEditor.module.css";
 
@@ -20,7 +22,6 @@ interface DiffCommentEditorProps {
 export function DiffCommentEditor({ scope, draft, onClose }: DiffCommentEditorProps) {
   const t = useT();
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const inputId = useId();
   const { source, lines, text } = draft;
   const [error, setError] = useState(false);
   const location = reviewCommentLocation(lines);
@@ -48,7 +49,12 @@ export function DiffCommentEditor({ scope, draft, onClose }: DiffCommentEditorPr
       onClose={onClose}
     >
       <div className={styles.body}>
-        <h2 className={styles.title}>{t("ui.review.comments.add")}</h2>
+        <div className={styles.header}>
+          <h2 className={styles.title}>{t("ui.review.comments.add")}</h2>
+          <IconButton title={t("common.close")} onClick={onClose}>
+            <X size={20} weight="regular" />
+          </IconButton>
+        </div>
         <p className={styles.path} data-selectable-text="">
           {source.change.path}
         </p>
@@ -68,12 +74,9 @@ export function DiffCommentEditor({ scope, draft, onClose }: DiffCommentEditorPr
         <pre className={styles.excerpt} data-selectable-text="">
           <code>{excerpt}</code>
         </pre>
-        <label className={styles.label} htmlFor={inputId}>
-          {t("ui.review.comments.editorLabel")}
-        </label>
         <textarea
           ref={inputRef}
-          id={inputId}
+          aria-label={t("ui.review.comments.editorLabel")}
           className={styles.input}
           rows={4}
           maxLength={REVIEW_COMMENT_TEXT_LIMIT}
@@ -94,14 +97,13 @@ export function DiffCommentEditor({ scope, draft, onClose }: DiffCommentEditorPr
             }
           }}
         />
-        <p className={styles.hint}>{t("ui.review.comments.localHint")}</p>
         {error && (
           <p className={styles.error} role="alert">
             {t("ui.review.comments.saveFailed")}
           </p>
         )}
         <div className={styles.actions}>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <kbd className={styles.shortcut}>Ctrl+Enter</kbd>
           <Button variant="primary" disabled={!text.trim()} onClick={save}>
             {t("ui.review.comments.save")}
           </Button>

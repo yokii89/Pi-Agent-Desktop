@@ -57,6 +57,7 @@ export async function validateReviewComments(
       oldPath: change.oldPath,
       layer: change.layer,
       snapshot: change.snapshot,
+      ...(change.layer === "staged" && !change.snapshot ? { verifyWorktree: true } : {}),
     };
     try {
       const fresh = await readDiff(request);
@@ -79,15 +80,9 @@ export async function validateReviewComments(
           return [comment.id, "changed"];
         }
       } else if (change.layer === "staged") {
-        // A matching index diff does not prove the live worktree still matches it.
-        const unstaged = await readDiff({
-          cwd: source.cwd,
-          path: change.path,
-          oldPath: change.oldPath,
-          layer: "unstaged",
-        });
-        if (unavailable(unstaged)) return [comment.id, "unavailable"];
-        if (unstaged.hunks.length > 0) return [comment.id, "changed"];
+        // The host also checks absent index paths; an empty unstaged diff cannot prove that.
+        if (fresh.worktreeMatchesIndex === undefined) return [comment.id, "unavailable"];
+        if (!fresh.worktreeMatchesIndex) return [comment.id, "changed"];
       }
       return [comment.id, "current"];
     } catch {
