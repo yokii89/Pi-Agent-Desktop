@@ -1,5 +1,5 @@
 import { Camera } from "@phosphor-icons/react";
-import { Fragment, memo, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
 import { useT } from "../../hooks/useT";
 import { composerDraftKey } from "../../stores/composerDrafts";
@@ -21,6 +21,7 @@ import {
 import { useUiStore } from "../../stores/uiStore";
 import { prefersReducedMotion } from "../../utils/animation";
 import { NAV_MOTION } from "../../utils/motionTokens";
+import { panelGeometry, writePanelGeometry } from "../../utils/panelGeometry";
 import { StreamMount } from "../ExtensionView/StreamMount";
 import { AgentRunHeader } from "./AgentRunHeader";
 import { AssistantFooter } from "./AssistantFooter";
@@ -117,6 +118,10 @@ export function SessionView() {
   const { showToast, settingsOpen } = useUiStore();
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  // Returning from a historical window mounts a new scroll surface after the dock animation.
+  useLayoutEffect(() => {
+    writePanelGeometry(null, { monitor: panelGeometry().monitor });
+  }, []);
   const { mode, unreadPx, jumpToLatest, jumpToOffset, reset } = useStickToBottom(
     scrollRef,
     contentRef,

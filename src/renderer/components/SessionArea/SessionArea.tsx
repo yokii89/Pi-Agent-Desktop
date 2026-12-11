@@ -1,10 +1,12 @@
 import { useCallback, useRef, useState } from "react";
 import { useInputClearance } from "../../hooks/useInputClearance";
 import { composerDraftKey } from "../../stores/composerDrafts";
+import { useHistoryNavigation } from "../../stores/historyNavigation";
 import { useProjectStore } from "../../stores/projectStore";
 import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import { WidgetMountAbove, WidgetMountBelow } from "../ExtensionView/ExtensionViewHost";
+import { HistoryMessageWindow } from "../HistorySearch/HistoryMessageWindow";
 import { QueueTray } from "./QueueTray";
 import styles from "./SessionArea.module.css";
 import { SessionView } from "./SessionView";
@@ -20,6 +22,7 @@ import { WelcomeSplash } from "./WelcomeSplash";
  */
 export function SessionArea() {
   const { phase, activeSessionId } = useSessionMeta();
+  const { location, closeLocation } = useHistoryNavigation();
   const { currentProject } = useProjectStore();
   const draftKey = composerDraftKey(activeSessionId, currentProject?.dir ?? null, phase);
   const [workspaceFocusSeq, setWorkspaceFocusSeq] = useState(0);
@@ -53,7 +56,7 @@ export function SessionArea() {
         </div>
       ) : (
         <div className={styles.running} ref={runningRef}>
-          <SessionView />
+          {location ? <HistoryMessageWindow location={location} /> : <SessionView />}
           <div className={styles.dockedInput} data-panel-geo="monitor-input">
             <div className={styles.inputStack} ref={inputStackRef}>
               <WidgetMountAbove />
@@ -63,6 +66,7 @@ export function SessionArea() {
                 draftKey={draftKey}
                 variant="session"
                 workspaceFocusSeq={workspaceFocusSeq}
+                onSubmit={location ? closeLocation : undefined}
                 onWorkspaceSelected={requestWorkspaceFocus}
               />
               <WidgetMountBelow />

@@ -8,21 +8,15 @@
 
 /**
  * 大小写不敏感的全部命中区间 `[start, end)`，互不重叠（命中后跳到末尾继续找）。
- * 大小写折叠会改变长度的极端字符（如 `İ`）退回原文比较，避免偏移错位。
+ * 直接在原文上匹配，避免 Unicode 大小写转换改变长度后让偏移错位或丢掉大小写匹配。
  */
 export function findMatchOffsets(haystack: string, query: string): Array<[number, number]> {
   if (!query) return [];
-  const lowered = haystack.toLowerCase();
-  const needle = query.toLowerCase();
-  const hay = lowered.length === haystack.length ? lowered : haystack;
-  const target = lowered.length === haystack.length ? needle : query;
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const expression = new RegExp(escaped, "giu");
   const out: Array<[number, number]> = [];
-  let from = 0;
-  for (;;) {
-    const at = hay.indexOf(target, from);
-    if (at < 0) break;
-    out.push([at, at + target.length]);
-    from = at + target.length;
+  for (const match of haystack.matchAll(expression)) {
+    out.push([match.index, match.index + match[0].length]);
   }
   return out;
 }

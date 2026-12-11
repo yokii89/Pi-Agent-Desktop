@@ -6,10 +6,12 @@ import { useT } from "../../hooks/useT";
 import type { BrowserContextItem } from "../../services/browserService";
 import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
+import { splitHistorySourceLinks } from "../../utils/historyQuote";
 import type { UserMessageImage } from "../../utils/imageAttach";
 import { splitMessageUrls } from "../../utils/linkify";
 import { copyUserMessage } from "../../utils/userMessageClipboard";
 import { parseUserMessageSegments, type UserMessagePart } from "../../utils/userMessageSegments";
+import { HistorySourceLink } from "../HistorySearch/HistorySourceLink";
 import { UrlLink } from "../ui/UrlLink";
 import { ContextChip } from "./ContextChip";
 import { FileMentionChip } from "./FileMentionChip";
@@ -43,6 +45,18 @@ function renderSlashTokens(text: string): ReactNode[] {
  * 形态见 ui/UrlLink），其余仍走 / 命令芯片——两者互不干扰，URL 内不会被 SLASH_TOKEN_RE 命中。
  */
 function renderRichText(text: string): ReactNode[] {
+  return splitHistorySourceLinks(text).map((part, index) =>
+    part.source ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: immutable message fragments
+      <HistorySourceLink key={index} url={part.text} />
+    ) : (
+      // biome-ignore lint/suspicious/noArrayIndexKey: immutable message fragments
+      <span key={index}>{renderOrdinaryRichText(part.text)}</span>
+    ),
+  );
+}
+
+function renderOrdinaryRichText(text: string): ReactNode[] {
   return splitMessageUrls(text).map((part, index) =>
     part.kind === "url" ? (
       // biome-ignore lint/suspicious/noArrayIndexKey: immutable message fragments

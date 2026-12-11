@@ -18,6 +18,12 @@ import type {
   GitHubSyncResult,
 } from "../shared/github";
 import type {
+  HistoryMessageLocation,
+  HistorySearchRequest,
+  HistorySearchResult,
+  SessionMessageTarget,
+} from "../shared/historySearch";
+import type {
   ApplyAppIconResult,
   BrowserBoundsRequest,
   BrowserCloseInstanceRequest,
@@ -277,6 +283,12 @@ export interface PideskGlobalApi {
     disposeIdle(sessionId: SessionId): Promise<IpcResult<SessionDisposeIdleResult>>;
     list(cwd: string): Promise<IpcResult<SessionSummary[]>>;
     listAll(): Promise<IpcResult<SessionSummary[]>>;
+    searchHistory(request: HistorySearchRequest): Promise<IpcResult<HistorySearchResult>>;
+    locateHistoryMessage(
+      target: SessionMessageTarget,
+    ): Promise<IpcResult<HistoryMessageLocation | null>>;
+    cancelHistorySearch(): Promise<IpcResult<null>>;
+    cancelHistoryLocate(): Promise<IpcResult<null>>;
     messages(sessionId: SessionId): Promise<IpcResult<PiChatMessage[]>>;
     remove(file: string): Promise<IpcResult<null>>;
     /** 重命名会话（写入 pi session_info；空名清除）。 */

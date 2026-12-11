@@ -5,6 +5,7 @@ import { CommandPalette } from "./components/CommandPalette/CommandPalette";
 import { ContextSidebar } from "./components/ContextSidebar/ContextSidebar";
 import { ExtensionsPage } from "./components/Extensions/ExtensionsPage";
 import { ExtensionViewHost } from "./components/ExtensionView/ExtensionViewHost";
+import { HistoryQuoteDialogHost } from "./components/HistorySearch/HistoryQuoteDialog";
 import { McpPage } from "./components/Mcp/McpPage";
 import { MobilePage } from "./components/Mobile/MobilePage";
 import { ReviewCommentEditorHost } from "./components/Review/ReviewCommentEditorHost";
@@ -19,6 +20,7 @@ import { SideNav } from "./components/SideNav/SideNav";
 import { SplashGate } from "./components/Splash/SplashGate";
 import { TerminalPanel } from "./components/TerminalPanel/TerminalPanel";
 import { TitleBar } from "./components/TitleBar/TitleBar";
+import { FeatureTutorial } from "./components/Tutorial/FeatureTutorial";
 import { Toast } from "./components/ui/Toast";
 import { WallpaperBackground } from "./components/Wallpaper/WallpaperBackground";
 import { CloseRequestDialogHost } from "./components/Window/CloseRequestDialog";
@@ -30,6 +32,7 @@ import { useSessionUsageHeartbeat } from "./hooks/useSessionUsageHeartbeat";
 import { procService } from "./services/procService";
 import { ComposerProvider } from "./stores/composerStore";
 import { ExtensionViewProvider, useExtensionViewStore } from "./stores/extensionViewStore";
+import { HistoryNavigationProvider } from "./stores/historyNavigation";
 import { InspectorProvider } from "./stores/inspectorStore";
 import { ProjectProvider } from "./stores/projectStore";
 import { ReviewProvider } from "./stores/reviewStore";
@@ -226,6 +229,8 @@ function AppLayout() {
         <ExtensionUiDialogHost />
       </AppErrorBoundary>
       <CommandPalette />
+      <FeatureTutorial />
+      <HistoryQuoteDialogHost />
       {reviewWindowOpen && <ReviewWindow />}
       <CloseRequestDialogHost />
       <Toast />
@@ -259,7 +264,9 @@ export function App() {
                             <StyleEditProvider>
                               <UpdateStatusBridge />
                               <ProcStreamBridge />
-                              <AppLayout />
+                              <HistoryNavigationProvider>
+                                <AppLayout />
+                              </HistoryNavigationProvider>
                             </StyleEditProvider>
                           </InspectorProvider>
                         </SessionBrowserProvider>

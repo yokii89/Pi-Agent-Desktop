@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { isValidElement, memo, useMemo, useRef } from "react";
 import type { Components } from "react-markdown";
 import Markdown from "react-markdown";
+import { parseSessionMessageLink } from "../../../shared/historySearch";
 import { useT } from "../../hooks/useT";
 import { clipboardService } from "../../services/clipboardService";
 import { useUiStore } from "../../stores/uiStore";
@@ -14,6 +15,7 @@ import { normalizeMathDelimiters } from "../../utils/markdownMath";
 import { remarkPlugins, remarkPluginsWithBreaks } from "../../utils/markdownPlugins";
 import { normalizeFenceLang, resolveMarkdownRef } from "../../utils/markdownRefs";
 import { canRenderMermaid } from "../../utils/mermaidPreview";
+import { HistorySourceLink } from "../HistorySearch/HistorySourceLink";
 import { FileLink, looksLikeFilePath } from "../SessionArea/FileLink";
 import { CodeHighlight } from "../ui/CodeHighlight";
 import { CopyButton } from "../ui/CopyButton";
@@ -190,6 +192,8 @@ function MarkdownLink({
   if (typeof href !== "string" || href === "") {
     return <span className={styles.mdLinkDead}>{children}</span>;
   }
+  if (parseSessionMessageLink(href))
+    return <HistorySourceLink url={href}>{children}</HistorySourceLink>;
   const resolved = resolveMarkdownRef(href, sourcePath, baseDir);
   if (resolved) return <LocalMarkdownLink path={resolved}>{children}</LocalMarkdownLink>;
   if (isExternalHttpUrl(href)) {

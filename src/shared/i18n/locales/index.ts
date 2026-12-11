@@ -9,6 +9,7 @@ import { commitDialogMessages } from "./commitDialog";
 import { commonMessages } from "./common";
 import { contextMessages } from "./context";
 import { extensionMessages } from "./extensions";
+import { historySearchMessages } from "./historySearch";
 import { mcpMessages } from "./mcp";
 import { monitorMessages } from "./monitor";
 import { notificationMessages } from "./notification";
@@ -21,6 +22,7 @@ import { scheduledMessages } from "./scheduled";
 import { sessionMessages } from "./session";
 import { settingsMessages } from "./settings";
 import { sidenavMessages } from "./sidenav";
+import { tutorialMessages } from "./tutorial";
 import { uiMessages } from "./ui";
 import { windowMessages } from "./window";
 
@@ -40,7 +42,9 @@ const ALL_DEFS: MessageDefs = {
   ...chromeMessages,
   ...browserMessages,
   ...extensionMessages,
+  ...historySearchMessages,
   ...mcpMessages,
+  ...tutorialMessages,
   ...monitorMessages,
   ...commitDialogMessages,
   ...notificationMessages,

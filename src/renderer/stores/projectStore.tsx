@@ -18,6 +18,8 @@ interface ProjectStoreValue {
   /** 设置是否已加载（启动瞬间避免误判为"无项目"）。 */
   ready: boolean;
   selectProject: (id: string | null) => void;
+  /** Read current selection synchronously when guarding asynchronous navigation. */
+  readSelectedProjectId: () => string | null;
   removeProject: (id: string) => void;
   /** 把项目挪到列表的新下标（长按拖拽 / 行菜单上移下移共用）；越界夹取，写出设置。 */
   moveProject: (id: string, toIndex: number) => void;
@@ -36,6 +38,9 @@ function basename(dir: string): string {
 export function ProjectProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<PideskProject[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
+  const selectedProjectRef = useRef(currentProjectId);
+  selectedProjectRef.current = currentProjectId;
+  const readSelectedProjectId = useCallback(() => selectedProjectRef.current, []);
   const [ready, setReady] = useState(false);
   // 异步回调里需要最新列表做去重，setState updater 不保证同步执行
   const projectsRef = useRef<PideskProject[]>([]);
@@ -58,6 +63,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const selectProject = useCallback((id: string | null) => {
+    selectedProjectRef.current = id;
     setCurrentProjectId(id);
     settingsService.set({ lastProjectId: id });
   }, []);
@@ -68,6 +74,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setProjects(next);
       settingsService.set({ projects: next });
       if (currentProjectId === id) {
+        selectedProjectRef.current = null;
         setCurrentProjectId(null);
         settingsService.set({ lastProjectId: null });
       }
@@ -119,6 +126,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       currentProject: projects.find((p) => p.id === currentProjectId) ?? null,
       ready,
       selectProject,
+      readSelectedProjectId,
       removeProject,
       moveProject,
       addProjectByPicker,
@@ -128,6 +136,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       currentProjectId,
       ready,
       selectProject,
+      readSelectedProjectId,
       removeProject,
       moveProject,
       addProjectByPicker,

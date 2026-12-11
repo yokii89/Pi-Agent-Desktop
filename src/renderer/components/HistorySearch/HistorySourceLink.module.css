@@ -1,0 +1,19 @@
+.link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--spacing-xs);
+  color: var(--color-accent-link);
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: var(--spacing-xs);
+}
+
+.link svg {
+  flex: none;
+  align-self: center;
+}
+
+.link:focus-visible {
+  outline: 1px solid var(--color-accent-border);
+  outline-offset: var(--spacing-xs);
+}

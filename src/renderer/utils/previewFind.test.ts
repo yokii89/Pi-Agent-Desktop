@@ -21,6 +21,23 @@ describe("findMatchOffsets", () => {
     ]);
   });
 
+  it("Unicode 大小写匹配保留原文 UTF-16 偏移", () => {
+    expect(findMatchOffsets("İ NEEDLE needle", "needle")).toEqual([
+      [2, 8],
+      [9, 15],
+    ]);
+    expect(findMatchOffsets("🙂 ſ K", "s")).toEqual([[3, 4]]);
+    expect(findMatchOffsets("🙂 ſ K", "k")).toEqual([[5, 6]]);
+    expect(findMatchOffsets("İ i", "İ")).toEqual([[0, 1]]);
+  });
+
+  it("把正则元字符当作原文匹配", () => {
+    expect(findMatchOffsets("[a].* [A].*", "[a].*")).toEqual([
+      [0, 5],
+      [6, 11],
+    ]);
+  });
+
   it("没有命中时返回空数组", () => {
     expect(findMatchOffsets("hello", "zzz")).toEqual([]);
   });

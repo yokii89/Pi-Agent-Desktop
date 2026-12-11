@@ -115,6 +115,15 @@ function readEntryTimestamp(line: Buffer): string | null {
   return end === -1 ? null : prefix.slice(valueStart, end);
 }
 
+export interface SessionScanOptions {
+  /** Inclusive byte boundary from a previously observed file version. */
+  end?: number;
+  /** Reject oversized complete or partial records before concatenating or decoding. */
+  maxRecordBytes?: number;
+  /** Bound retained first-user text for callers that only need a list preview. */
+  previewMaxLength?: number;
+}
+
 /**
  * 流式扫描 JSONL 元数据（header / 用户消息 / 会话名 / 面板归属 / 最后消息时间）。
  *
@@ -125,7 +134,12 @@ function readEntryTimestamp(line: Buffer): string | null {
  * 逐行迭代按「块 + carry」收集，跨块超长行只在拿到换行时 concat 一次，
  * 避免把逐块增长的 pending 反复拼接（8MB 单行会退化成 O(n²) 拷贝）。
  */
-export async function scanSessionFile(file: string, startOffset = 0): Promise<SessionScanResult> {
+export async function scanSessionFile(
+  file: string,
+  startOffset = 0,
+  signal?: AbortSignal,
+  options: SessionScanOptions = {},
+): Promise<SessionScanResult> {
   const offset = Math.max(0, startOffset);
   let header: SessionHeader | null = null;
   let firstUserMessage: string | null = null;
@@ -186,7 +200,7 @@ export async function scanSessionFile(file: string, startOffset = 0): Promise<Se
         };
         if (entry.message?.role === "user") {
           if (firstUserMessage === null && offset === 0 && lineStartAbs < SESSION_HEAD_SCAN_BYTES)
-            firstUserMessage = extractUserText(entry.message.content);
+            firstUserMessage = extractUserText(entry.message.content, options.previewMaxLength);
           latestUserMessageLine.value = line;
         }
       } catch {
@@ -237,17 +251,22 @@ export async function scanSessionFile(file: string, startOffset = 0): Promise<Se
     }
   };
 
-  const stream = createReadStream(file, { start: offset });
+  if (signal?.aborted) throw new Error("Session metadata scan superseded");
+  const stream = createReadStream(file, { start: offset, end: options.end });
+  const maxRecordBytes = options.maxRecordBytes ?? Number.POSITIVE_INFINITY;
   /** 尚未遇到换行的行片段；跨块拼接只发生在整行收齐时。 */
   let carry: Buffer[] = [];
   let carryLength = 0;
   for await (const chunk of stream) {
+    if (signal?.aborted) throw new Error("Session metadata scan superseded");
     const chunkBuffer = chunk as Buffer;
     let pos = 0;
     for (;;) {
       const newlineIndex = chunkBuffer.indexOf(0x0a, pos);
       if (newlineIndex === -1) break;
       const piece = chunkBuffer.subarray(pos, newlineIndex);
+      if (carryLength + piece.length > maxRecordBytes)
+        throw new Error("History JSONL record exceeds read budget");
       let line = piece;
       if (carryLength > 0) {
         carry.push(piece);
@@ -262,6 +281,8 @@ export async function scanSessionFile(file: string, startOffset = 0): Promise<Se
     }
     if (pos < chunkBuffer.length) {
       const rest = chunkBuffer.subarray(pos);
+      if (carryLength + rest.length > maxRecordBytes)
+        throw new Error("History JSONL record exceeds read budget");
       carry.push(rest);
       carryLength += rest.length;
     }

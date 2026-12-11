@@ -83,6 +83,8 @@ interface TaskInputProps {
   draftKey: string;
   /** SessionArea 持有的聚焦请求；工作目录变更导致输入栏重挂载时仍可恢复焦点。 */
   workspaceFocusSeq: number;
+  /** Clear a historical reading location when the user submits a follow-up. */
+  onSubmit?: () => void;
   onWorkspaceSelected: () => void;
 }
 
@@ -94,6 +96,7 @@ export function TaskInput({
   variant,
   draftKey,
   workspaceFocusSeq,
+  onSubmit,
   onWorkspaceSelected,
 }: TaskInputProps) {
   const t = useT();
@@ -563,6 +566,7 @@ export function TaskInput({
     setStaleConfirm(false);
     hideSuggestNow();
     composer.focus();
+    onSubmit?.();
     await submit((draft) => send(finalText, { ...contextPayload, draft }, intent));
   };
 

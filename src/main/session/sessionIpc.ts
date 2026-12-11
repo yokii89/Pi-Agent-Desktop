@@ -38,6 +38,7 @@ import { getSettings } from "../settings/settings";
 import { buildContextBreakdown } from "./contextBreakdown";
 import { disposeIdleSession } from "./disposeIdleSession";
 import { exportSessionHtml, exportSessionMarkdown } from "./exportSession";
+import { registerHistorySearchIpc } from "./historySearchIpc";
 import { invalidateGatewayModelCache, listApiKeyProviders } from "./piAuth";
 import {
   activateCredential,
@@ -304,6 +305,7 @@ function piInfoFallbackLabel(info: Pick<PiInfo, "provider" | "model">): string |
 
 /** 注册 pi RPC 会话 IPC（多实例：进程绑定 handler 必须带 sessionId）。 */
 export function registerSessionIpc(): void {
+  registerHistorySearchIpc();
   ipcMain.handle(
     SESSION_IPC.start,
     (_event, req: SessionStartRequest): Promise<IpcResult<SessionId>> =>

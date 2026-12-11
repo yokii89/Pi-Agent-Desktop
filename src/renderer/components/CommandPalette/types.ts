@@ -1,14 +1,15 @@
 import type { Icon } from "@phosphor-icons/react";
+import type { HistorySearchHit } from "../../../shared/historySearch";
 
 /**
  * 结果分区（与 ZCode CommandCenterDialog 的结果源对齐）。
  * `changes`（最近改动）只在空查询下出现，不作为可搜索作用域。
  */
-export type PaletteSectionId = "commands" | "sessions" | "files" | "changes";
+export type PaletteSectionId = "commands" | "sessions" | "files" | "history" | "changes";
 
 /**
- * 搜索作用域：由输入前缀推导（`>` 命令 / `#` 会话 / `@` 文件），或点击 Tab 显式设置。
- * `all` = 不限定，三类结果都出。
+ * 搜索作用域：由输入前缀推导（`>` 命令 / `#` 会话 / `@` 文件 / `?` 正文），或点击 Tab 设置。
+ * 正文仅在专用范围搜索，避免每次查命令或文件时扫描历史。
  */
 export type PaletteScope = "all" | Exclude<PaletteSectionId, "changes">;
 
@@ -36,7 +37,11 @@ export interface PaletteItem {
   highlight?: PaletteItemHighlight;
   /** 小写检索文本：标题 + 副标题 + 关键词（中英并列，提升模糊命中率）。 */
   searchText: string;
-  /** 选中后执行；面板在 run 后自行关闭。 */
+  /** 正文结果保留原始匹配坐标，供专用结果行与引用入口使用。 */
+  historyHit?: HistorySearchHit;
+  /** 切换搜索范围或等待原消息定位时保持面板打开，由动作决定何时关闭。 */
+  keepOpen?: boolean;
+  /** 选中后执行；默认执行前关闭面板。 */
   run: () => void | Promise<void>;
 }
 

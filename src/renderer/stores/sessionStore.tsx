@@ -108,6 +108,10 @@ interface SessionMetaValue {
   allSessions: SessionSummary[];
   /** 活动会话对应的 JSONL 文件（恢复历史会话时非空）。 */
   activeSessionFile: string | null;
+  /** Explicit navigation revision, including reopening the same session. */
+  navigationRevision: number;
+  /** Read the synchronous revision before accepting an asynchronous navigation result. */
+  readNavigationRevision: () => number;
   /**
    * 会话文件 → 待读标记（侧栏状态图标；docs/design/82）。
    * done / error 由 run 收口写入，unread 由行菜单写入；获得焦点即清。
@@ -453,6 +457,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const activeKeyRef = useRef<SessionId | null>(null);
   activeKeyRef.current = bucketsState.activeKey;
   const activeIntentRef = useRef(0);
+  const [navigationRevision, setNavigationRevision] = useState(0);
+  const readNavigationRevision = useCallback(() => activeIntentRef.current, []);
   /** 待用新会话 id（docs/design/44 A2）：点击"新建会话"即对它预热，发送时消费。 */
   const pendingNewChatRef = useRef<{ cwd: string | null; id: SessionId } | null>(null);
   /** 在途的单条队列动作：stop 等它落定再 abort，避免重排的消息在停止后开新一轮。 */
@@ -515,6 +521,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   /** active 切换：绑定 sessionService 当前 id（进程绑定型 IPC 路由用）。 */
   const bindActive = useCallback((id: SessionId | null) => {
     activeIntentRef.current += 1;
+    setNavigationRevision(activeIntentRef.current);
     sessionService.bindActiveSession(id);
     activeKeyRef.current = id;
   }, []);
@@ -2343,6 +2350,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       activeSessionId: bucketsState.activeKey,
       allSessions,
       activeSessionFile,
+      navigationRevision,
+      readNavigationRevision,
       attentionFiles: bucketsState.attentionFiles,
       runningFiles,
       pinnedFiles,
@@ -2400,6 +2409,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       bucketsState.activeKey,
       allSessions,
       activeSessionFile,
+      navigationRevision,
+      readNavigationRevision,
       bucketsState.attentionFiles,
       runningFiles,
       pinnedFiles,

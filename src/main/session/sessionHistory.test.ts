@@ -124,7 +124,7 @@ describe("getSessionMeta", () => {
       "utf8",
     );
     const next = await getSessionMeta(file);
-    expect(scan).toHaveBeenLastCalledWith(file, initialSize);
+    expect(scan).toHaveBeenLastCalledWith(file, initialSize, undefined);
     expect(next.viewOwner).toEqual(VIEW_OWNER);
     expect(next.header?.id).toBe("owned");
     expect(next.firstUserMessage).toBe("第一条");

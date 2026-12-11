@@ -60,14 +60,17 @@ const EMPTY_META: SessionMeta = {
  * pi 自己的会话列表本来就是整文件读取（session-manager buildSessionInfo），
  * 这里首次遇到文件时也全量扫一次；之后按 mtime/size 缓存，只消费追加区间。
  */
-export async function getSessionMeta(file: string): Promise<SessionMeta> {
+export async function getSessionMeta(file: string, signal?: AbortSignal): Promise<SessionMeta> {
+  if (signal?.aborted) throw new Error("Session metadata scan superseded");
   let stat: fs.Stats;
   try {
     stat = await fsp.stat(file);
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     metaCache.delete(file);
     return EMPTY_META;
   }
+  if (signal?.aborted) throw new Error("Session metadata scan superseded");
 
   const cached = metaCache.get(file);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
@@ -76,7 +79,7 @@ export async function getSessionMeta(file: string): Promise<SessionMeta> {
 
   try {
     if (cached && stat.size > cached.size && stat.size >= cached.scannedBytes) {
-      const scan = await scanSessionFile(file, cached.scannedBytes);
+      const scan = await scanSessionFile(file, cached.scannedBytes, signal);
       const next: MetaCacheEntry = {
         mtimeMs: stat.mtimeMs,
         size: stat.size,
@@ -95,7 +98,7 @@ export async function getSessionMeta(file: string): Promise<SessionMeta> {
       return next;
     }
 
-    const scan = await scanSessionFile(file, 0);
+    const scan = await scanSessionFile(file, 0, signal);
     const next: MetaCacheEntry = {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
@@ -110,7 +113,8 @@ export async function getSessionMeta(file: string): Promise<SessionMeta> {
     };
     metaCache.set(file, next);
     return next;
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     // 扫描期间被删除 / 截断：按空元数据处理，下次列表重试
     metaCache.delete(file);
     return EMPTY_META;

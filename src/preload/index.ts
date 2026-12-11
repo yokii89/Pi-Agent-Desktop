@@ -23,6 +23,12 @@ import type {
 } from "../shared/github";
 import { GITHUB_IPC } from "../shared/github";
 import type {
+  HistoryMessageLocation,
+  HistorySearchRequest,
+  HistorySearchResult,
+  SessionMessageTarget,
+} from "../shared/historySearch";
+import type {
   ApplyAppIconResult,
   BrowserBoundsRequest,
   BrowserCloseInstanceRequest,
@@ -435,6 +441,18 @@ contextBridge.exposeInMainWorld("pidesk", {
       ipcRenderer.invoke(SESSION_IPC.list, { cwd }),
     /** 读取全部 pi 会话历史（含各会话工作目录）。 */
     listAll: (): Promise<IpcResult<SessionSummary[]>> => ipcRenderer.invoke(SESSION_IPC.listAll),
+    /** Search saved original bodies; returns snippets rather than model context. */
+    searchHistory: (request: HistorySearchRequest): Promise<IpcResult<HistorySearchResult>> =>
+      ipcRenderer.invoke(SESSION_IPC.searchHistory, request),
+    /** Read a separate saved body window without touching live transcript state. */
+    locateHistoryMessage: (
+      target: SessionMessageTarget,
+    ): Promise<IpcResult<HistoryMessageLocation | null>> =>
+      ipcRenderer.invoke(SESSION_IPC.locateHistoryMessage, target),
+    cancelHistorySearch: (): Promise<IpcResult<null>> =>
+      ipcRenderer.invoke(SESSION_IPC.cancelHistorySearch),
+    cancelHistoryLocate: (): Promise<IpcResult<null>> =>
+      ipcRenderer.invoke(SESSION_IPC.cancelHistoryLocate),
     /** 读取指定会话消息（RPC get_messages）。 */
     messages: (sessionId: SessionId): Promise<IpcResult<PiChatMessage[]>> =>
       ipcRenderer.invoke(SESSION_IPC.messages, { sessionId }),

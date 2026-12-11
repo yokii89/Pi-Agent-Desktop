@@ -32,7 +32,8 @@ function isEntry(value: unknown): value is PaletteSearchHistoryEntry {
     (entry.scope === "all" ||
       entry.scope === "commands" ||
       entry.scope === "sessions" ||
-      entry.scope === "files")
+      entry.scope === "files" ||
+      entry.scope === "history")
   );
 }
 
@@ -64,7 +65,7 @@ export function pushPaletteSearchHistory(params: {
   scope: PaletteScope;
 }): PaletteSearchHistoryEntry[] {
   const query = params.query.trim();
-  if (!query || query === ">" || query === "#" || query === "@") {
+  if (!query || query === ">" || query === "#" || query === "@" || query === "?") {
     return readPaletteSearchHistory(params.workspaceKey);
   }
   const nextEntry: PaletteSearchHistoryEntry = {

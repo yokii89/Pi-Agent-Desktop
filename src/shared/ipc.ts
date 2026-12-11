@@ -412,6 +412,14 @@ export const SESSION_IPC = {
   list: "pidesk:session:list",
   /** 读取全部 pi 会话历史（含各会话的工作目录，供侧边栏按项目分组）。 */
   listAll: "pidesk:session:listAll",
+  /** Search saved original user/assistant bodies, including alternate branches. */
+  searchHistory: "pidesk:session:searchHistory",
+  /** Resolve a saved header/entry identity to a bounded read-only body window. */
+  locateHistoryMessage: "pidesk:session:locateHistoryMessage",
+  /** Cancel the active body search for this renderer. */
+  cancelHistorySearch: "pidesk:session:cancelHistorySearch",
+  /** Cancel the active historical message lookup for this renderer. */
+  cancelHistoryLocate: "pidesk:session:cancelHistoryLocate",
   /** 读取指定会话消息（RPC `get_messages`，恢复历史会话用）。 */
   messages: "pidesk:session:messages",
   /** 移除历史会话（会话 JSONL 文件移入系统回收站）。 */

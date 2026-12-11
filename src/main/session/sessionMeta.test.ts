@@ -71,6 +71,26 @@ function userMessageEntry(id: string, content: unknown): string {
 }
 
 describe("scanSessionFile", () => {
+  it("读取历史搜索的固定文件边界并限制首条提示词预览", async () => {
+    const file = await writeSession([HEADER, userMessageEntry("first", "x".repeat(2000))]);
+    const size = (await fsp.stat(file)).size;
+    await fsp.appendFile(file, `${userMessageEntry("later", "newer body")}\n`);
+    const scan = await scanSessionFile(file, 0, undefined, {
+      end: size - 1,
+      previewMaxLength: 256,
+    });
+    expect(scan.scannedBytes).toBe(size);
+    expect(scan.firstUserMessage).toBe("x".repeat(256));
+    expect(scan.latestUserMessage.value).toBe("x".repeat(256));
+  });
+
+  it.each([true, false])("在拼接或解析前拒绝超预算记录（末尾换行=%s）", async (newline) => {
+    const file = await writeSession([HEADER, "x".repeat(100_000)], newline);
+    await expect(scanSessionFile(file, 0, undefined, { maxRecordBytes: 70_000 })).rejects.toThrow(
+      "exceeds read budget",
+    );
+  });
+
   it.each(REMOTE_THINKING_LEVELS)("提取最后模型与有效思考档位 %s", async (thinkingLevel) => {
     const file = await writeSession([
       HEADER,

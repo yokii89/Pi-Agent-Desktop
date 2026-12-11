@@ -1,4 +1,10 @@
 import type {
+  HistoryMessageLocation,
+  HistorySearchRequest,
+  HistorySearchResult,
+  SessionMessageTarget,
+} from "../../shared/historySearch";
+import type {
   PiChatMessage,
   PiImageContent,
   PiModelOption,
@@ -141,6 +147,34 @@ export const sessionService = {
     const api = pideskApi();
     if (!api) return Promise.resolve([]);
     return unwrap(api.session.listAll()).catch(() => []);
+  },
+
+  /** Search saved original user/assistant bodies; errors remain visible to callers. */
+  searchHistory(request: HistorySearchRequest): Promise<HistorySearchResult> {
+    const api = pideskApi();
+    if (!api) return Promise.reject(new Error("preload 未就绪"));
+    return unwrap(api.session.searchHistory(request));
+  },
+
+  /** Read a separate historical body window without changing the running transcript. */
+  locateHistoryMessage(target: SessionMessageTarget): Promise<HistoryMessageLocation | null> {
+    const api = pideskApi();
+    if (!api) return Promise.reject(new Error("preload 未就绪"));
+    return unwrap(api.session.locateHistoryMessage(target));
+  },
+
+  /** Cancel the active search when its dialog closes or its request is superseded. */
+  cancelHistorySearch(): void {
+    pideskApi()
+      ?.session.cancelHistorySearch()
+      .catch(() => {});
+  },
+
+  /** Cancel an obsolete historical lookup after navigation is dismissed. */
+  cancelHistoryLocate(): void {
+    pideskApi()
+      ?.session.cancelHistoryLocate()
+      .catch(() => {});
   },
 
   /** 读取当前会话消息（恢复历史会话时渲染）。 */

@@ -1,4 +1,5 @@
 import { defaultUrlTransform } from "react-markdown";
+import { parseSessionMessageLink } from "../../shared/historySearch";
 import { resolveMarkdownRef } from "./markdownRefs";
 
 export type MarkdownImageSource = { kind: "local"; path: string } | { kind: "url"; url: string };
@@ -28,6 +29,7 @@ export function resolveMarkdownImageSource(
 /** 本地链接交受控点击处理器；data URL 仅允许作为图片来源。 */
 export function markdownUrlTransform(url: string, key: string): string {
   if (key === "src" && resolveMarkdownImageSource(url, null, "/")) return url;
+  if (key === "href" && parseSessionMessageLink(url)) return url;
   if (key === "href" && resolveMarkdownRef(url)) return url;
   return defaultUrlTransform(url);
 }

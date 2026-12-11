@@ -26,6 +26,11 @@
 }
 
 /* 最近会话快捷入口（docs/design/13 P2-3）：轻量行式，不做成卡片墙 */
+.tutorialButton {
+  --button-padding: var(--spacing-xs) var(--spacing-md);
+  margin-top: var(--spacing-sm);
+}
+
 .recents {
   display: flex;
   flex-direction: column;

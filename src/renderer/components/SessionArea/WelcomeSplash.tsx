@@ -1,3 +1,4 @@
+import { BookOpen } from "@phosphor-icons/react";
 import { useMemo } from "react";
 import type { SessionSummary } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
@@ -8,6 +9,7 @@ import { buildSessionTree, excludeArchivedSessions } from "../../utils/sessionGr
 import { sessionTitle } from "../../utils/sessionTitle";
 import { formatShortRelativeTime } from "../../utils/time";
 import { useOpenHistory } from "../SideNav/useOpenHistory";
+import { Button } from "../ui/Button";
 import styles from "./WelcomeSplash.module.css";
 
 /** 空态展示的最近会话条数（docs/design/13 P2-3）：够回访，不喧宾。 */
@@ -30,6 +32,7 @@ export function WelcomeSplash() {
   const { allSessions, pinnedFiles, archivedFiles } = useSessionMeta();
   const { projects } = useProjectStore();
   const welcomeRecentsEnabled = useUiStore().welcomeRecentsEnabled;
+  const { openTutorial } = useUiStore();
   const { open } = useOpenHistory();
 
   // 复用侧栏的归属树（cwd → 项目 + 置顶前移），再按最后活动时间取最近几条；
@@ -54,6 +57,10 @@ export function WelcomeSplash() {
   return (
     <div className={styles.splash}>
       <h1 className={styles.headline}>{t("session.welcome.headline")}</h1>
+      <Button className={styles.tutorialButton} onClick={openTutorial}>
+        <BookOpen size={16} weight="regular" />
+        {t("tutorial.open")}
+      </Button>
       {recents.length > 0 && (
         <div className={styles.recents}>
           {recents.map(({ session, projectId }) => {

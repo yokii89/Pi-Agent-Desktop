@@ -1,0 +1,139 @@
+.window {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.banner {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-lg);
+  background: var(--color-bg-elevated);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.bannerText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.bannerText strong {
+  color: var(--color-text);
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  --panel-base-right: var(--spacing-xl);
+  padding: 0 calc(var(--panel-base-right) + var(--session-monitor-width)) 0 var(--spacing-xl);
+}
+
+.inner {
+  max-width: min(100%, var(--session-input-column));
+  margin: 0 auto;
+  padding: var(--spacing-lg) 0 var(--session-input-clearance);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+}
+
+.source {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.message {
+  border-radius: var(--radius-md);
+  padding: var(--spacing-sm);
+  outline: 1px solid transparent;
+}
+
+.message[data-history-target] {
+  outline-color: var(--color-accent-border);
+}
+
+.message[data-kind="user"] {
+  margin-left: var(--spacing-xl);
+  color: var(--color-accent-bubble-text);
+  background: var(--color-accent-bubble);
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-sm);
+  font-size: var(--font-size-sm);
+  opacity: 0.85;
+}
+
+.quote {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin-left: auto;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.quote:hover {
+  background: var(--color-bg-hover);
+}
+
+.quote:focus-visible {
+  outline: 1px solid var(--color-accent-border);
+}
+
+.bodyText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--session-stream-font-md);
+  line-height: var(--code-line-height);
+}
+
+.textPages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  margin-top: var(--spacing-sm);
+}
+
+:global(::highlight(pidesk-history-match)) {
+  color: var(--color-text-strong);
+  background: var(--color-selection);
+}
+
+.hint {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.inner button {
+  user-select: none;
+}
+
+.inner ::selection {
+  background: var(--color-selection);
+}

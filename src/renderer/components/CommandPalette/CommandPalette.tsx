@@ -8,9 +8,12 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { HISTORY_SEARCH_QUERY_LIMIT } from "../../../shared/historySearch";
 import { useGlidePill } from "../../hooks/useGlidePill";
 import { useT } from "../../hooks/useT";
 import { useUiStore } from "../../stores/uiStore";
+import { HistorySearchControls, HistorySearchStatus } from "../HistorySearch/HistorySearchControls";
+import { HistorySearchRow } from "../HistorySearch/HistorySearchRow";
 import glideStyles from "../ui/GlideList.module.css";
 import { Modal } from "../ui/Modal";
 import { Segmented } from "../ui/Segmented";
@@ -24,14 +27,15 @@ const SCOPE_TABS: { scope: PaletteScope; labelKey: string; icon: typeof ListBull
   { scope: "commands", labelKey: "palette.scope.commands", icon: Lightning },
   { scope: "sessions", labelKey: "palette.scope.sessions", icon: ChatCircle },
   { scope: "files", labelKey: "palette.scope.files", icon: File },
+  { scope: "history", labelKey: "palette.scope.history", icon: ChatCircle },
 ];
 
 /** 历史 chips 收起时可见条数（ZCode 同款，超出经展开按钮查看）。 */
 const HISTORY_PREVIEW_LIMIT = 6;
 
 /**
- * 命令面板（docs/design 30 §2.2）：Ctrl+Shift+P 弹出，边打字边出「命令 / 会话 / 文件」
- * 分区结果，↑↓ 导航、Enter 直达、Esc 关闭；空查询展示最近改动 / 最近会话 / 搜索历史。
+ * 命令面板（docs/design 30 §2.2）：Ctrl+Shift+P 弹出，支持命令、会话、文件与历史正文搜索。
+ * ↑↓ 导航、Enter 直达、Esc 关闭；空查询展示最近改动 / 最近会话 / 搜索历史。
  * UI 参考 ZCode CommandCenterDialog，改用本仓 tokens.css + CSS Modules + Phosphor，零新依赖。
  */
 export function CommandPalette() {
@@ -56,6 +60,7 @@ export function CommandPalette() {
     runActive,
     filesLoading,
     filesError,
+    historySearch,
     historyEntries,
     clearHistory,
     expandedSections,
@@ -118,11 +123,12 @@ export function CommandPalette() {
 
   if (!commandPaletteOpen) return null;
 
+  const isHistorySearch = scope === "history";
   const hasQuery = query.trim().length > 0;
   const hasResults = flatItems.length > 0;
   const showFilesError = filesError && hasQuery && (scope === "all" || scope === "files");
-  const showEmpty = hasQuery && !hasResults && !filesLoading && !showFilesError;
-  const showHistory = !hasQuery && historyEntries.length > 0;
+  const showEmpty = !isHistorySearch && hasQuery && !hasResults && !filesLoading && !showFilesError;
+  const showHistory = !isHistorySearch && !hasQuery && historyEntries.length > 0;
 
   let runningIndex = -1;
 
@@ -132,6 +138,7 @@ export function CommandPalette() {
       onClose={close}
       ariaLabel={t("palette.title")}
       panelClassName={styles.palette}
+      initialFocusRef={inputRef}
     >
       <div className={styles.searchBar}>
         <MagnifyingGlass size={16} weight="regular" className={styles.searchIcon} />
@@ -139,15 +146,21 @@ export function CommandPalette() {
           ref={inputRef}
           className={styles.input}
           value={rawQuery}
-          placeholder={t("palette.placeholder")}
+          placeholder={t(isHistorySearch ? "history.placeholder" : "palette.placeholder")}
+          aria-label={t(isHistorySearch ? "history.title" : "palette.title")}
+          maxLength={isHistorySearch ? HISTORY_SEARCH_QUERY_LIMIT + 1 : undefined}
+          readOnly={isHistorySearch && historySearch.busy}
+          autoComplete="off"
+          spellCheck={false}
           role="combobox"
           aria-expanded={hasResults}
           aria-controls="palette-listbox"
+          aria-activedescendant={hasResults ? `palette-opt-${activeIndex}` : undefined}
           aria-autocomplete="list"
           onChange={(event) => setRawQuery(event.target.value)}
           onKeyDown={(event) => {
             // 输入法组合期：Enter/↑↓/Esc 属于候选操作，不驱动面板导航
-            if (event.nativeEvent.isComposing) return;
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "ArrowDown") {
               event.preventDefault();
               moveActive(1);
@@ -170,7 +183,7 @@ export function CommandPalette() {
         <Segmented
           className={styles.scopeSeg}
           semantics="tab"
-          focusMode="none"
+          focusMode="roving"
           scrollable
           equal={false}
           size="sm"
@@ -181,7 +194,7 @@ export function CommandPalette() {
             return {
               value: tab.scope,
               label: t(tab.labelKey),
-              icon: <Icon size={12} weight="regular" />,
+              icon: <Icon size={16} weight="regular" />,
             };
           })}
           onChange={(next) => {
@@ -191,21 +204,25 @@ export function CommandPalette() {
         />
       </div>
 
+      {isHistorySearch && <HistorySearchControls search={historySearch} />}
+
       <div
         ref={listRef}
         id="palette-listbox"
         className={styles.list}
         role="listbox"
-        aria-label={t("palette.title")}
-        aria-activedescendant={hasResults ? `palette-opt-${activeIndex}` : undefined}
+        aria-label={t(isHistorySearch ? "history.title" : "palette.title")}
+        aria-busy={isHistorySearch && (historySearch.loading || historySearch.loadingMore)}
         tabIndex={-1}
         {...pill.listProps}
+        onPointerDown={isHistorySearch ? undefined : pill.listProps.onPointerDown}
       >
         <span ref={pill.pillRef} className={glideStyles.pill} aria-hidden="true" />
-        {!hasResults && !showEmpty && !filesLoading && !showFilesError && (
+        {isHistorySearch && <HistorySearchStatus search={historySearch} />}
+        {!isHistorySearch && !hasResults && !showEmpty && !filesLoading && !showFilesError && (
           <p className={styles.placeholderHint}>{t("palette.placeholder.all")}</p>
         )}
-        {filesLoading && !hasResults && (
+        {!isHistorySearch && filesLoading && !hasResults && (
           <p className={styles.placeholderHint}>{t("palette.filesLoading")}</p>
         )}
         {showFilesError && <p className={styles.errorHint}>{t("palette.filesError")}</p>}
@@ -216,10 +233,39 @@ export function CommandPalette() {
           const offset = runningIndex + 1;
           return (
             <div key={section.id} className={styles.section}>
-              <div className={styles.sectionHeader}>{t(section.titleKey)}</div>
+              <div
+                className={styles.sectionHeader}
+                aria-live={section.id === "history" ? "polite" : undefined}
+              >
+                {section.id === "history"
+                  ? t("history.resultCount", {
+                      shown: section.items.length,
+                      total: section.totalMatches,
+                    })
+                  : t(section.titleKey)}
+              </div>
               {section.items.map((item, i) => {
                 runningIndex += 1;
                 const globalIndex = offset + i;
+                if (item.historyHit) {
+                  const hit = item.historyHit;
+                  return (
+                    <HistorySearchRow
+                      key={item.id}
+                      hit={hit}
+                      title={item.title}
+                      index={globalIndex}
+                      active={globalIndex === activeIndex}
+                      optionId={`palette-opt-${globalIndex}`}
+                      disabled={historySearch.busy}
+                      onSelect={(detail) => {
+                        if (!pill.consumeClick(detail)) runItem(item);
+                      }}
+                      onQuote={() => historySearch.quoteHit(hit)}
+                      onFocusQuote={() => setActiveIndex(globalIndex)}
+                    />
+                  );
+                }
                 return (
                   <PaletteRow
                     key={item.id}
@@ -235,21 +281,35 @@ export function CommandPalette() {
                   />
                 );
               })}
-              {section.totalMatches > section.items.length && !expandedSections.has(section.id) && (
-                <button
-                  type="button"
-                  className={styles.moreRow}
-                  onClick={() => {
-                    expandSection(section.id);
-                    inputRef.current?.focus();
-                  }}
-                >
-                  {t("palette.showMore", { count: section.totalMatches - section.items.length })}
-                </button>
-              )}
+              {section.id !== "history" &&
+                section.totalMatches > section.items.length &&
+                !expandedSections.has(section.id) && (
+                  <button
+                    type="button"
+                    className={styles.moreRow}
+                    onClick={() => {
+                      expandSection(section.id);
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    {t("palette.showMore", { count: section.totalMatches - section.items.length })}
+                  </button>
+                )}
             </div>
           );
         })}
+        {isHistorySearch &&
+          historySearch.nextOffset !== null &&
+          historySearch.failedOffset === null && (
+            <button
+              type="button"
+              className={styles.moreRow}
+              disabled={historySearch.busy || historySearch.loading || historySearch.loadingMore}
+              onClick={historySearch.loadMore}
+            >
+              {t(historySearch.loadingMore ? "history.loading" : "history.more")}
+            </button>
+          )}
       </div>
 
       {showHistory && (
@@ -321,7 +381,7 @@ export function CommandPalette() {
         </span>
         <span className={styles.footerHint}>
           <kbd className={styles.kbd}>↵</kbd>
-          {t("palette.hint.open")}
+          {t(isHistorySearch ? "history.openSource" : "palette.hint.open")}
         </span>
         <span className={styles.footerHint}>
           <kbd className={styles.kbd}>Esc</kbd>

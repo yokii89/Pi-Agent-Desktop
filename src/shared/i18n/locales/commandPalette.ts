@@ -7,12 +7,12 @@ import { defineMessages } from "../types";
 export const commandPaletteMessages = defineMessages({
   "palette.title": { "zh-CN": "命令面板", "en-US": "Command palette" },
   "palette.placeholder": {
-    "zh-CN": "搜索命令、会话或文件…",
-    "en-US": "Search commands, sessions or files…",
+    "zh-CN": "搜索命令、会话、文件或历史正文…",
+    "en-US": "Search commands, sessions, files or message text…",
   },
   "palette.placeholder.all": {
-    "zh-CN": "输入以搜索（> 命令 · # 会话 · @ 文件）",
-    "en-US": "Type to search (> commands · # sessions · @ files)",
+    "zh-CN": "输入以搜索（> 命令 · # 会话 · @ 文件 · ? 正文）",
+    "en-US": "Type to search (> commands · # sessions · @ files · ? message text)",
   },
 
   // —— 作用域 Tab ——
@@ -21,11 +21,13 @@ export const commandPaletteMessages = defineMessages({
   "palette.scope.commands": { "zh-CN": "命令", "en-US": "Commands" },
   "palette.scope.sessions": { "zh-CN": "会话", "en-US": "Sessions" },
   "palette.scope.files": { "zh-CN": "文件", "en-US": "Files" },
+  "palette.scope.history": { "zh-CN": "正文", "en-US": "Message text" },
 
   // —— 分区标题 ——
   "palette.section.commands": { "zh-CN": "命令", "en-US": "Commands" },
   "palette.section.sessions": { "zh-CN": "会话", "en-US": "Sessions" },
   "palette.section.files": { "zh-CN": "文件", "en-US": "Files" },
+  "palette.section.history": { "zh-CN": "历史正文", "en-US": "Conversation text" },
   "palette.section.changes": { "zh-CN": "最近改动", "en-US": "Recent changes" },
 
   // —— 状态 / 交互 ——

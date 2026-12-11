@@ -1,5 +1,6 @@
-import { ChatCircle, File, Folder } from "@phosphor-icons/react";
+import { BookOpen, ChatCircle, File, Folder, MagnifyingGlass } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HISTORY_SEARCH_QUERY_LIMIT } from "../../../shared/historySearch";
 import type { TranslateFn } from "../../../shared/i18n";
 import type { FsSearchHit, GitChange, GitStatusResult, SessionSummary } from "../../../shared/ipc";
 import { ACTION_REGISTRY } from "../../actions/actionRegistry";
@@ -12,6 +13,7 @@ import { useUiStore } from "../../stores/uiStore";
 import { excludeArchivedSessions } from "../../utils/sessionGroups";
 import { sessionTitle } from "../../utils/sessionTitle";
 import { formatShortRelativeTime } from "../../utils/time";
+import { type HistoryPaletteResults, useHistoryPalette } from "../HistorySearch/useHistoryPalette";
 import { fuzzyMatch, fuzzyScore } from "./fuzzy";
 import {
   clearPaletteSearchHistory,
@@ -40,12 +42,13 @@ const SECTION_TITLE_KEYS: Record<PaletteSectionId, string> = {
   commands: "palette.section.commands",
   sessions: "palette.section.sessions",
   files: "palette.section.files",
+  history: "palette.section.history",
   changes: "palette.section.changes",
 };
 
 const EMPTY_SESSIONS: SessionSummary[] = [];
 
-/** 输入前缀 → 作用域（`>` 命令 / `#` 会话 / `@` 文件），与 ZCode resolveQueryScope 一致。 */
+/** 输入前缀 → 作用域（`>` 命令 / `#` 会话 / `@` 文件 / `?` 正文）。 */
 function resolveQueryScope(rawQuery: string): {
   query: string;
   scope: PaletteScope;
@@ -55,6 +58,7 @@ function resolveQueryScope(rawQuery: string): {
   if (prefix === ">") return { query: trimmed.slice(1).trimStart(), scope: "commands" };
   if (prefix === "#") return { query: trimmed.slice(1).trimStart(), scope: "sessions" };
   if (prefix === "@") return { query: trimmed.slice(1).trimStart(), scope: "files" };
+  if (prefix === "?") return { query: trimmed.slice(1).trimStart(), scope: "history" };
   return { query: rawQuery.trim(), scope: "all" };
 }
 
@@ -63,6 +67,7 @@ export function scopeToPrefix(scope: PaletteScope): string {
   if (scope === "commands") return ">";
   if (scope === "sessions") return "#";
   if (scope === "files") return "@";
+  if (scope === "history") return "?";
   return "";
 }
 
@@ -122,6 +127,7 @@ export interface PaletteResults {
   runActive: () => void;
   filesLoading: boolean;
   filesError: boolean;
+  historySearch: HistoryPaletteResults;
   historyEntries: PaletteSearchHistoryEntry[];
   clearHistory: () => void;
   expandedSections: ReadonlySet<PaletteSectionId>;
@@ -138,7 +144,14 @@ export function usePaletteResults(open: boolean): PaletteResults {
   const t = useT();
   // dispatch / openReview 供文件与最近改动结果源的打开请求使用（保持具体依赖，避免整包 ctx 触发重搜）；
   // 动作执行统一走 actionCtx，与全局快捷键共用装配
-  const { dispatch, openReview, closeCommandPalette, showToast } = useUiStore();
+  const {
+    dispatch,
+    openReview,
+    closeCommandPalette,
+    commandPaletteInitialQuery,
+    openTutorial,
+    showToast,
+  } = useUiStore();
   const { allSessions, archivedFiles, sessionWorkingDir, openSessionFile } = useSessionMeta();
   const actionCtx = useActionContext();
 
@@ -159,15 +172,14 @@ export function usePaletteResults(open: boolean): PaletteResults {
   /** 搜索历史按工作目录隔离；无工作目录时落 default 键。 */
   const workspaceKey = sessionWorkingDir ?? "";
 
-  // 打开即同步复位（React 渲染期调整模式）：高亮药丸要求「打开 / 换查询的同一个 commit 里
-  // 选中项已经是首项」，复位留给 effect 会慢一拍，药丸先落去上一轮的行再被拽回来——
-  // 派生光标慢一拍会被动画放大成可见抖动（docs/design/51 §七）。
+  // Only opening or an explicit prefilled request resets input. Source navigation can change
+  // the active working directory before its transcript has loaded; resetting here cancels that open.
   const [lastOpenKey, setLastOpenKey] = useState<string | null>(null);
-  const openKey = open ? workspaceKey : null;
+  const openKey = open ? commandPaletteInitialQuery : null;
   if (openKey !== lastOpenKey) {
     setLastOpenKey(openKey);
     if (open) {
-      setRawQueryState("");
+      setRawQueryState(commandPaletteInitialQuery);
       setActiveIndex(0);
       setExpandedSections(new Set());
       setFileItems([]);
@@ -179,10 +191,26 @@ export function usePaletteResults(open: boolean): PaletteResults {
 
   // 输入变化：复位（选中回首项、收起「显示更多」）与输入同一批复位，原因同上
   const setRawQuery = useCallback((value: string): void => {
-    setRawQueryState(value);
+    const resolved = resolveQueryScope(value);
+    setRawQueryState(
+      resolved.scope === "history" && resolved.query.length > HISTORY_SEARCH_QUERY_LIMIT
+        ? `?${resolved.query.slice(0, HISTORY_SEARCH_QUERY_LIMIT)}`
+        : value,
+    );
     setActiveIndex(0);
     setExpandedSections(new Set());
   }, []);
+
+  const selectScope = useCallback(
+    (next: PaletteScope): void => {
+      const { query: currentQuery } = resolveQueryScope(rawQuery);
+      const boundedQuery =
+        next === "history" ? currentQuery.slice(0, HISTORY_SEARCH_QUERY_LIMIT) : currentQuery;
+      setRawQuery(`${scopeToPrefix(next)}${boundedQuery}`);
+    },
+    [rawQuery, setRawQuery],
+  );
+  const historySearch = useHistoryPalette(open && scope === "history", query, closeCommandPalette);
 
   // 打开时读入本工作区的搜索历史；其余复位已在上面渲染期同步完成
   useEffect(() => {
@@ -192,7 +220,26 @@ export function usePaletteResults(open: boolean): PaletteResults {
 
   const commandItems = useMemo<PaletteItem[]>(() => {
     if (!open) return [];
-    const items: PaletteItem[] = [];
+    const historyLabel = t("history.title");
+    const items: PaletteItem[] = [
+      {
+        id: "search:history",
+        section: "commands",
+        title: historyLabel,
+        icon: MagnifyingGlass,
+        searchText: `${historyLabel} history body search conversation 历史 正文 搜索 讨论 归档`,
+        keepOpen: true,
+        run: () => setRawQuery("?"),
+      },
+      {
+        id: "help:tutorial",
+        section: "commands",
+        title: t("tutorial.open"),
+        icon: BookOpen,
+        searchText: `${t("tutorial.open")} tutorial guide quick start help 新手 教程 帮助 入门`,
+        run: openTutorial,
+      },
+    ];
     for (const action of ACTION_REGISTRY) {
       if (action.when && !action.when(actionCtx)) continue;
       const label = actionCtx.t(action.labelKey);
@@ -208,7 +255,7 @@ export function usePaletteResults(open: boolean): PaletteResults {
       });
     }
     return items;
-  }, [open, actionCtx]);
+  }, [open, actionCtx, setRawQuery, t, openTutorial]);
 
   // 命令面板是"主动工作集"：已归档会话只在设置 → 已归档对话出现，不进切换列表（docs/design/32）
   const effectiveSessions = open
@@ -328,6 +375,18 @@ export function usePaletteResults(open: boolean): PaletteResults {
   // 组装分区：空查询 = 上下文视图（最近改动 → 最近会话 → 命令，ZCode 同构）；
   // 有查询 = 搜索视图（命令 → 会话 → 文件）
   const sections = useMemo<PaletteSection[]>(() => {
+    if (scope === "history") {
+      return historySearch.items.length
+        ? [
+            {
+              id: "history",
+              titleKey: SECTION_TITLE_KEYS.history,
+              items: historySearch.items,
+              totalMatches: historySearch.total,
+            },
+          ]
+        : [];
+    }
     const buildSection = (id: PaletteSectionId, source: PaletteItem[]): PaletteSection => {
       const matched = filterByQuery(source, query);
       const limit = expandedSections.has(id) ? SECTION_EXPANDED_LIMIT : SECTION_LIMIT;
@@ -362,7 +421,17 @@ export function usePaletteResults(open: boolean): PaletteResults {
       }
     }
     return out.filter((section) => section.items.length > 0);
-  }, [scope, query, commandItems, sessionItems, fileItems, changeItems, expandedSections]);
+  }, [
+    scope,
+    query,
+    commandItems,
+    sessionItems,
+    fileItems,
+    changeItems,
+    expandedSections,
+    historySearch.items,
+    historySearch.total,
+  ]);
 
   const flatItems = useMemo(() => sections.flatMap((section) => section.items), [sections]);
 
@@ -373,17 +442,18 @@ export function usePaletteResults(open: boolean): PaletteResults {
 
   const runItem = useCallback(
     (item: PaletteItem): void => {
+      if (item.historyHit && historySearch.busy) return;
       // 搜索历史按命中分区记 scope（最近改动是上下文入口，不入历史）
       if (item.section !== "changes") {
         setHistoryEntries(pushPaletteSearchHistory({ workspaceKey, query, scope: item.section }));
       }
-      closeCommandPalette();
+      if (!item.keepOpen) closeCommandPalette();
       Promise.resolve(item.run()).catch((error: unknown) => {
         console.error("[CommandPalette] 命令执行失败", error);
         showToast(t("palette.commandFailed"));
       });
     },
-    [closeCommandPalette, workspaceKey, query, showToast, t],
+    [closeCommandPalette, workspaceKey, query, showToast, t, historySearch.busy],
   );
 
   const runActive = useCallback((): void => {
@@ -400,14 +470,6 @@ export function usePaletteResults(open: boolean): PaletteResults {
       });
     },
     [flatItems.length],
-  );
-
-  const selectScope = useCallback(
-    (next: PaletteScope): void => {
-      const { query: currentQuery } = resolveQueryScope(rawQuery);
-      setRawQuery(`${scopeToPrefix(next)}${currentQuery}`);
-    },
-    [rawQuery, setRawQuery],
   );
 
   const clearHistory = useCallback((): void => {
@@ -439,6 +501,7 @@ export function usePaletteResults(open: boolean): PaletteResults {
     runActive,
     filesLoading,
     filesError,
+    historySearch,
     historyEntries,
     clearHistory,
     expandedSections,
