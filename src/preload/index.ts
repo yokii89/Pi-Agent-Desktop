@@ -36,8 +36,10 @@ import type {
   BrowserNavigateRequest,
   BrowserOpenLocalFileRequest,
   BrowserOverlaySuppressedRequest,
+  BrowserPageMetadata,
   BrowserPickModeRequest,
   BrowserPushMessage,
+  BrowserReloadForReviewRequest,
   BrowserSaveScreenshotRequest,
   BrowserScreenshotResult,
   BrowserSetActiveInstanceRequest,
@@ -652,6 +654,11 @@ contextBridge.exposeInMainWorld("pidesk", {
     openLocalFile: (req: BrowserOpenLocalFileRequest): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(BROWSER_IPC.openLocalFile, req),
     reload: (): Promise<IpcResult<null>> => ipcRenderer.invoke(BROWSER_IPC.reload),
+    /** 等待指定活跃页本次刷新成功后截图；失败不返回旧画面。 */
+    reloadForReview: (
+      req: BrowserReloadForReviewRequest,
+    ): Promise<IpcResult<BrowserScreenshotResult>> =>
+      ipcRenderer.invoke(BROWSER_IPC.reloadForReview, req),
     back: (): Promise<IpcResult<null>> => ipcRenderer.invoke(BROWSER_IPC.back),
     forward: (): Promise<IpcResult<null>> => ipcRenderer.invoke(BROWSER_IPC.forward),
     stop: (): Promise<IpcResult<null>> => ipcRenderer.invoke(BROWSER_IPC.stop),
@@ -660,6 +667,9 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 视口截图（PNG base64 + 落盘路径）。 */
     screenshot: (): Promise<IpcResult<BrowserScreenshotResult>> =>
       ipcRenderer.invoke(BROWSER_IPC.screenshot),
+    /** 只读当前页元信息，不截图或落盘。 */
+    pageMetadata: (): Promise<IpcResult<BrowserPageMetadata>> =>
+      ipcRenderer.invoke(BROWSER_IPC.pageMetadata),
     /** 进入 / 退出元素拾取会话。 */
     pickStart: (): Promise<IpcResult<null>> => ipcRenderer.invoke(BROWSER_IPC.pickStart),
     pickStop: (): Promise<IpcResult<null>> => ipcRenderer.invoke(BROWSER_IPC.pickStop),

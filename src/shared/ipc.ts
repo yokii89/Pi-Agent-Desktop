@@ -2220,6 +2220,8 @@ export const BROWSER_IPC = {
   /** 在侧栏浏览器中打开本地 HTML 文件（file:// 专用通道；地址栏导航仍限 http(s)）。 */
   openLocalFile: "pidesk:browser:openLocalFile",
   reload: "pidesk:browser:reload",
+  /** Reload the expected active page and capture only after its own load succeeds. */
+  reloadForReview: "pidesk:browser:reloadForReview",
   back: "pidesk:browser:back",
   forward: "pidesk:browser:forward",
   stop: "pidesk:browser:stop",
@@ -2227,6 +2229,8 @@ export const BROWSER_IPC = {
   openExternal: "pidesk:browser:openExternal",
   /** 视口截图（返回 PNG base64 + 落盘路径）。 */
   screenshot: "pidesk:browser:screenshot",
+  /** 当前页 URL、视口和采集时间；只读，不截图或落盘。 */
+  pageMetadata: "pidesk:browser:pageMetadata",
   /** 进入 / 退出元素拾取会话。 */
   pickStart: "pidesk:browser:pickStart",
   pickStop: "pidesk:browser:pickStop",
@@ -2293,6 +2297,11 @@ export interface BrowserInstanceInfo {
 }
 
 export interface BrowserSetActiveInstanceRequest {
+  id: string;
+}
+
+/** Rejects if this page is no longer active before or during its verification reload. */
+export interface BrowserReloadForReviewRequest {
   id: string;
 }
 
@@ -2593,6 +2602,13 @@ export type BrowserPushBody =
 
 /** 多页面后每条推送携带实例 id，渲染层只更新当前活跃页的状态。 */
 export type BrowserPushMessage = { id: string } & BrowserPushBody;
+
+/** Current live-document metadata; rejected if its page or document changes during collection. */
+export interface BrowserPageMetadata {
+  url: string;
+  at: number;
+  viewport: { width: number; height: number };
+}
 
 /** 视口截图结果。 */
 export interface BrowserScreenshotResult extends BrowserScreenshot {

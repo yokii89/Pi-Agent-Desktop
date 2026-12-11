@@ -31,8 +31,10 @@ import type {
   BrowserNavigateRequest,
   BrowserOpenLocalFileRequest,
   BrowserOverlaySuppressedRequest,
+  BrowserPageMetadata,
   BrowserPickModeRequest,
   BrowserPushMessage,
+  BrowserReloadForReviewRequest,
   BrowserSaveScreenshotRequest,
   BrowserScreenshotResult,
   BrowserSetActiveInstanceRequest,
@@ -382,11 +384,17 @@ export interface PideskGlobalApi {
     navigate(req: BrowserNavigateRequest): Promise<IpcResult<null>>;
     openLocalFile(req: BrowserOpenLocalFileRequest): Promise<IpcResult<null>>;
     reload(): Promise<IpcResult<null>>;
+    /** 指定活跃页本次刷新成功后截图。 */
+    reloadForReview(
+      req: BrowserReloadForReviewRequest,
+    ): Promise<IpcResult<BrowserScreenshotResult>>;
     back(): Promise<IpcResult<null>>;
     forward(): Promise<IpcResult<null>>;
     stop(): Promise<IpcResult<null>>;
     openExternal(): Promise<IpcResult<null>>;
     screenshot(): Promise<IpcResult<BrowserScreenshotResult>>;
+    /** 只读当前页元信息，不截图或落盘。 */
+    pageMetadata(): Promise<IpcResult<BrowserPageMetadata>>;
     pickStart(): Promise<IpcResult<null>>;
     pickStop(): Promise<IpcResult<null>>;
     setPickMode(req: BrowserPickModeRequest): Promise<IpcResult<null>>;

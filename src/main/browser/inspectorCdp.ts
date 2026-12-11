@@ -1,4 +1,5 @@
 import type { WebContents } from "electron";
+import { getBrowserDocumentVersion } from "./browserDocument";
 import { sendCommand } from "./cdp";
 
 /**
@@ -112,11 +113,13 @@ export interface AncestorProbe {
  * （否则报 "Document needs to be requested first"）。该调用会**重置前端的 DOM 映射**，
  * 所以只在文档刚换过、我们手上没有有效 nodeId 时才触发（见 ensureDocumentRequested）。
  */
-let documentRootNodeId: number | null = null;
+let documentRequests = new WeakMap<WebContents, { version: number; promise: Promise<number> }>();
+let documentGeneration = 0;
 
 /** 文档被替换 / 会话重开时清掉缓存（与 inspector 的失效广播同步调用）。 */
 export function resetDocumentCache(): void {
-  documentRootNodeId = null;
+  documentGeneration += 1;
+  documentRequests = new WeakMap();
 }
 
 // ---------------------------------------------------------------------------
@@ -130,12 +133,26 @@ export function resetDocumentCache(): void {
  * 因此只在文档刚换过、我们手上没有有效 nodeId 时执行一次。
  */
 export async function ensureDocumentRequested(wc: WebContents): Promise<number> {
-  if (documentRootNodeId !== null) return documentRootNodeId;
-  const res = await sendCommand<{ root?: CdpNode }>(wc, "DOM.getDocument", { depth: 0 });
-  const rootNodeId = res.root?.nodeId;
-  if (typeof rootNodeId !== "number" || rootNodeId <= 0) throw new Error("文档根节点不可用");
-  documentRootNodeId = rootNodeId;
-  return rootNodeId;
+  const version = getBrowserDocumentVersion(wc);
+  const pending = documentRequests.get(wc);
+  if (pending?.version === version) return pending.promise;
+  const generation = documentGeneration;
+  const request = (async () => {
+    const res = await sendCommand<{ root?: CdpNode }>(wc, "DOM.getDocument", { depth: 0 });
+    if (generation !== documentGeneration || version !== getBrowserDocumentVersion(wc)) {
+      throw new Error("文档已变更，请重新拾取元素");
+    }
+    const rootNodeId = res.root?.nodeId;
+    if (typeof rootNodeId !== "number" || rootNodeId <= 0) throw new Error("文档根节点不可用");
+    return rootNodeId;
+  })();
+  documentRequests.set(wc, { version, promise: request });
+  try {
+    return await request;
+  } catch (err) {
+    if (documentRequests.get(wc)?.promise === request) documentRequests.delete(wc);
+    throw err;
+  }
 }
 
 /** `backendNodeId` 批量 → `nodeId`；无法解析的位置为 null。 */

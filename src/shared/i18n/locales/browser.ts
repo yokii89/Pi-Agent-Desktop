@@ -148,7 +148,8 @@ export const browserMessages = defineMessages({
   },
   "browser.styles.adjust": { "zh-CN": "临时调整", "en-US": "Live adjust" },
   "browser.styles.copyCss": { "zh-CN": "复制 CSS", "en-US": "Copy CSS" },
-  "browser.styles.save": { "zh-CN": "保存", "en-US": "Save" },
+  "browser.styles.actions": { "zh-CN": "样式操作", "en-US": "Style actions" },
+  "browser.styles.livePreview": { "zh-CN": "实时预览", "en-US": "Live preview" },
   "browser.styles.applyToPreview": { "zh-CN": "应用到预览", "en-US": "Apply to preview" },
   "browser.styles.copyForAi": { "zh-CN": "复制 CSS 给 AI", "en-US": "Copy CSS for AI" },
   "browser.styles.discardDrafts": { "zh-CN": "放弃更改", "en-US": "Discard changes" },
@@ -156,6 +157,117 @@ export const browserMessages = defineMessages({
   "browser.styles.applyFailed": {
     "zh-CN": "样式应用失败，请重新拾取元素后重试。",
     "en-US": "Could not apply styles. Pick the element again and retry.",
+  },
+  "browser.styles.clearFailed": {
+    "zh-CN": "清除临时覆盖失败，未开始页面核对。",
+    "en-US": "Could not clear live overrides; verification was not started.",
+  },
+  "browser.review.title": {
+    "zh-CN": "代码核对",
+    "en-US": "Code review",
+  },
+  "browser.review.includeScreenshot": {
+    "zh-CN": "附带视口截图",
+    "en-US": "Include a viewport screenshot",
+  },
+  "browser.review.screenshotHint": {
+    "zh-CN": "落实时附试调画面；核对时附清除覆盖并刷新后的画面。",
+    "en-US":
+      "Implementation includes the tryout; verification includes the reloaded page without overrides.",
+  },
+  "browser.review.metadataFailed": {
+    "zh-CN": "无法读取当前页面与视口，未发送试调上下文，请稍后重试。",
+    "en-US":
+      "Could not read the current page and viewport. Tryout context was not sent; please retry.",
+  },
+  "browser.review.exportFailed": {
+    "zh-CN": "无法导出完整目标 CSS，请先应用到预览，或重新拾取元素后再试。",
+    "en-US":
+      "Could not export the complete target CSS. Apply to preview first, or pick the element again and retry.",
+  },
+  "browser.review.savedTargetLabel": {
+    "zh-CN": "已保留的核对目标：{target}",
+    "en-US": "Saved verification target: {target}",
+  },
+  "browser.review.captureFailed": {
+    "zh-CN": "无法截取当前浏览器页面，未发送试调上下文。",
+    "en-US": "Could not capture the current browser page; tryout context was not sent.",
+  },
+  "browser.review.pageChanged": {
+    "zh-CN": "浏览器页面已切换，请重新拾取元素后再核对。",
+    "en-US": "The browser page changed. Pick the element again before reviewing.",
+  },
+  "browser.review.reloadTimeout": {
+    "zh-CN": "页面刷新未在规定时间内完成，未发送核对请求。",
+    "en-US": "The page did not finish reloading in time; no verification request was sent.",
+  },
+  "browser.review.addDraft": { "zh-CN": "加入草稿", "en-US": "Add to draft" },
+  "browser.review.implement": { "zh-CN": "落实代码", "en-US": "Implement" },
+  "browser.review.verify": { "zh-CN": "核对代码", "en-US": "Verify code" },
+  "browser.review.verifyHint": {
+    "zh-CN": "先清除临时样式并刷新页面，再让 Agent 核对真实源码效果",
+    "en-US":
+      "Clear temporary styles and reload before asking the agent to verify the source implementation",
+  },
+  "browser.review.pickFirst": {
+    "zh-CN": "先在预览页拾取一个元素。",
+    "en-US": "Pick an element in the preview first.",
+  },
+  "browser.review.savedTarget": {
+    "zh-CN": "已保留试调目标，可直接核对；继续调整前请重新拾取元素。",
+    "en-US": "The tryout target is saved for verification. Pick the element again before editing.",
+  },
+  "browser.review.applyForScreenshot": {
+    "zh-CN": "有尚未预览的草稿，请先应用到预览，或关闭附图后发送。",
+    "en-US": "Some drafts have not been previewed. Apply them first, or send without a screenshot.",
+  },
+  "browser.review.adjustFirst": {
+    "zh-CN": "先调整样式",
+    "en-US": "Adjust a style first",
+  },
+  "browser.review.draftAdded": {
+    "zh-CN": "试调上下文已加入输入草稿",
+    "en-US": "Tryout context added to composer draft",
+  },
+  "browser.review.implementSent": {
+    "zh-CN": "实现任务已交给 Agent",
+    "en-US": "Implementation task sent to agent",
+  },
+  "browser.review.verifySent": {
+    "zh-CN": "核对任务已交给 Agent",
+    "en-US": "Verification task sent to agent",
+  },
+  "browser.review.clearFailed": {
+    "zh-CN": "未能确认临时覆盖已清除，请重试。",
+    "en-US": "Could not confirm that live overrides were cleared. Please retry.",
+  },
+  "browser.review.verifyFailed": {
+    "zh-CN": "刷新或发送核对任务失败，请重试。",
+    "en-US": "Could not reload the page or send the verification task. Please retry.",
+  },
+  "browser.review.sendFailed": {
+    "zh-CN": "截图处理或 Agent 接收失败，请重试。",
+    "en-US": "Screenshot processing or agent submission failed. Please retry.",
+  },
+  "browser.review.working": {
+    "zh-CN": "准备中…",
+    "en-US": "Preparing…",
+  },
+  "browser.review.reviewUnavailable": {
+    "zh-CN": "当前输入会话不可用，请先切回主窗口。",
+    "en-US": "The composer is unavailable; return to the main window first.",
+  },
+  "browser.review.implementPrompt": {
+    "zh-CN":
+      "请把浏览器试调结果落实到当前工作区源码。结合上下文中的临时 CSS、元素 selector/结构、页面 URL 与视口判断对应组件和样式；将效果实现到正确源码中，不要把 PiDesk 临时覆盖当成已完成；保留页面现有结构与响应式行为。完成后运行合适的检查，并用应用内浏览器刷新核对，说明修改和检查结果。",
+    "en-US":
+      "Implement the browser tryout in the current workspace source. Use the temporary CSS, element selector/structure, page URL and viewport to locate the relevant component and styles. Make the change in source rather than treating PiDesk's live override as the implementation; preserve the existing structure and responsive behavior. Run appropriate checks, verify by refreshing in the in-app browser, and report the changes and results.",
+  },
+  "browser.review.verifyPrompt": {
+    "zh-CN":
+      "请核对刚才实现的页面。此刻浏览器的 PiDesk 临时 CSS 覆盖已清除，页面已重新加载；请结合上下文提供的目标 CSS、元素、URL、视口和可选截图，确认源码实现能在无覆盖状态下呈现预期。若不一致，请定位并修复源码，然后运行相关检查；报告实际核对依据和结果。",
+    "en-US":
+      "Verify the implementation in the page. PiDesk's temporary CSS overrides have been cleared and the page has been reloaded. Using the target CSS, element, URL, viewport and optional screenshot in context, confirm that the source implementation produces the intended result without overrides. If it does not, locate and fix the source, run relevant checks, and report the evidence and outcome.",
   },
   "browser.styles.copyCssLabel": {
     "zh-CN": "临时调整 CSS",

@@ -2,13 +2,13 @@ import {
   ArrowCounterClockwise,
   CheckCircle,
   Copy,
+  DotsThree,
   Eraser,
-  FloppyDisk,
+  Eye,
 } from "@phosphor-icons/react";
 import { useT } from "../../../../../hooks/useT";
-import { GlideChevron } from "../../../../ui/GlideChevron";
+import { IconButton } from "../../../../ui/IconButton";
 import { Menu, type MenuItem } from "../../../../ui/Menu";
-import { Toggle } from "../../../../ui/Toggle";
 import styles from "./styleEdit.module.css";
 
 interface TargetBarProps {
@@ -81,35 +81,30 @@ export function TargetBar({
         {target || t("browser.styles.targetEmpty")}
       </code>
       <div className={styles.targetActions}>
-        <div className={styles.previewToggle}>
-          <Toggle
-            checked={previewEnabled}
-            onChange={onPreviewChange}
-            aria-label={t("browser.styles.applyToPreview")}
-          />
-          <span>{t("browser.styles.applyToPreview")}</span>
-        </div>
+        <IconButton
+          title={t("browser.styles.livePreview")}
+          active={previewEnabled}
+          aria-pressed={previewEnabled}
+          disabled={applying}
+          onClick={() => onPreviewChange(!previewEnabled)}
+        >
+          <Eye size={20} weight={previewEnabled ? "fill" : "regular"} />
+        </IconButton>
         <Menu
           align="right"
           direction="bottom"
           items={items}
           trigger={({ open, onClick }) => (
-            <button
-              type="button"
-              className={[styles.saveButton, hasDrafts ? styles.saveButtonDirty : ""]
-                .filter(Boolean)
-                .join(" ")}
-              title={t("browser.styles.save")}
-              aria-label={t("browser.styles.save")}
+            <IconButton
+              title={t("browser.styles.actions")}
+              active={hasDrafts}
               aria-haspopup="menu"
               aria-expanded={open}
               disabled={(!hasDrafts && !hasApplied) || applying}
               onClick={onClick}
             >
-              <FloppyDisk size={16} weight="regular" />
-              <span>{t("browser.styles.save")}</span>
-              <GlideChevron size={12} />
-            </button>
+              <DotsThree size={20} weight="regular" />
+            </IconButton>
           )}
         />
       </div>

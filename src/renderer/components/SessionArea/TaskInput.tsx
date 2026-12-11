@@ -21,7 +21,9 @@ import { useProjectStore } from "../../stores/projectStore";
 import { useSessionMeta, useSessionQueue } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import { useComposerDraft } from "../../stores/useComposerDraft";
+import { prepareBrowserImages } from "../../utils/browserImages";
 import { buildComposerPrompt } from "../../utils/composerPrompt";
+import { ComposerSendPreparation } from "../../utils/composerSendPreparation";
 import { type ComposerSuggestionQuery, ComposerSuggestions } from "../../utils/composerSuggestions";
 import {
   createFileAttachmentId,
@@ -109,6 +111,7 @@ export function TaskInput({
     modelInput,
     modelLabel,
     readUserHistory,
+    readNavigationRevision,
   } = useSessionMeta();
   const { showToast, inputBuddy, inputEffect } = useUiStore();
   const browser = useBrowserStore();
@@ -179,6 +182,16 @@ export function TaskInput({
   const queueOccupied = queue.steering.length + queue.followUp.length > 0;
   // 仅阻断「当前会话」的 floating 表单；新建空态（activeSessionId=null）不因后台问卷禁用输入
   const hasBlockingView = hasBlockingViewFor(activeSessionId);
+  const sendPreparation = useRef(new ComposerSendPreparation());
+  const sendStateRef = useRef({ record, blocked: false, mounted: true });
+  sendStateRef.current.record = record;
+  sendStateRef.current.blocked = hasBlockingView || switchingTo !== null || modeTransitioning;
+  useLayoutEffect(() => {
+    sendStateRef.current.mounted = true;
+    return () => {
+      sendStateRef.current.mounted = false;
+    };
+  }, []);
 
   const chatElements = browser.chatElements;
   const staleCount = chatElements.filter((item) => item.stale).length;
@@ -506,10 +519,6 @@ export function TaskInput({
     }
     // 多条消息取回后可超过单条上限；保留全部附件，发送前明确要求用户调整。
     const { imageAttachments, fileAttachments, chatElements } = draft;
-    if (imageAttachments.length > MAX_ATTACH_IMAGES) {
-      showToast(t("session.input.tooManyImages", { count: MAX_ATTACH_IMAGES }));
-      return;
-    }
     const { text: rawText, itemIds, filePaths, fileMentions: orderedFiles } = composer.read();
     const {
       text: finalText,
@@ -523,6 +532,11 @@ export function TaskInput({
     const ordered = itemIds
       .map((id) => chatElements.find((item) => item.id === id))
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    const imageCount = imageAttachments.length + ordered.filter((item) => item.screenshot).length;
+    if (imageCount > MAX_ATTACH_IMAGES) {
+      showToast(t("session.input.tooManyImages", { count: MAX_ATTACH_IMAGES }));
+      return;
+    }
     const body = text.trim();
     if (
       !body &&
@@ -534,8 +548,7 @@ export function TaskInput({
       if (intent === "steer") showToast(t("session.queue.steerNeedsText"));
       return;
     }
-    // 软门禁：不拦发送；同模型首次附图发送时 toast 一次风险说明
-    if (imageAttachments.length > 0) {
+    if (imageCount > 0) {
       const toastMsg = imageCapabilityToast(imageCapability);
       const toastKey = `${modelLabel ?? ""}|${imageCapability}`;
       if (toastMsg && !visionToastShownFor.current.has(toastKey)) {
@@ -547,27 +560,51 @@ export function TaskInput({
       setStaleConfirm(true);
       return;
     }
-    const images = imageAttachments.map(toPiImageContent);
-    const contextPayload = {
-      ...(ordered.length > 0 ? { items: ordered, consoleErrors: browser.errors } : {}),
-      ...(images.length > 0
-        ? {
-            images,
-            displayImages: imageAttachments.map((img) => ({
-              src: img.previewUrl,
-              mimeType: img.mimeType,
-              name: img.name,
-            })),
-          }
-        : {}),
-    };
-    // 清理只发生在提交瞬间，迟到的回执不能关闭新草稿的建议列表或移动光标。
-    historyNavRef.current = null;
-    setStaleConfirm(false);
-    hideSuggestNow();
-    composer.focus();
-    onSubmit?.();
-    await submit((draft) => send(finalText, { ...contextPayload, draft }, intent));
+    const navigationRevision = readNavigationRevision();
+    const browserRevision = browser.readContextRevision();
+    await sendPreparation.current.run(
+      () =>
+        sendStateRef.current.mounted &&
+        sendStateRef.current.record === record &&
+        !sendStateRef.current.blocked &&
+        record.getSnapshot() === draft &&
+        !draft.sending &&
+        draft.pendingAttachments === 0 &&
+        composerRef.current === composer &&
+        readNavigationRevision() === navigationRevision &&
+        browser.readContextRevision() === browserRevision,
+      () => prepareBrowserImages(ordered),
+      async (prepared) => {
+        if (!prepared.ok) {
+          showToast(prepared.message);
+          return;
+        }
+        const images = [...imageAttachments.map(toPiImageContent), ...prepared.images];
+        const displayImages = [
+          ...imageAttachments.map((img) => ({
+            src: img.previewUrl,
+            mimeType: img.mimeType,
+            name: img.name,
+          })),
+          ...prepared.displayImages,
+        ];
+        const contextPayload = {
+          ...(prepared.items.length > 0
+            ? { items: prepared.items, consoleErrors: browser.errors }
+            : {}),
+          ...(images.length > 0 ? { images, displayImages } : {}),
+        };
+        // Only the unchanged draft may be consumed after image decoding completes.
+        historyNavRef.current = null;
+        setStaleConfirm(false);
+        hideSuggestNow();
+        composer.focus();
+        onSubmit?.();
+        await submit((submitted) =>
+          send(finalText, { ...contextPayload, draft: submitted }, intent),
+        );
+      },
+    );
   };
 
   const onImages = useCallback(

@@ -8,6 +8,7 @@ import type {
   BrowserBoundsRequest,
   BrowserConsoleError,
   BrowserInstanceInfo,
+  BrowserPageMetadata,
   BrowserPickedElement,
   BrowserPickMode,
   BrowserPushBody,
@@ -25,12 +26,15 @@ import { getSettings, updateSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import { broadcastBrowserOutput } from "../window/inspectorWindow";
 import { rendererBoundsToDip } from "./browserBounds";
+import { assertBrowserDocumentCurrent, captureBrowserDocument } from "./browserDocument";
 import {
   bindDebugger,
   captureViewport,
   detachDebugger,
   getPickMode,
+  invalidatePickForNavigation,
   isPickActive,
+  readPageMetadata,
   rearmPick,
   savePng,
   setPickCallbacks,
@@ -57,9 +61,11 @@ import {
 } from "./inspector";
 import {
   applyStylePatch,
+  clearRetiredStylePatches,
   clearStylePatch,
   exportOverrideCss,
   resetStylePatches,
+  retireStylePatches,
 } from "./inspectorEdit";
 
 /**
@@ -90,6 +96,14 @@ interface BrowserInstance {
 const instances = new Map<string, BrowserInstance>();
 let activeId = "";
 let instanceSeq = 0;
+let switchVersion = 0;
+const reviewReloads = new Set<() => void>();
+const REVIEW_RELOAD_TIMEOUT_MS = 15_000;
+
+function invalidateBrowserOperations(): void {
+  switchVersion += 1;
+  for (const cancel of reviewReloads) cancel();
+}
 let viewportWidth: number | null = getSettings().browserViewportWidth;
 /**
  * 面板宿主区域最近一次 bounds（渲染层 RO / 显隐同步）。
@@ -174,6 +188,7 @@ export function createBrowserInstance(): string {
   if (instances.size >= MAX_BROWSER_INSTANCES) {
     throw new Error(`最多 ${MAX_BROWSER_INSTANCES} 个浏览器页面`);
   }
+  invalidateBrowserOperations();
   instanceSeq += 1;
   const id = String(instanceSeq);
   const entry: BrowserInstance = {
@@ -188,14 +203,23 @@ export function createBrowserInstance(): string {
     favicon: null,
   };
   instances.set(id, entry);
-  // 同步切换活跃 id：navigate 必须立刻作用在新实例上，
-  // 不能落在 setActive 的异步窗口（拾取收尾 await）里打到旧页
   const prev = getActive();
-  if (prev) hideInstanceView(prev);
-  activeId = id;
-  if (isPickActive()) {
-    void stopPickMode().catch(() => {});
+  if (prev) {
+    const prevWc = prev.view?.webContents;
+    if (prevWc) void stopPickMode().catch(() => {});
+    if (prevWc) {
+      void retireStylePatches(prevWc).catch((err) => {
+        console.warn("[browser] 清理旧页面临时样式失败", err);
+      });
+    }
+    invalidateInspector("navigated");
+    hideInstanceView(prev);
+  } else {
+    resetStylePatches();
   }
+  // 保持同步入口，旧表由串行队列清空；失败仍保留 sheetId，切回前重试。
+  // navigate 必须立刻作用在新实例上。
+  activeId = id;
   applyBoundsFor(entry);
   syncActiveInstanceState(entry);
   pushPagesChanged();
@@ -209,6 +233,7 @@ export function createBrowserInstance(): string {
 export function closeBrowserInstance(id: string): void {
   const entry = instances.get(id);
   if (!entry) return;
+  invalidateBrowserOperations();
   const idsBefore = [...instances.keys()];
   const closedIndex = idsBefore.indexOf(id);
   destroyInstanceView(entry);
@@ -230,17 +255,33 @@ export function closeBrowserInstance(id: string): void {
 
 /** 切换活跃实例：停拾取、藏旧视图、显示新视图并同步地址栏状态。 */
 export async function setActiveBrowserInstance(id: string): Promise<void> {
+  invalidateBrowserOperations();
+  const version = switchVersion;
   const entry = instances.get(id);
   if (!entry) throw new Error("浏览器页面不存在");
   if (activeId === id) return;
-  // 拾取/检查器是全局会话，换页前必须退出
-  if (isPickActive()) {
-    await stopPickMode().catch(() => {});
-  }
-  // 热更改与检查器按实例隔离（22 §六）：换页即失效，避免 A 页调整写进 B 页
-  invalidateInspector("navigated");
-  resetStylePatches();
   const prev = getActive();
+  const prevWc = prev?.view?.webContents;
+  const targetWc = entry.view?.webContents;
+  const assertCurrent = (): void => {
+    if (
+      switchVersion !== version ||
+      instances.get(id) !== entry ||
+      entry.view?.webContents !== targetWc ||
+      targetWc?.isDestroyed() ||
+      getActive() !== prev
+    )
+      throw new Error("浏览器页面切换已失效");
+  };
+  if (prevWc) await stopPickMode().catch(() => {});
+  assertCurrent();
+  if (prevWc) await retireStylePatches(prevWc);
+  else resetStylePatches();
+  assertCurrent();
+  // 同步新页面前清理其上一次停留时未能清掉的样式表；失败则不切页。
+  if (targetWc) await clearRetiredStylePatches(targetWc);
+  assertCurrent();
+  invalidateInspector("navigated");
   if (prev) hideInstanceView(prev);
   activeId = id;
   rebindPickToActive(entry);
@@ -331,8 +372,11 @@ function ensureView(entry: BrowserInstance): WebContentsView {
     // 旧站的 favicon 不能带进新导航；新图标由 page-favicon-updated 异步补推
     entry.favicon = null;
     push(entry.id, { type: "favicon", payload: null });
-    // nodeId 与 backendNodeId 在导航后全部失效（06 §5.1）：清空检查器并提示重新拾取
-    invalidateInspector("navigated");
+    // 节点、临时样式与在途点选只属于活跃页；后台页导航不得清空当前页的检查器。
+    if (entry.id === activeId) {
+      invalidatePickForNavigation(wc);
+      invalidateInspector("navigated");
+    }
     pushNavigated(entry, "commit");
     // 后台页的导航渲染层收不到（`navigated` 只认活跃 id），页签标题/URL 靠这条整份回推（63 F4）
     pushPagesChanged();
@@ -660,6 +704,117 @@ export function reloadBrowser(): void {
   getActive()?.view?.webContents.reload();
 }
 
+/** 为代码核对刷新当前页；只有本轮主 frame 成功加载后才截图。 */
+export async function reloadBrowserForReview(
+  expectedPageId: string,
+): Promise<BrowserScreenshotResult> {
+  const entry = requireActive();
+  const wc = requireWebContents();
+  if (typeof expectedPageId !== "string" || entry.id !== expectedPageId || wc.isDestroyed()) {
+    throw new Error("浏览器页面已变更");
+  }
+  const original = captureBrowserDocument(wc);
+  const version = switchVersion;
+  let started = false;
+  let finished = false;
+  let failure: Error | null = null;
+  let rejectFailure!: (error: Error) => void;
+  let finishLoad!: (document: ReturnType<typeof captureBrowserDocument>) => void;
+  const failed = new Promise<never>((_resolve, reject) => {
+    rejectFailure = reject;
+  });
+  const loaded = new Promise<ReturnType<typeof captureBrowserDocument>>((resolve) => {
+    finishLoad = resolve;
+  });
+  const abort = (message: string): void => {
+    if (failure) return;
+    failure = new Error(message);
+    rejectFailure(failure);
+  };
+  const assertOwner = (): void => {
+    if (failure) throw failure;
+    if (
+      switchVersion !== version ||
+      getActive() !== entry ||
+      instances.get(expectedPageId) !== entry ||
+      entry.view?.webContents !== wc ||
+      wc.isDestroyed() ||
+      wc.getURL() !== original.url
+    )
+      throw new Error("浏览器页面已变更");
+  };
+  const onStarted = (
+    details: { isMainFrame?: boolean; isSameDocument?: boolean },
+    _url?: string,
+    isInPlace?: boolean,
+    isMainFrame?: boolean,
+  ): void => {
+    if (!(details.isMainFrame ?? isMainFrame) || (details.isSameDocument ?? isInPlace)) return;
+    if (started) abort("刷新期间发生了其他导航，请重新核对");
+    else started = true;
+  };
+  const completeLoad = (): void => {
+    if (!started || !finished || failure || wc.isLoadingMainFrame()) return;
+    try {
+      assertOwner();
+      finishLoad(captureBrowserDocument(wc));
+    } catch (err) {
+      abort(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const onFinished = (): void => {
+    if (!started || failure) return;
+    finished = true;
+    // Chromium can report the main frame as loading until did-stop-loading,
+    // even after did-finish-load has already established this reload's success.
+    completeLoad();
+  };
+  const onFailed = (
+    _event: Electron.Event,
+    code: number,
+    description: string,
+    _url: string,
+    isMainFrame: boolean,
+  ): void => {
+    if (started && isMainFrame) abort(`页面刷新失败 (${code}) ${description}`);
+  };
+  const onDestroyed = (): void => abort("浏览器页面已关闭");
+  const onSwitched = (): void => abort("浏览器页面已变更");
+  wc.on("did-start-navigation", onStarted);
+  wc.on("did-finish-load", onFinished);
+  wc.on("did-stop-loading", completeLoad);
+  wc.on("did-fail-load", onFailed);
+  wc.on("destroyed", onDestroyed);
+  reviewReloads.add(onSwitched);
+  const timer = setTimeout(() => abort("页面刷新超时，请重试"), REVIEW_RELOAD_TIMEOUT_MS);
+  const capture = async (): Promise<BrowserScreenshotResult> => {
+    const document = await loaded;
+    assertOwner();
+    assertBrowserDocumentCurrent(document);
+    const screenshot = await captureBrowserScreenshot();
+    assertOwner();
+    assertBrowserDocumentCurrent(document);
+    return screenshot;
+  };
+  // 在 reload 前装好失败处理，兼容同步事件及 reload 自身抛错。
+  const result = Promise.race([capture(), failed]);
+  try {
+    wc.reload();
+    return await result;
+  } catch (err) {
+    abort(err instanceof Error ? err.message : String(err));
+    return await result;
+  } finally {
+    clearTimeout(timer);
+    reviewReloads.delete(onSwitched);
+    wc.removeListener("did-start-navigation", onStarted);
+    wc.removeListener("did-finish-load", onFinished);
+    wc.removeListener("did-stop-loading", completeLoad);
+    wc.removeListener("did-fail-load", onFailed);
+    wc.removeListener("destroyed", onDestroyed);
+  }
+}
+
 export function forceReloadBrowser(): void {
   getActive()?.view?.webContents.reloadIgnoringCache();
 }
@@ -762,8 +917,13 @@ export async function openBrowserExternal(): Promise<void> {
 
 export async function startPickMode(): Promise<void> {
   ensureDefaultInstance();
+  const entry = requireActive();
   const wc = requireWebContents();
+  const version = switchVersion;
   await startPick(wc);
+  if (version !== switchVersion || getActive() !== entry || !isPickActive()) {
+    throw new Error("页面或拾取状态已变更，请重新拾取元素");
+  }
   await startInspectorSession(wc);
 }
 
@@ -771,9 +931,10 @@ export async function stopPickMode(): Promise<void> {
   const view = getActive()?.view;
   const wc = view?.webContents;
   if (!wc) return;
-  // 先收 CSS 域再退拾取（DOM 域由 pick 负责关闭）
+  // stopPick 先同步废止在途采集，两个清理均捕获各自的 CDP 失败。
+  const stopped = stopPick(wc);
   await stopInspectorSession(wc);
-  await stopPick(wc);
+  await stopped;
 }
 
 /** 拾取会话内的子模式切换（圈选 / 浏览，06 §3.1）。 */
@@ -848,15 +1009,36 @@ export async function setBrowserViewport(width: number | null): Promise<void> {
 
 /** 视口截图（P0-4）：PNG 落盘 + base64 返回。 */
 export async function captureBrowserScreenshot(): Promise<BrowserScreenshotResult> {
+  const entry = requireActive();
   const wc = requireWebContents();
+  const version = switchVersion;
+  const document = captureBrowserDocument(wc);
   const captured = await captureViewport(wc);
+  assertBrowserDocumentCurrent(document);
+  if (getActive() !== entry || entry.view?.webContents !== wc || version !== switchVersion) {
+    throw new Error("页面已变更，请重新截图");
+  }
   return {
     base64: captured.base64,
     path: savePng(captured.base64, "viewport"),
-    url: wc.getURL(),
+    url: document.url,
     width: captured.width,
     height: captured.height,
   };
+}
+
+/** 只读采集当前页元信息，异步结果不得跨实例或跨文档返回。 */
+export async function readBrowserPageMetadata(): Promise<BrowserPageMetadata> {
+  const entry = requireActive();
+  const wc = requireWebContents();
+  const version = switchVersion;
+  const document = captureBrowserDocument(wc);
+  const metadata = await readPageMetadata(wc);
+  assertBrowserDocumentCurrent(document);
+  if (getActive() !== entry || entry.view?.webContents !== wc || version !== switchVersion) {
+    throw new Error("页面已变更，请重新读取页面信息");
+  }
+  return metadata;
 }
 
 // ---------------------------------------------------------------------------
@@ -864,6 +1046,7 @@ export async function captureBrowserScreenshot(): Promise<BrowserScreenshotResul
 // ---------------------------------------------------------------------------
 
 export function destroyBrowser(): void {
+  invalidateBrowserOperations();
   stopPickMode().catch(() => {});
   for (const entry of [...instances.values()]) {
     destroyInstanceView(entry);

@@ -27,11 +27,27 @@ function itemSection(item: BrowserContextItem, index: number): string[] {
   if (item.kind === "screenshot") {
     lines.push(`## 截图 ${index}`);
     lines.push(`- 页面 URL: ${item.url}`);
+    if (item.reviewPhase === "verification") {
+      lines.push("- 页面已清除临时覆盖并刷新；下列 CSS 为预期目标，尚需核对源码实现");
+    }
+    if (item.liveCss) {
+      lines.push("- 目标 CSS:", "```css", item.liveCss, "```");
+    }
     if (item.screenshot) lines.push(`- 截图文件: ${item.screenshot.path}`);
     return lines;
   }
   // 文本优先：用可读身份 + selector + 可见文本唯一定位，而不是靠图像
   lines.push(`## 元素 ${index}: ${item.label}`);
+  lines.push(`- 页面 URL: ${item.url}`);
+  if (item.reviewPhase === "verification") {
+    lines.push("- 元素定位线索来自刷新前，需重新核实；旧 DOM、样式与位置未作为当前结果提供");
+  }
+  if (item.reviewPhase === "implementation" && item.elementSnapshotAt !== undefined) {
+    lines.push(
+      "- 元素 HTML、关键样式与位置来自拾取快照；视口与试调 CSS 来自本次导出，需核实当前元素",
+    );
+    lines.push(`- 元素拾取时间: ${new Date(item.elementSnapshotAt).toLocaleString()}`);
+  }
   lines.push(`- tag: ${item.tag}`);
   if (item.selector) lines.push(`- selector: ${item.selector}`);
   if (item.a11y) lines.push(`- 无障碍: ${item.a11y}`);
@@ -43,11 +59,25 @@ function itemSection(item: BrowserContextItem, index: number): string[] {
   }
   lines.push(`- 视口: ${item.viewport.width}×${item.viewport.height}`);
   if (item.styles) lines.push(`- 关键样式: ${item.styles}`);
+  if (item.liveCss) {
+    const label =
+      item.reviewPhase === "verification"
+        ? "- 目标 CSS（试调时确定的预期，需核对源码实现）:"
+        : "- 临时调整 CSS（仅用于试调，请落实到源码）:";
+    lines.push(label, "```css", item.liveCss, "```");
+  }
   if (item.outerHTML) {
     lines.push(`- outerHTML: ${item.outerHTML.slice(0, PAYLOAD_HTML_LIMIT)}`);
   }
-  // 仅在用户显式附加了元素截图时才带上路径（默认加入对话时已剥离）
-  if (item.screenshot) lines.push(`- 元素截图: ${item.screenshot.path}`);
+  if (item.screenshot) {
+    const label =
+      item.screenshotKind === "verification"
+        ? "核对后视口截图"
+        : item.screenshotKind === "preview"
+          ? "试调后视口截图"
+          : "元素截图";
+    lines.push(`- ${label}: ${item.screenshot.path}`);
+  }
   return lines;
 }
 

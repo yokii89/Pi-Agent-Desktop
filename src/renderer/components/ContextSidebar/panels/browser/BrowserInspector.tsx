@@ -120,13 +120,14 @@ export function BrowserInspector({ floatHost = false }: { floatHost?: boolean })
   // 停靠 / 关闭只在浮窗标题条操作，不在主窗留占位条。
   const dockedHidden = !floatHost && inspectorFloatOpen;
 
-  const { previewEnabled, hasDrafts, applying, error, applyDrafts, subscribeApplied } = edit;
+  const { previewEnabled, hasDrafts, applying, reviewing, error, applyDrafts, subscribeApplied } =
+    edit;
   // 只有当前宿主写预览；切换页签或折叠检查器不打断最后一次修改。
   useEffect(() => {
-    if (dockedHidden || !previewEnabled || !hasDrafts || applying || error) return;
+    if (dockedHidden || reviewing || !previewEnabled || !hasDrafts || applying || error) return;
     const timer = window.setTimeout(() => void applyDrafts(), LIVE_PREVIEW_INTERVAL_MS);
     return () => window.clearTimeout(timer);
-  }, [dockedHidden, previewEnabled, hasDrafts, applying, error, applyDrafts]);
+  }, [dockedHidden, reviewing, previewEnabled, hasDrafts, applying, error, applyDrafts]);
 
   const refresh = inspector.refresh;
   useEffect(() => subscribeApplied(refresh), [subscribeApplied, refresh]);
@@ -231,7 +232,7 @@ export function BrowserInspector({ floatHost = false }: { floatHost?: boolean })
           )}
 
           {browserPanelTab === "pick" && <PickTab />}
-          {browserPanelTab === "styles" && <StylesTab compact={compact} />}
+          {browserPanelTab === "styles" && <StylesTab compact={compact} floatHost={floatHost} />}
           {browserPanelTab === "boxModel" && <BoxModelTab compact={compact} />}
           {browserPanelTab === "dom" && <DomTreeTab compact={compact} />}
         </div>

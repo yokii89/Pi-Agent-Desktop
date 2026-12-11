@@ -17,7 +17,10 @@ export function AdjustPanel({ compact }: { compact: boolean }) {
     edit.currentNodeId === inspector.nodeId ? edit.currentDeclarations : [];
   const hasCurrent = currentDeclarations.length > 0;
   const canEdit =
-    inspector.nodeId !== null && edit.currentNodeId === inspector.nodeId && !inspector.stale;
+    !edit.reviewing &&
+    inspector.nodeId !== null &&
+    edit.currentNodeId === inspector.nodeId &&
+    !inspector.stale;
 
   useEffect(() => {
     if (edit.error) setOpen(true);

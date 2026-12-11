@@ -7,6 +7,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
 } from "react";
 import { MAX_BROWSER_INSTANCES } from "../../shared/browserLimits";
 import { t } from "../../shared/i18n";
@@ -15,16 +16,21 @@ import type {
   BrowserInstanceInfo,
   BrowserPickMode,
   BrowserRecentUrl,
+  BrowserScreenshotResult,
+  InspectorInvalidationReason,
 } from "../../shared/ipc";
 import {
   type BrowserContextItem,
   browserService,
   itemFromPickedElement,
   itemFromScreenshot,
+  markBrowserTargetStale,
   screenshotItemFromElement,
+  upsertBrowserContextItem,
 } from "../services/browserService";
 import { inspectorFloatService } from "../services/inspectorFloatService";
 import { settingsService } from "../services/settingsService";
+import { type BrowserReviewVersion, BrowserReviewVersions } from "./browserReviewVersions";
 import { type ComposerDraftHandle, MAX_CHAT_ELEMENTS } from "./composerDrafts";
 import { useUiStore } from "./uiStore";
 
@@ -106,6 +112,7 @@ type BrowserAction =
   | { type: "consoleError"; error: BrowserConsoleError }
   | { type: "clearErrors" }
   | { type: "setRecentUrls"; urls: BrowserRecentUrl[] }
+  | { type: "inspectInvalidated"; reason: InspectorInvalidationReason }
   | { type: "picked"; item: BrowserContextItem }
   | { type: "chatAdd"; item: BrowserContextItem }
   | { type: "chatAddFromLastPicked" }
@@ -158,6 +165,7 @@ function browserReducer(state: BrowserState, action: BrowserAction): BrowserStat
         url: active?.url ?? "",
         title: active?.title ?? "",
         started: Boolean(active?.started && active.url),
+        lastPicked: markBrowserTargetStale(state.lastPicked),
       };
     }
     case "pageCreated": {
@@ -179,6 +187,7 @@ function browserReducer(state: BrowserState, action: BrowserAction): BrowserStat
         pickActive: false,
         pickMode: "select",
         errors: [],
+        lastPicked: markBrowserTargetStale(state.lastPicked),
       };
     }
     case "pageClosed": {
@@ -189,7 +198,15 @@ function browserReducer(state: BrowserState, action: BrowserAction): BrowserStat
         state.activePageId === action.id
           ? (pages[closedIndex]?.id ?? pages[closedIndex - 1]?.id ?? pages[0]?.id ?? "")
           : state.activePageId;
-      return { ...state, pages, activePageId };
+      return {
+        ...state,
+        pages,
+        activePageId,
+        lastPicked:
+          state.activePageId === action.id
+            ? markBrowserTargetStale(state.lastPicked)
+            : state.lastPicked,
+      };
     }
     case "pageActivated":
       return {
@@ -199,6 +216,10 @@ function browserReducer(state: BrowserState, action: BrowserAction): BrowserStat
         pickActive: false,
         pickMode: "select",
         errors: [],
+        lastPicked:
+          state.activePageId !== action.id
+            ? markBrowserTargetStale(state.lastPicked)
+            : state.lastPicked,
       };
     case "navigated": {
       const changed = action.url !== state.url || action.commit;
@@ -242,13 +263,19 @@ function browserReducer(state: BrowserState, action: BrowserAction): BrowserStat
       return { ...state, errors: [] };
     case "setRecentUrls":
       return { ...state, recentUrls: action.urls };
+    case "inspectInvalidated":
+      return { ...state, lastPicked: markBrowserTargetStale(state.lastPicked) };
     case "picked":
       // 拾取只更新「当前选中」，不自动进对话 —— Enter /「加入对话」才确认
       return { ...state, lastPicked: action.item };
     case "chatAdd": {
-      if (state.chatElements.some((item) => item.id === action.item.id)) return state;
-      const next = [...state.chatElements, { ...action.item, attached: true }];
-      return { ...state, chatElements: next.slice(-MAX_CHAT_ELEMENTS) };
+      const chatElements = upsertBrowserContextItem(
+        state.chatElements,
+        action.item,
+        state.activePageId,
+        MAX_CHAT_ELEMENTS,
+      );
+      return chatElements === state.chatElements ? state : { ...state, chatElements };
     }
     case "chatAddFromLastPicked": {
       // 默认文本优先：进对话框的元素芯片不附带截图
@@ -278,7 +305,24 @@ function browserReducer(state: BrowserState, action: BrowserAction): BrowserStat
   }
 }
 
+export interface BrowserReviewSnapshot {
+  pageId: string;
+  item: BrowserContextItem;
+}
+
+export interface BrowserReviewTarget {
+  pageId: string;
+  isCurrent: () => boolean;
+  addToDraft: (item: BrowserContextItem) => boolean;
+  send: (prompt: string, item: BrowserContextItem) => Promise<boolean>;
+  remember: (item: BrowserContextItem) => void;
+}
+
 interface BrowserStoreValue extends BrowserState {
+  /** Last exported tryout stays available after a refresh or inspector tab switch. */
+  styleReview: BrowserReviewSnapshot | null;
+  readContextRevision: () => number;
+  beginStyleReview: (allowReload?: boolean) => BrowserReviewTarget | null;
   /** 新建浏览器页面并切过去；达到上限或 IPC 失败时返回 null。 */
   createPage: () => Promise<string | null>;
   /** 关闭指定浏览器页面。 */
@@ -305,6 +349,8 @@ interface BrowserStoreValue extends BrowserState {
   addLastPickedToChat: () => void;
   /** 直接加入对话（截图、区域截图等）。 */
   addChatElement: (item: BrowserContextItem) => void;
+  /** 截取当前浏览器视口，用于附带试调后的画面。 */
+  captureReviewScreenshot: () => Promise<BrowserScreenshotResult | null>;
   removeChatElement: (id: string) => void;
   /** 发送后清空对话芯片。 */
   clearChatElements: () => void;
@@ -321,8 +367,8 @@ interface BrowserStoreValue extends BrowserState {
     width: number;
     height: number;
   }) => Promise<void>;
-  /** 刷新并等待加载完成，返回视口截图（验证闭环）。 */
-  reloadAndCapture: () => Promise<{ base64: string; url: string } | null>;
+  /** 刷新并等待加载完成，返回清除临时覆盖后的视口截图。 */
+  reloadAndCapture: (expectedPageId: string) => Promise<BrowserScreenshotResult | null>;
   setViewport: (width: number | null) => void;
   /** 忽略缓存强制刷新。 */
   forceReload: () => Promise<void>;
@@ -373,10 +419,42 @@ async function cropBase64Png(
   return dataUrl.slice(dataUrl.indexOf(",") + 1);
 }
 
+export interface BrowserReviewRequest {
+  prompt: string;
+  item: BrowserContextItem;
+  consoleErrors: BrowserConsoleError[];
+  isCurrent: () => boolean;
+}
+
 export interface BrowserComposerDraft {
   record: ComposerDraftHandle;
   elements: BrowserContextItem[];
   markStale: () => void;
+  /** Send a browser review directly without consuming the user's unrelated text draft. */
+  sendBrowserReview?: (request: BrowserReviewRequest) => Promise<boolean>;
+}
+
+/** Browser review replacement preserves the existing inline chip position. */
+function addBrowserDraftItem(
+  record: ComposerDraftHandle,
+  item: BrowserContextItem,
+  pageId: string,
+): void {
+  record.update((draft) => {
+    const chatElements = upsertBrowserContextItem(
+      draft.chatElements,
+      item,
+      pageId,
+      MAX_CHAT_ELEMENTS,
+    );
+    if (chatElements === draft.chatElements) return draft;
+    const alive = new Set(chatElements.map((entry) => entry.id));
+    return {
+      ...draft,
+      chatElements,
+      content: draft.content.filter((part) => part.kind !== "element" || alive.has(part.id)),
+    };
+  });
 }
 
 /** 浏览器面板状态；主窗引用归属会话草稿，独立检查器保留原有跨窗转发。 */
@@ -393,11 +471,17 @@ export function BrowserProvider({
   const composerDraftRef = useRef(composerDraft);
   composerDraftRef.current = composerDraft;
   const regionCaptureDraftRef = useRef<ComposerDraftHandle | undefined>(undefined);
+  const reviewSnapshotsRef = useRef(new WeakMap<ComposerDraftHandle, BrowserReviewSnapshot>());
+  const [reviewRevision, setReviewRevision] = useState(0);
+  const pageRevisionRef = useRef(0);
+  const reviewVersionsRef = useRef(new BrowserReviewVersions());
+  const verificationRef = useRef<BrowserReviewVersion | null>(null);
+  const contextRevisionRef = useRef(0);
   const dispatch = useCallback((action: BrowserAction): void => {
     const bridge = composerDraftRef.current;
     if (bridge) {
       if (action.type === "chatAdd") {
-        bridge.record.addChatElement(action.item);
+        addBrowserDraftItem(bridge.record, action.item, stateRef.current.activePageId);
         return;
       }
       if (action.type === "chatAddFromLastPicked") {
@@ -417,7 +501,23 @@ export function BrowserProvider({
         bridge.markStale();
       }
     }
-    stateRef.current = browserReducer(stateRef.current, action);
+    if (action.type === "navigated" && (action.commit || action.url !== stateRef.current.url)) {
+      reviewVersionsRef.current.navigated(action.url);
+      contextRevisionRef.current += 1;
+    }
+    if (action.type === "inspectInvalidated") {
+      reviewVersionsRef.current.invalidate(action.reason);
+      contextRevisionRef.current += 1;
+    }
+    if (action.type === "picked" || action.type === "setViewport" || action.type === "setZoom") {
+      contextRevisionRef.current += 1;
+    }
+    const next = browserReducer(stateRef.current, action);
+    if (next.activePageId !== stateRef.current.activePageId) {
+      pageRevisionRef.current += 1;
+      contextRevisionRef.current += 1;
+    }
+    stateRef.current = next;
     dispatchState(action);
   }, []);
   const { showToast, dispatch: uiDispatch } = useUiStore();
@@ -490,6 +590,9 @@ export function BrowserProvider({
           }
           break;
         }
+        case "inspectInvalidated":
+          dispatch({ type: "inspectInvalidated", reason: message.payload.reason });
+          break;
         case "picked":
           dispatch({ type: "picked", item: itemFromPickedElement(message.payload) });
           break;
@@ -678,6 +781,59 @@ export function BrowserProvider({
     dispatch({ type: "chatAddFromLastPicked" });
   }, [dispatch]);
 
+  const beginStyleReview = useCallback(
+    (allowReload = false): BrowserReviewTarget | null => {
+      const bridge = composerDraftRef.current;
+      const pageId = stateRef.current.activePageId;
+      if (!bridge?.sendBrowserReview || !pageId) {
+        showToast(t("browser.review.reviewUnavailable"));
+        return null;
+      }
+      const revision = pageRevisionRef.current;
+      const url = stateRef.current.url;
+      const version = reviewVersionsRef.current.capture();
+      if (allowReload) verificationRef.current = version;
+      const isCurrent = (): boolean =>
+        composerDraftRef.current?.record === bridge.record &&
+        stateRef.current.activePageId === pageId &&
+        stateRef.current.url === url &&
+        pageRevisionRef.current === revision &&
+        reviewVersionsRef.current.isCurrent(version);
+      return {
+        pageId,
+        isCurrent,
+        addToDraft: (item) => {
+          if (!isCurrent()) return false;
+          addBrowserDraftItem(bridge.record, item, pageId);
+          return true;
+        },
+        send: (prompt, item) => {
+          if (!isCurrent()) return Promise.resolve(false);
+          return (
+            bridge.sendBrowserReview?.({
+              prompt,
+              item,
+              consoleErrors: stateRef.current.errors,
+              isCurrent,
+            }) ?? Promise.resolve(false)
+          );
+        },
+        remember: (item) => {
+          if (!isCurrent()) return;
+          reviewSnapshotsRef.current.set(bridge.record, { pageId, item });
+          setReviewRevision((value) => value + 1);
+        },
+      };
+    },
+    [showToast],
+  );
+
+  const captureReviewScreenshot = useCallback(async (): Promise<BrowserScreenshotResult | null> => {
+    const shot = await browserService.screenshot();
+    if (!shot) showToast(t("browser.review.captureFailed"));
+    return shot;
+  }, [showToast]);
+
   const addLastPickedScreenshot = useCallback((): void => {
     if (!state.lastPicked) return;
     dispatch({ type: "chatAdd", item: screenshotItemFromElement(state.lastPicked) });
@@ -775,43 +931,52 @@ export function BrowserProvider({
     [state.regionCapture, showToast, endRegionCapture, dispatch],
   );
 
-  const reloadAndCapture = useCallback(async (): Promise<{
-    base64: string;
-    url: string;
-  } | null> => {
-    if (!state.url) {
-      showToast(t("browser.toast.noPage"));
-      return null;
-    }
-    // 等待本次刷新的导航完成推送（loading → false），超时兜底 15s
-    let unsubscribe: (() => void) | null = null;
-    const done = new Promise<void>((resolve) => {
-      const timer = window.setTimeout(() => {
-        unsubscribe?.();
-        resolve();
-      }, 15000);
-      unsubscribe = browserService.subscribe((message) => {
-        if (message.type === "loading" && message.payload === false) {
-          window.clearTimeout(timer);
-          unsubscribe?.();
-          resolve();
+  const reloadAndCapture = useCallback(
+    async (expectedPageId: string): Promise<BrowserScreenshotResult | null> => {
+      if (
+        !expectedPageId ||
+        stateRef.current.activePageId !== expectedPageId ||
+        !stateRef.current.url
+      ) {
+        showToast(t("browser.review.pageChanged"));
+        return null;
+      }
+      const version = verificationRef.current;
+      const finishExpectedReload = version
+        ? reviewVersionsRef.current.expectReload(version, stateRef.current.url)
+        : null;
+      if (!version || !finishExpectedReload) return null;
+      const url = stateRef.current.url;
+      const pageRevision = pageRevisionRef.current;
+      const record = composerDraftRef.current?.record;
+      const isCurrent = (): boolean =>
+        stateRef.current.activePageId === expectedPageId &&
+        stateRef.current.url === url &&
+        pageRevisionRef.current === pageRevision &&
+        composerDraftRef.current?.record === record &&
+        verificationRef.current === version &&
+        reviewVersionsRef.current.isCurrent(version);
+      try {
+        if (!isCurrent()) {
+          showToast(t("browser.review.pageChanged"));
+          return null;
         }
-      });
-    });
-    try {
-      await browserService.reload();
-      await done;
-    } catch {
-      showToast(t("browser.toast.reloadFailed"));
-      return null;
-    }
-    const shot = await browserService.screenshot();
-    if (!shot) {
-      showToast(t("browser.toast.captureFailed"));
-      return null;
-    }
-    return { base64: shot.base64, url: shot.url };
-  }, [state.url, showToast]);
+        const shot = await browserService.reloadForReview(expectedPageId);
+        if (!isCurrent() || shot.url !== url) {
+          showToast(t("browser.review.pageChanged"));
+          return null;
+        }
+        return shot;
+      } catch {
+        showToast(t("browser.toast.reloadFailed"));
+        return null;
+      } finally {
+        finishExpectedReload();
+        if (verificationRef.current === version) verificationRef.current = null;
+      }
+    },
+    [showToast],
+  );
 
   const setViewport = useCallback(
     (width: number | null): void => {
@@ -885,6 +1050,12 @@ export function BrowserProvider({
   const value = useMemo<BrowserStoreValue>(
     () => ({
       ...state,
+      styleReview:
+        (reviewRevision >= 0 && composerDraft
+          ? reviewSnapshotsRef.current.get(composerDraft.record)
+          : null) ?? null,
+      readContextRevision: () => contextRevisionRef.current,
+      beginStyleReview,
       chatElements: composerDraft?.elements ?? state.chatElements,
       createPage,
       closePage,
@@ -923,10 +1094,13 @@ export function BrowserProvider({
       clearCookies,
       clearCache,
       copyText,
+      captureReviewScreenshot,
     }),
     [
       state,
       composerDraft,
+      reviewRevision,
+      beginStyleReview,
       createPage,
       closePage,
       setActivePage,
@@ -954,6 +1128,7 @@ export function BrowserProvider({
       clearCookies,
       clearCache,
       copyText,
+      captureReviewScreenshot,
       showToast,
     ],
   );

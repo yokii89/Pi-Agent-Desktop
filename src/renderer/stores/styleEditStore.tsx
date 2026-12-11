@@ -7,6 +7,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
 } from "react";
 import { t } from "../../shared/i18n";
 import type {
@@ -14,15 +15,15 @@ import type {
   InspectorFloatNodePatch,
   StylePatchDeclaration,
 } from "../../shared/ipc";
-import { formatStylePatchCss } from "../../shared/stylePatchCss";
 import { browserService } from "../services/browserService";
 import { useBrowserStore } from "./browserStore";
-
-/** CSS 自定义属性（`--*`）大小写敏感；普通属性名大小写不敏感。 */
-function normalizeDeclName(name: string): string {
-  const trimmed = name.trim();
-  return trimmed.startsWith("--") ? trimmed : trimmed.toLowerCase();
-}
+import {
+  captureStyleCssIntent,
+  formatStyleCssIntent,
+  type StyleNodePatch as NodePatch,
+  normalizeDeclName,
+} from "./styleEditCss";
+import { createStyleEditOperations } from "./styleEditOperations";
 
 /**
  * 样式编辑意图（docs/design/22 §5.3）。
@@ -30,11 +31,6 @@ function normalizeDeclName(name: string): string {
  * 只读页面快照归 inspectorStore，浏览器上下文归 browserStore；本 store 分开持有待保存草稿
  * 与已应用声明。默认实时预览；关闭后保留草稿，供手动应用或复制。
  */
-
-interface NodePatch {
-  selector: string;
-  declarations: StylePatchDeclaration[];
-}
 
 interface StyleEditState {
   /** Working values, stored only for nodes that differ from the applied map. */
@@ -152,7 +148,10 @@ function reducer(state: StyleEditState, action: StyleEditAction): StyleEditState
       const drafts = new Map(state.byNode);
       const draft = drafts.get(action.nodeId);
       // 写入期间仍可编辑；只结算已发送的版本，后续输入留给下一次应用。
-      if (draft === action.patch) {
+      if (
+        draft === action.patch ||
+        samePatch(draft, action.patch.selector, action.patch.declarations)
+      ) {
         drafts.delete(action.nodeId);
       } else if (draft) {
         drafts.set(action.nodeId, { ...draft, selector: action.selector });
@@ -216,6 +215,9 @@ interface StyleEditStoreValue extends StyleEditState {
   currentSelector: string;
   hasDrafts: boolean;
   exportDeclarationCount: number;
+  reviewing: boolean;
+  /** Freeze edits while a review captures a consistent target and page image. */
+  beginReview: () => (() => void) | null;
   setPreviewEnabled: (enabled: boolean) => void;
   setFocusNode: (nodeId: number | null) => void;
   upsertDeclaration: (name: string, value: string) => void;
@@ -229,9 +231,13 @@ interface StyleEditStoreValue extends StyleEditState {
   removeDeclaration: (name: string) => void;
   clearCurrent: () => void;
   clearAll: () => void;
+  /** Clear page overrides and wait for the browser to confirm before verification. */
+  clearAllAndWait: () => Promise<boolean>;
   discardDrafts: () => void;
   applyDrafts: () => Promise<boolean>;
   exportCss: (host: string) => string;
+  /** Capture declarations before applying, then format using the confirmed selectors. */
+  prepareReviewCss: (host: string, applyPreview: boolean) => Promise<string>;
   dismissNavCleared: () => void;
   /** 热更成功后通知（StylesTab 用来拉 computed 对账）。 */
   subscribeApplied: (listener: () => void) => () => void;
@@ -258,8 +264,10 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
   const browserRef = useRef(browser);
   browserRef.current = browser;
-  const seqRef = useRef(0);
-  const applyingRef = useRef(false);
+  const operations = useRef(createStyleEditOperations()).current;
+  const resolvedSelectorsRef = useRef(new Map<number, string>());
+  const reviewLockRef = useRef(false);
+  const [reviewing, setReviewing] = useState(false);
   // 热更成功后由 StylesTab 拉一次 computed 对账（22 R3）
   const appliedListenersRef = useRef(new Set<() => void>());
 
@@ -267,8 +275,8 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
     () =>
       browserService.subscribe((message) => {
         if (message.type === "inspectInvalidated") {
-          seqRef.current += 1;
-          applyingRef.current = false;
+          operations.invalidate();
+          resolvedSelectorsRef.current.clear();
           dispatch({ type: "navCleared" });
           return;
         }
@@ -276,8 +284,20 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
           dispatch({ type: "error", message: message.payload.message });
         }
       }),
-    [],
+    [operations],
   );
+
+  useEffect(() => () => operations.invalidate(), [operations]);
+
+  const beginReview = useCallback((): (() => void) | null => {
+    if (reviewLockRef.current) return null;
+    reviewLockRef.current = true;
+    setReviewing(true);
+    return () => {
+      reviewLockRef.current = false;
+      setReviewing(false);
+    };
+  }, []);
 
   const currentPatch =
     state.currentNodeId !== null
@@ -307,6 +327,7 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
     selector: string;
     declarations: StylePatchDeclaration[];
   } | null => {
+    if (reviewLockRef.current) return null;
     const nodeId = stateRef.current.currentNodeId;
     if (nodeId === null) return null;
     const patch = stateRef.current.byNode.get(nodeId) ?? stateRef.current.appliedByNode.get(nodeId);
@@ -427,85 +448,115 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
     stagePatch(ctx.nodeId, ctx.selector, []);
   }, [ensureContext, stagePatch]);
 
+  const clearAllAndWait = useCallback(
+    (): Promise<boolean> =>
+      operations.clear(async (operation) => {
+        dispatch({ type: "applying", applying: true });
+        try {
+          const cleared = await browserService.stylePatchClear(null);
+          if (!operation.isCurrent()) return false;
+          if (!cleared) {
+            dispatch({ type: "error", message: t("browser.styles.clearFailed") });
+            return false;
+          }
+          resolvedSelectorsRef.current.clear();
+          stateRef.current = reducer(stateRef.current, { type: "clearAll" });
+          dispatch({ type: "clearAll" });
+          return true;
+        } catch {
+          if (operation.isCurrent()) {
+            dispatch({ type: "error", message: t("browser.styles.clearFailed") });
+          }
+          return false;
+        }
+      }),
+    [operations],
+  );
+
   const clearAll = useCallback((): void => {
-    seqRef.current += 1;
-    applyingRef.current = false;
-    dispatch({ type: "clearAll" });
-    void browserService.stylePatchClear(null);
-  }, []);
+    const release = beginReview();
+    if (!release) return;
+    void clearAllAndWait().finally(release);
+  }, [beginReview, clearAllAndWait]);
 
   const discardDrafts = useCallback((): void => {
-    if (stateRef.current.applying || applyingRef.current) return;
-    seqRef.current += 1;
+    if (reviewLockRef.current || stateRef.current.applying || operations.isBusy()) return;
+    operations.invalidate();
     dispatch({ type: "discardDrafts" });
-  }, []);
+  }, [operations]);
 
   const setPreviewEnabled = useCallback((enabled: boolean): void => {
+    if (reviewLockRef.current) return;
     dispatch({ type: "previewEnabled", enabled });
   }, []);
 
-  const applyDrafts = useCallback(async (): Promise<boolean> => {
-    const pending = [...stateRef.current.byNode.entries()];
-    if (pending.length === 0 || stateRef.current.applying || applyingRef.current) return false;
-    applyingRef.current = true;
-    seqRef.current += 1;
-    const seq = seqRef.current;
-    dispatch({ type: "applying", applying: true });
-    for (const [nodeId, patch] of pending) {
-      if (seq !== seqRef.current) {
-        return false;
-      }
-      const result = await browserService.stylePatch(nodeId, patch.selector, patch.declarations);
-      if (seq !== seqRef.current) {
-        return false;
-      }
-      if (!result) {
-        applyingRef.current = false;
-        dispatch({ type: "error", message: t("browser.styles.applyFailed") });
-        return false;
-      }
-      dispatch({
-        type: "applied",
-        nodeId,
-        selector: result.selector,
-        patch,
-      });
-    }
-    if (seq !== seqRef.current) {
-      return false;
-    }
-    applyingRef.current = false;
-    dispatch({ type: "applying", applying: false });
-    for (const listener of appliedListenersRef.current) listener();
-    return true;
-  }, []);
+  const applyDrafts = useCallback(
+    (): Promise<boolean> =>
+      operations.apply(async (operation) => {
+        const pending = [...stateRef.current.byNode.entries()];
+        if (pending.length === 0) return true;
+        dispatch({ type: "applying", applying: true });
+        try {
+          for (const [nodeId, patch] of pending) {
+            if (!operation.isCurrent()) return false;
+            const result = await browserService.stylePatch(
+              nodeId,
+              patch.selector,
+              patch.declarations,
+            );
+            if (!operation.isCurrent()) return false;
+            if (!result) {
+              dispatch({ type: "error", message: t("browser.styles.applyFailed") });
+              return false;
+            }
+            const applied: StyleEditAction = {
+              type: "applied",
+              nodeId,
+              selector: result.selector,
+              patch,
+            };
+            resolvedSelectorsRef.current.set(nodeId, result.selector);
+            stateRef.current = reducer(stateRef.current, applied);
+            dispatch(applied);
+          }
+          if (!operation.isCurrent()) return false;
+          dispatch({ type: "applying", applying: false });
+          for (const listener of appliedListenersRef.current) listener();
+          return true;
+        } catch {
+          if (operation.isCurrent()) {
+            dispatch({ type: "error", message: t("browser.styles.applyFailed") });
+          }
+          return false;
+        }
+      }),
+    [operations],
+  );
 
   const exportCss = useCallback((host: string): string => {
     const current = stateRef.current;
-    const removals: string[] = [];
-    for (const [nodeId, draft] of current.byNode) {
-      const removed = removedDeclarations(current.appliedByNode.get(nodeId), draft);
-      if (removed.length > 0) {
-        removals.push(
-          "/* Remove from " +
-            draft.selector +
-            ": " +
-            removed.map((decl) => decl.name).join(", ") +
-            " */",
-        );
-      }
-    }
-    const css = formatStylePatchCss(
-      [...new Map([...current.appliedByNode, ...current.byNode]).values()].map(
-        ({ selector, declarations }) => ({
-          selector,
-          declarations,
-        }),
-      ),
+    return formatStyleCssIntent(
+      captureStyleCssIntent(current.appliedByNode, current.byNode),
       host,
+      resolvedSelectorsRef.current,
     );
-    return [css, ...removals].filter(Boolean).join("\n\n");
   }, []);
+
+  const prepareReviewCss = useCallback(
+    async (host: string, applyPreview: boolean): Promise<string> => {
+      const current = stateRef.current;
+      const intent = captureStyleCssIntent(current.appliedByNode, current.byNode);
+      if (applyPreview) {
+        // An older preview may already be in flight. Review freezes editing, so
+        // any remaining draft is the final version and can be flushed once it settles.
+        while (stateRef.current.byNode.size > 0) {
+          if (!(await applyDrafts())) return "";
+        }
+      }
+      return formatStyleCssIntent(intent, host, resolvedSelectorsRef.current);
+    },
+    [applyDrafts],
+  );
 
   const dismissNavCleared = useCallback((): void => {
     dispatch({ type: "clearAll" });
@@ -520,8 +571,7 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
 
   const serializeHandoffBody = useCallback(() => {
     // 新宿主接管未完成的草稿，旧宿主不得继续发送后续节点。
-    seqRef.current += 1;
-    applyingRef.current = false;
+    operations.invalidate();
     const current = stateRef.current;
     const serialize = (source: Map<number, NodePatch>): InspectorFloatNodePatch[] =>
       [...source].map(([nodeId, patch]) => ({
@@ -536,7 +586,7 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
       patches: serialize(current.appliedByNode),
       drafts: serialize(current.byNode),
     };
-  }, []);
+  }, [operations]);
 
   const hydrateHandoffBody = useCallback(
     (
@@ -545,8 +595,12 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
         "currentNodeId" | "navCleared" | "patches" | "drafts" | "previewEnabled"
       >,
     ): void => {
-      seqRef.current += 1;
-      applyingRef.current = false;
+      operations.invalidate();
+      resolvedSelectorsRef.current = new Map(
+        [...body.patches, ...body.drafts]
+          .filter((patch) => patch.selector)
+          .map((patch) => [patch.nodeId, patch.selector]),
+      );
       dispatch({
         type: "hydrate",
         patches: body.patches,
@@ -556,7 +610,7 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
         previewEnabled: body.previewEnabled ?? true,
       });
     },
-    [],
+    [operations],
   );
 
   const value = useMemo<StyleEditStoreValue>(
@@ -566,6 +620,8 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
       currentSelector,
       hasDrafts: state.byNode.size > 0,
       exportDeclarationCount,
+      reviewing,
+      beginReview,
       setPreviewEnabled,
       setFocusNode,
       upsertDeclaration,
@@ -577,9 +633,11 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
       removeDeclaration,
       clearCurrent,
       clearAll,
+      clearAllAndWait,
       discardDrafts,
       applyDrafts,
       exportCss,
+      prepareReviewCss,
       dismissNavCleared,
       subscribeApplied,
       serializeHandoffBody,
@@ -590,6 +648,8 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
       currentDeclarations,
       currentSelector,
       exportDeclarationCount,
+      reviewing,
+      beginReview,
       setPreviewEnabled,
       setFocusNode,
       upsertDeclaration,
@@ -601,9 +661,11 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
       removeDeclaration,
       clearCurrent,
       clearAll,
+      clearAllAndWait,
       discardDrafts,
       applyDrafts,
       exportCss,
+      prepareReviewCss,
       dismissNavCleared,
       subscribeApplied,
       serializeHandoffBody,

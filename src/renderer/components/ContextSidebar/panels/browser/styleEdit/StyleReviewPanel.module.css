@@ -1,0 +1,60 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  margin-bottom: var(--spacing-sm);
+  padding-bottom: var(--spacing-sm);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.divider {
+  width: 1px;
+  height: var(--spacing-md);
+  margin: 0 var(--spacing-xs);
+  background: var(--color-border);
+}
+
+.primary {
+  --button-gap: var(--spacing-xs);
+  --button-padding: calc(var(--spacing-xs) / 2) var(--spacing-sm);
+
+  flex-shrink: 0;
+  min-height: calc(var(--spacing-md) + var(--spacing-sm) + var(--spacing-xs));
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.savedTarget {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.savedTarget > svg {
+  flex-shrink: 0;
+}
+
+.savedTarget > code {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-family-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -3,16 +3,25 @@ import { useT } from "../../../../hooks/useT";
 import { useBrowserStore } from "../../../../stores/browserStore";
 import { useInspectorStore } from "../../../../stores/inspectorStore";
 import { useStyleEditStore } from "../../../../stores/styleEditStore";
+import { useUiStore } from "../../../../stores/uiStore";
 import { AdjustPanel } from "./styleEdit/AdjustPanel";
 import { DesignPanel } from "./styleEdit/designPanel/DesignPanel";
+import { StyleReviewPanel } from "./styleEdit/StyleReviewPanel";
 import { TargetBar } from "./styleEdit/TargetBar";
 
 /** One style workspace: visual controls and editable CSS share the same draft. */
-export function StylesTab({ compact }: { compact: boolean }) {
+export function StylesTab({
+  compact,
+  floatHost = false,
+}: {
+  compact: boolean;
+  floatHost?: boolean;
+}) {
   const t = useT();
   const inspector = useInspectorStore();
   const edit = useStyleEditStore();
   const browser = useBrowserStore();
+  const { showToast } = useUiStore();
 
   const setFocusNode = edit.setFocusNode;
   useEffect(() => {
@@ -34,6 +43,7 @@ export function StylesTab({ compact }: { compact: boolean }) {
     }
     const css = edit.exportCss(host);
     if (css) browser.copyText(css, t("browser.styles.copyCssLabel"));
+    else showToast(t("browser.review.exportFailed"));
   };
 
   return (
@@ -44,7 +54,7 @@ export function StylesTab({ compact }: { compact: boolean }) {
         hasDrafts={edit.hasDrafts}
         hasApplied={edit.appliedByNode.size > 0}
         canCopy={edit.exportDeclarationCount > 0}
-        applying={edit.applying}
+        applying={edit.applying || edit.reviewing}
         previewEnabled={edit.previewEnabled}
         onPreviewChange={edit.setPreviewEnabled}
         onApply={() => void edit.applyDrafts()}
@@ -52,8 +62,10 @@ export function StylesTab({ compact }: { compact: boolean }) {
         onDiscard={edit.discardDrafts}
         onClearAll={edit.clearAll}
       />
+      {!floatHost && <StyleReviewPanel />}
       <DesignPanel
         disabled={
+          edit.reviewing ||
           Boolean(inspector.stale) ||
           inspector.nodeId === null ||
           edit.currentNodeId !== inspector.nodeId

@@ -2,6 +2,7 @@ import type {
   BrowserBoundsRequest,
   BrowserConsoleError,
   BrowserInstanceInfo,
+  BrowserPageMetadata,
   BrowserPickedElement,
   BrowserPickMode,
   BrowserPushMessage,
@@ -51,6 +52,12 @@ export const browserService = {
     if (!api) return Promise.resolve();
     return unwrap(api.browser.reload()).then(() => undefined);
   },
+  /** Reload and capture only after the main process verifies this page's successful load. */
+  reloadForReview(id: string): Promise<BrowserScreenshotResult> {
+    const api = pideskApi();
+    if (!api) return Promise.reject(new Error("Browser API unavailable"));
+    return unwrap(api.browser.reloadForReview({ id }));
+  },
   back(): void {
     pideskApi()
       ?.browser.back()
@@ -70,6 +77,12 @@ export const browserService = {
     const api = pideskApi();
     if (!api) return Promise.resolve();
     return unwrap(api.browser.openExternal()).then(() => undefined);
+  },
+  /** Read page identity and viewport without capturing an image. */
+  pageMetadata(): Promise<BrowserPageMetadata | null> {
+    const api = pideskApi();
+    if (!api) return Promise.resolve(null);
+    return unwrap(api.browser.pageMetadata()).catch(() => null);
   },
   screenshot(): Promise<BrowserScreenshotResult | null> {
     const api = pideskApi();
@@ -129,12 +142,15 @@ export const browserService = {
   },
 
   /** 清除调整；selector=null 清空全部。 */
-  async stylePatchClear(selector: string | null): Promise<void> {
+  async stylePatchClear(selector: string | null): Promise<boolean> {
     const api = pideskApi();
-    if (!api) return;
-    await unwrap(api.browser.stylePatchClear({ selector } satisfies StylePatchClearRequest)).catch(
-      () => undefined,
-    );
+    if (!api) return false;
+    try {
+      await unwrap(api.browser.stylePatchClear({ selector } satisfies StylePatchClearRequest));
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   /** 导出调整为 CSS 文本（失败返回空串）。 */
@@ -270,6 +286,8 @@ export interface BrowserContextItem {
   nodeId?: number | null;
   url: string;
   at: number;
+  /** Capture time of element structure, geometry and styles, independent of page metadata. */
+  elementSnapshotAt?: number;
   /** screenshot 形态时为 "img"。 */
   tag: string;
   selector: string;
@@ -281,10 +299,100 @@ export interface BrowserContextItem {
   viewport: { width: number; height: number };
   styles: string;
   screenshot: { base64: string; path: string } | null;
+  /** Distinguishes a post-edit viewport from the original picked-element crop. */
+  screenshotKind?: "element" | "preview" | "verification";
+  /** Review phase keeps old element hints distinct from fresh verification evidence. */
+  reviewPhase?: "implementation" | "verification";
+  /** CSS exported from the live preview for an implementation review. */
+  liveCss?: string;
+  /** Stable source identity for replacing a review draft without merging ordinary references. */
+  reviewTargetId?: string;
+  reviewDraftKey?: string;
   attached: boolean;
   stale: boolean;
 }
 
+/** Replace a review in place so its inline chip and unrelated references keep their identities. */
+export function upsertBrowserContextItem(
+  items: BrowserContextItem[],
+  item: BrowserContextItem,
+  pageId: string,
+  limit: number,
+): BrowserContextItem[] {
+  const reviewDraftKey =
+    item.reviewPhase && item.reviewTargetId
+      ? JSON.stringify([pageId, item.url, item.kind, item.reviewPhase, item.reviewTargetId])
+      : undefined;
+  const index = reviewDraftKey
+    ? items.findIndex((entry) => entry.reviewDraftKey === reviewDraftKey)
+    : items.findIndex((entry) => entry.id === item.id);
+  const next = { ...item, reviewDraftKey, attached: true };
+  if (index < 0) return [...items, next].slice(-limit);
+  if (!reviewDraftKey) return items;
+  const previous = items[index];
+  const replacement = { ...next, id: previous.id };
+  // Export timestamps do not create a new editable reference when the evidence is unchanged.
+  if (JSON.stringify({ ...previous, at: 0 }) === JSON.stringify({ ...replacement, at: 0 }))
+    return items;
+  return items.map((entry, offset) => (offset === index ? replacement : entry));
+}
+
+export function markBrowserTargetStale(item: BrowserContextItem | null): BrowserContextItem | null {
+  return item ? { ...item, stale: true } : null;
+}
+
+/**
+ * Turn the selected element and the current live CSS into one composer context item.
+ * The item keeps the URL and viewport from the element snapshot so the agent can
+ * compare the visual experiment with the page it came from.
+ */
+export function styleReviewItemFromElement(
+  element: BrowserContextItem,
+  css: string,
+  includeScreenshot: boolean,
+): BrowserContextItem {
+  return {
+    ...element,
+    id: `${element.id}-style-review-${Date.now()}`,
+    reviewTargetId: element.reviewTargetId ?? element.id,
+    liveCss: css,
+    reviewPhase: "implementation",
+    screenshot: includeScreenshot ? element.screenshot : null,
+    attached: false,
+    stale: element.stale,
+  };
+}
+
+/** Build the post-cleanup context used to verify the implementation without overrides. */
+export function verificationItemFromElement(
+  element: BrowserContextItem | null,
+  shot: BrowserScreenshotResult,
+  css: string,
+  includeScreenshot: boolean,
+  seq: number,
+): BrowserContextItem {
+  const target = element?.kind === "element" ? element : itemFromScreenshot(shot, seq);
+  return {
+    ...target,
+    id: `${target.id}-verification-${Date.now()}-${seq}`,
+    reviewTargetId: target.reviewTargetId ?? target.id,
+    elementSnapshotAt: undefined,
+    nodeId: null,
+    at: Date.now(),
+    url: shot.url,
+    viewport: { width: shot.width, height: shot.height },
+    // A page reload invalidates the old DOM, styles and geometry. Only locator hints survive.
+    outerHTML: "",
+    styles: "",
+    rect: null,
+    screenshot: includeScreenshot ? { base64: shot.base64, path: shot.path } : null,
+    screenshotKind: includeScreenshot ? "verification" : undefined,
+    liveCss: css,
+    reviewPhase: "verification",
+    attached: false,
+    stale: false,
+  };
+}
 export function itemFromPickedElement(element: BrowserPickedElement): BrowserContextItem {
   const classList = element.class_attr?.trim() ?? "";
   return {

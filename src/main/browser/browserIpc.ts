@@ -6,7 +6,9 @@ import type {
   BrowserNavigateRequest,
   BrowserOpenLocalFileRequest,
   BrowserOverlaySuppressedRequest,
+  BrowserPageMetadata,
   BrowserPickModeRequest,
+  BrowserReloadForReviewRequest,
   BrowserSaveScreenshotRequest,
   BrowserSetActiveInstanceRequest,
   BrowserViewportRequest,
@@ -38,7 +40,9 @@ import {
   openBrowserDevTools,
   openBrowserExternal,
   openLocalFileInBrowser,
+  readBrowserPageMetadata,
   reloadBrowser,
+  reloadBrowserForReview,
   saveBrowserScreenshot,
   setActiveBrowserInstance,
   setBrowserBounds,
@@ -84,6 +88,12 @@ export function registerBrowserIpc(): void {
   );
 
   ipcMain.handle(
+    BROWSER_IPC.reloadForReview,
+    (_event, req: BrowserReloadForReviewRequest): Promise<IpcResult<unknown>> =>
+      envelopeAsync(() => reloadBrowserForReview(req?.id ?? "")),
+  );
+
+  ipcMain.handle(
     BROWSER_IPC.back,
     (): IpcResult<null> =>
       envelope(() => {
@@ -122,6 +132,11 @@ export function registerBrowserIpc(): void {
   ipcMain.handle(
     BROWSER_IPC.screenshot,
     (): Promise<IpcResult<unknown>> => envelopeAsync(() => captureBrowserScreenshot()),
+  );
+
+  ipcMain.handle(
+    BROWSER_IPC.pageMetadata,
+    (): Promise<IpcResult<BrowserPageMetadata>> => envelopeAsync(() => readBrowserPageMetadata()),
   );
 
   ipcMain.handle(

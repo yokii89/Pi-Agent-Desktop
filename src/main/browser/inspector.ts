@@ -198,16 +198,22 @@ function onDebuggerMessage(_event: Electron.Event, method: string, params: unkno
     // 文档被整体替换：DOM 映射被重置 + 样式表全部作废，重新累积
     styleSheets.clear();
     resetDocumentCache();
+    resetStylePatches();
   }
 }
 
 function onDebuggerDetach(): void {
+  const wc = boundWc;
+  unbindInspector(wc);
   boundWc = null;
   invalidateInspector("detached");
 }
 
-function unbindInspector(wc: WebContents | null): void {
-  if (!wc) return;
+/** 页面切离后不再接收旧页的文档事件；CDP 连接留给临时样式清理。 */
+export function unbindInspector(wc: WebContents | null): void {
+  if (!wc || boundWc !== wc) return;
+  boundWc = null;
+  sessionActive = false;
   try {
     wc.debugger.removeListener("message", onDebuggerMessage);
     wc.debugger.removeListener("detach", onDebuggerDetach);
