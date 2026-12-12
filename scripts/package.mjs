@@ -4,7 +4,7 @@
  * 编排风格与 dev.mjs 一致——用 Node 内置能力自行编排，零新增依赖：
  * 1. 预检：打包图标（build/icon.ico|png）与 node-pty 的 Windows prebuilds 必须在位
  * 2. 用 MSVC x86 构建仅在安装器进程内加载的标题栏 DLL（静态 CRT）
- * 3. 清空产物目录 release/，复用 build 的 tsc → vite 构建
+ * 3. 清空构建目录 dist/ 与产物目录 release/，执行 tsc → vite 构建
  * 4. electron-builder --win 打包（NSIS，配置见 electron-builder.yml）。
  *    显式 --publish=never：发布交给 CI 的 gh release 步骤，避免构建机上残留
  *    GH_TOKEN 时 electron-builder 自动创建 draft release 造成双重发布
@@ -118,7 +118,9 @@ async function main() {
   log("构建安装器原生标题栏助手（MSVC x86）");
   await runPowerShell(path.join(projectRoot, "scripts", "build-installer-helper.ps1"));
 
-  log("清理产物目录 release/");
+  // tsc 不会移除已删除源码的旧产物，打包前清空构建目录，避免它们继续进入安装包。
+  log("清理构建目录 dist/ 与产物目录 release/");
+  rmSync(path.join(projectRoot, "dist"), { recursive: true, force: true });
   rmSync(releaseDir, { recursive: true, force: true });
 
   log("编译主进程 / 预加载（tsc）");
