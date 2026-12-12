@@ -193,6 +193,10 @@ import { Play } from "@phosphor-icons/react";
 - **流式渲染数据源**：`message_update`（text/thinking/toolcall delta，按 `contentIndex` 组装）做增量显示；`message_end` 与 `get_messages` 为权威数据，用于对账与会话恢复。用户消息由渲染层发送时乐观插入，忽略 pi 回显的用户角色消息事件，避免重复。
 - 会话历史仍以 pi 原生 JSONL 为准（`~/.pi/agent/sessions/`），恢复会话用 `--session <file>` 启动参数；PiDesk 不自建会话存储。
 
+## 用户教程
+
+用户教程统一以独立设计的 HTML 文档分享，不在 PiDesk 应用内实现或打包新手教程。首页、命令面板及其他应用入口不得挂载内置教程；不保留教程专用组件、UI 状态、翻译、样式或持久化配置。
+
 ## 文件面板就地编辑（docs/design/141）
 
 右侧「文件」面板是**轻量就地编辑**：单文件、手动保存。源码只读与编辑共用同一个 CodeMirror 视图，只切换 `readOnly` / `editable` 配置；Markdown 排版、表格、Notebook、图片与 PDF 保留专用预览（docs/design/142）。

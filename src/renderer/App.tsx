@@ -20,7 +20,6 @@ import { SideNav } from "./components/SideNav/SideNav";
 import { SplashGate } from "./components/Splash/SplashGate";
 import { TerminalPanel } from "./components/TerminalPanel/TerminalPanel";
 import { TitleBar } from "./components/TitleBar/TitleBar";
-import { FeatureTutorial } from "./components/Tutorial/FeatureTutorial";
 import { Toast } from "./components/ui/Toast";
 import { WallpaperBackground } from "./components/Wallpaper/WallpaperBackground";
 import { CloseRequestDialogHost } from "./components/Window/CloseRequestDialog";
@@ -229,7 +228,6 @@ function AppLayout() {
         <ExtensionUiDialogHost />
       </AppErrorBoundary>
       <CommandPalette />
-      <FeatureTutorial />
       <HistoryQuoteDialogHost />
       {reviewWindowOpen && <ReviewWindow />}
       <CloseRequestDialogHost />

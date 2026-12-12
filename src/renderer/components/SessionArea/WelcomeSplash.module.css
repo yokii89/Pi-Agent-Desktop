@@ -13,24 +13,7 @@
   letter-spacing: 0.5px;
 }
 
-.subline {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-md);
-}
-
-/* 可发现性提示：比副文案再退一档，弱化到「知道就好」 */
-.tip {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-  opacity: 0.75;
-}
-
 /* 最近会话快捷入口（docs/design/13 P2-3）：轻量行式，不做成卡片墙 */
-.tutorialButton {
-  --button-padding: var(--spacing-xs) var(--spacing-md);
-  margin-top: var(--spacing-sm);
-}
-
 .recents {
   display: flex;
   flex-direction: column;

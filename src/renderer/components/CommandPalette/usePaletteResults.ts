@@ -1,4 +1,4 @@
-import { BookOpen, ChatCircle, File, Folder, MagnifyingGlass } from "@phosphor-icons/react";
+import { ChatCircle, File, Folder, MagnifyingGlass } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HISTORY_SEARCH_QUERY_LIMIT } from "../../../shared/historySearch";
 import type { TranslateFn } from "../../../shared/i18n";
@@ -144,14 +144,7 @@ export function usePaletteResults(open: boolean): PaletteResults {
   const t = useT();
   // dispatch / openReview 供文件与最近改动结果源的打开请求使用（保持具体依赖，避免整包 ctx 触发重搜）；
   // 动作执行统一走 actionCtx，与全局快捷键共用装配
-  const {
-    dispatch,
-    openReview,
-    closeCommandPalette,
-    commandPaletteInitialQuery,
-    openTutorial,
-    showToast,
-  } = useUiStore();
+  const { dispatch, openReview, closeCommandPalette, showToast } = useUiStore();
   const { allSessions, archivedFiles, sessionWorkingDir, openSessionFile } = useSessionMeta();
   const actionCtx = useActionContext();
 
@@ -172,14 +165,13 @@ export function usePaletteResults(open: boolean): PaletteResults {
   /** 搜索历史按工作目录隔离；无工作目录时落 default 键。 */
   const workspaceKey = sessionWorkingDir ?? "";
 
-  // Only opening or an explicit prefilled request resets input. Source navigation can change
-  // the active working directory before its transcript has loaded; resetting here cancels that open.
-  const [lastOpenKey, setLastOpenKey] = useState<string | null>(null);
-  const openKey = open ? commandPaletteInitialQuery : null;
-  if (openKey !== lastOpenKey) {
-    setLastOpenKey(openKey);
+  // Only reopening resets input. Source navigation can change the active working directory
+  // before its transcript has loaded; resetting here cancels that open.
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
     if (open) {
-      setRawQueryState(commandPaletteInitialQuery);
+      setRawQueryState("");
       setActiveIndex(0);
       setExpandedSections(new Set());
       setFileItems([]);
@@ -231,14 +223,6 @@ export function usePaletteResults(open: boolean): PaletteResults {
         keepOpen: true,
         run: () => setRawQuery("?"),
       },
-      {
-        id: "help:tutorial",
-        section: "commands",
-        title: t("tutorial.open"),
-        icon: BookOpen,
-        searchText: `${t("tutorial.open")} tutorial guide quick start help 新手 教程 帮助 入门`,
-        run: openTutorial,
-      },
     ];
     for (const action of ACTION_REGISTRY) {
       if (action.when && !action.when(actionCtx)) continue;
@@ -255,7 +239,7 @@ export function usePaletteResults(open: boolean): PaletteResults {
       });
     }
     return items;
-  }, [open, actionCtx, setRawQuery, t, openTutorial]);
+  }, [open, actionCtx, setRawQuery, t]);
 
   // 命令面板是"主动工作集"：已归档会话只在设置 → 已归档对话出现，不进切换列表（docs/design/32）
   const effectiveSessions = open

@@ -227,10 +227,6 @@ interface UiState {
   shortcuts: ShortcutsMap;
   /** 命令面板浮层是否打开（Ctrl+Shift+P）。 */
   commandPaletteOpen: boolean;
-  /** 打开命令面板时预填的输入；教程可直接进入正文范围。 */
-  commandPaletteInitialQuery: string;
-  /** 新手功能教程浮层是否打开。 */
-  tutorialOpen: boolean;
   /** 代码审查浮窗是否打开（仅浮窗形态下有意义；停靠形态的可见性 = rightSidebarTab === "review"）。 */
   reviewWindowOpen: boolean;
   /** 代码审查的承载形态：停靠侧栏 / 浮窗。 */
@@ -277,8 +273,7 @@ type UiAction =
   | { type: "setInputBuddy"; kind: InputBuddyKind }
   | { type: "setShortcut"; id: BindableActionId; combo: string }
   | { type: "resetShortcuts" }
-  | { type: "setCommandPaletteOpen"; open: boolean; query?: string }
-  | { type: "setTutorialOpen"; open: boolean }
+  | { type: "setCommandPaletteOpen"; open: boolean }
   | { type: "setReviewWindowOpen"; open: boolean }
   /** 按当前形态打开审查：停靠态切侧栏 tab，浮窗态开浮窗。 */
   | { type: "openReview" }
@@ -352,8 +347,6 @@ const initialState: UiState = {
   inputBuddy: DEFAULT_INPUT_BUDDY,
   shortcuts: { ...DEFAULT_SHORTCUTS },
   commandPaletteOpen: false,
-  commandPaletteInitialQuery: "",
-  tutorialOpen: false,
   reviewWindowOpen: false,
   reviewMode: "docked",
 };
@@ -549,19 +542,10 @@ function uiReducer(state: UiState, action: UiAction): UiState {
       }
       return { ...state, shortcuts: { ...DEFAULT_SHORTCUTS } };
     }
-    case "setCommandPaletteOpen": {
-      const initialQuery = action.open ? (action.query ?? "") : state.commandPaletteInitialQuery;
-      return state.commandPaletteOpen === action.open &&
-        state.commandPaletteInitialQuery === initialQuery
+    case "setCommandPaletteOpen":
+      return state.commandPaletteOpen === action.open
         ? state
-        : {
-            ...state,
-            commandPaletteOpen: action.open,
-            commandPaletteInitialQuery: initialQuery,
-          };
-    }
-    case "setTutorialOpen":
-      return state.tutorialOpen === action.open ? state : { ...state, tutorialOpen: action.open };
+        : { ...state, commandPaletteOpen: action.open };
     case "setReviewWindowOpen":
       return state.reviewWindowOpen === action.open
         ? state
@@ -648,14 +632,8 @@ interface UiStoreValue extends UiState {
   openMobile: () => void;
   closeMobile: () => void;
   showToast: (message: string, action?: ToastAction) => void;
-  /** 打开命令面板浮层。 */
-  openCommandPalette: (query?: string) => void;
   /** 关闭命令面板浮层。 */
   closeCommandPalette: () => void;
-  /** 打开新手功能教程浮层。 */
-  openTutorial: () => void;
-  /** 关闭新手功能教程浮层。 */
-  closeTutorial: () => void;
   /** 打开代码审查（按当前形态：停靠切侧栏 tab，浮窗开浮窗）。 */
   openReview: () => void;
   /** 打开代码审查并固定停在右侧栏（浮窗形态会收回停靠）。 */
@@ -835,16 +813,10 @@ export function UiProvider({ children }: { children: ReactNode }) {
     (message: string, action?: ToastAction) => dispatch({ type: "showToast", message, action }),
     [],
   );
-  const openCommandPalette = useCallback(
-    (query?: string) => dispatch({ type: "setCommandPaletteOpen", open: true, query }),
-    [],
-  );
   const closeCommandPalette = useCallback(
     () => dispatch({ type: "setCommandPaletteOpen", open: false }),
     [],
   );
-  const openTutorial = useCallback(() => dispatch({ type: "setTutorialOpen", open: true }), []);
-  const closeTutorial = useCallback(() => dispatch({ type: "setTutorialOpen", open: false }), []);
   const openReview = useCallback(() => dispatch({ type: "openReview" }), []);
   const openReviewDocked = useCallback(() => dispatch({ type: "openReviewDocked" }), []);
   const closeReviewWindow = useCallback(
@@ -869,10 +841,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
       openMobile,
       closeMobile,
       showToast,
-      openCommandPalette,
       closeCommandPalette,
-      openTutorial,
-      closeTutorial,
       openReview,
       openReviewDocked,
       closeReviewWindow,
@@ -890,10 +859,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
       openMobile,
       closeMobile,
       showToast,
-      openCommandPalette,
       closeCommandPalette,
-      openTutorial,
-      closeTutorial,
       openReview,
       openReviewDocked,
       closeReviewWindow,
