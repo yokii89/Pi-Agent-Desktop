@@ -145,6 +145,24 @@ describe("ReviewRoundState", () => {
     expect(round.complete(plan)?.map((c) => c.path)).toEqual(["keep.ts"]);
   });
 
+  it("reimported capture preserves consumed paths after switching sessions", () => {
+    const round = ready();
+    const plan = round.plan([change("a.ts")]);
+    if (!plan) throw new Error("missing plan");
+    round.complete(plan);
+    round.reset("D:/other", "B");
+    round.reset("D:/repo", "session-a");
+    const version = round.start();
+    round.capture(version, "before", before);
+    round.settle();
+    round.capture(version, "after", after);
+    round.exclude(plan.paths);
+    expect(
+      round.applyChanges(version, [change("a.ts"), change("b.ts")])?.map((item) => item.path),
+    ).toEqual(["b.ts"]);
+    expect(round.plan([change("a.ts")])).toBeNull();
+  });
+
   it("whole-round success permanently invalidates the turn", () => {
     const round = ready();
     const plan = round.plan();

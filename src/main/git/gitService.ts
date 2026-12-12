@@ -710,7 +710,7 @@ function assertTreeOid(treeOid: string): void {
  */
 export async function createSnapshot(cwd: string): Promise<GitSnapshotResult> {
   const repoRoot = await resolveRepoRoot(cwd);
-  if (!repoRoot) return { treeOid: null, headOid: null };
+  if (!repoRoot) return { treeOid: null, headOid: null, repoRoot: null };
 
   const tmpIndex = path.join(
     os.tmpdir(),
@@ -774,7 +774,7 @@ export async function createSnapshot(cwd: string): Promise<GitSnapshotResult> {
       });
     }
     const treeOid = (await runGit(repoRoot, ["write-tree"], { env })).trim();
-    return { treeOid: treeOid || null, headOid };
+    return { treeOid: treeOid || null, headOid, repoRoot };
   } finally {
     await fs.promises.rm(tmpIndex, { force: true }).catch(() => undefined);
   }

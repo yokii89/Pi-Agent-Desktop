@@ -24,6 +24,7 @@ import {
   normalizeSplashText,
 } from "../../shared/splash";
 import { normalizeThinkingAnimation } from "../../shared/thinkingAnimation";
+import { normalizeTurnFileChangesHistory } from "../../shared/turnFileChanges";
 import { normalizeUiZoom } from "../../shared/uiZoom";
 import { clampWallpaperDim, normalizeWallpaperPath } from "../../shared/wallpaper";
 import { isCloseAction } from "../../shared/windowClose";
@@ -135,6 +136,7 @@ export function getSettings(): PideskSettings {
       sanitizeArchivedSessions(settings.archivedSessions) ?? DEFAULT_SETTINGS.archivedSessions,
     // 项目内手动顺序同理只保结构（项目 id → 去重后的路径数组）；docs/design/109
     sessionOrder: sanitizeSessionOrder(settings.sessionOrder) ?? DEFAULT_SETTINGS.sessionOrder,
+    turnFileChangesHistory: normalizeTurnFileChangesHistory(settings.turnFileChangesHistory),
     maxParallelSessions:
       typeof loaded.maxParallelSessions === "number" &&
       Number.isFinite(loaded.maxParallelSessions) &&
@@ -204,6 +206,7 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   next.uiZoom = normalizeUiZoom(next.uiZoom);
   next.shortcuts = sanitizeShortcutsRecord(next.shortcuts);
   next.sessionOrder = sanitizeSessionOrder(next.sessionOrder) ?? DEFAULT_SETTINGS.sessionOrder;
+  next.turnFileChangesHistory = normalizeTurnFileChangesHistory(next.turnFileChangesHistory);
   next.sessionIdleReclaimMinutes = normalizeSessionIdleReclaimMinutes(
     next.sessionIdleReclaimMinutes,
   );

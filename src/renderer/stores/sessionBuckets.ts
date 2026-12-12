@@ -10,6 +10,7 @@ import type {
   QueueIntent,
   SessionId,
 } from "../../shared/ipc";
+import type { TurnFileChanges } from "../../shared/turnFileChanges";
 import { normalizeCwdKey } from "../services/slashCommandCache";
 import type { QueueItems } from "./sessionQueuePayloads";
 import { type SessionEntry, sessionEntriesReducer } from "./sessionTranscript";
@@ -365,6 +366,7 @@ export function loadMessagesIntoBucket(
   sessionId: SessionId,
   messages: PiChatMessage[],
   sessionStartedAt?: number,
+  fileChanges?: TurnFileChanges[],
 ): SessionBucketsState {
   const next = ensureBucket(state, sessionId);
   const bucket = next.buckets.get(sessionId);
@@ -372,12 +374,18 @@ export function loadMessagesIntoBucket(
   const hasOptimisticTail =
     bucket.phase === "running" || bucket.entries.some((entry) => entry.kind === "user");
   if (!hasOptimisticTail) {
-    return applyEntries(next, sessionId, { type: "loadMessages", messages, sessionStartedAt });
+    return applyEntries(next, sessionId, {
+      type: "loadMessages",
+      messages,
+      sessionStartedAt,
+      fileChanges,
+    });
   }
   const diskEntries = sessionEntriesReducer([], {
     type: "loadMessages",
     messages,
     sessionStartedAt,
+    fileChanges,
   });
   const alignedAt = alignTailInDisk(diskEntries, bucket.entries);
   if (alignedAt === null) {

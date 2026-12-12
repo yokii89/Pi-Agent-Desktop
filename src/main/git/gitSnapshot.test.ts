@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../github/authStore", () => ({ readToken: () => null }));
 
+import { TurnFileChangesCoordinator } from "../../renderer/utils/turnFileChangesCoordinator";
 import type { GitDiffRequest } from "../../shared/ipc";
 import {
   compareWorktreeToSnapshot,
@@ -58,6 +59,51 @@ afterEach(async () => {
 
 // Windows 并行运行编译与真实 Git 子进程时，进程启动耗时可能超过默认单测时限。
 describe("本轮快照与撤销（真实 Git 仓库）", { timeout: 30000 }, () => {
+  it("两次直接编辑、四次嵌套编辑、四次 shell 删除汇总十个文件并隔离轮前轮后改动", async () => {
+    const modified = [
+      "direct-1.ts",
+      "direct-2.ts",
+      ...Array.from({ length: 4 }, (_, i) => `nested-${i}.ts`),
+    ];
+    const deleted = Array.from({ length: 4 }, (_, i) => `removed-${i}.ts`);
+    const repo = await createRepo(
+      Object.fromEntries(
+        [...modified, ...deleted, "prior.ts", "later.ts"].map((file) => [file, "base\n"]),
+      ),
+    );
+    await repo.write("prior.ts", "existing user edit\n");
+    const index = (await repo.git("ls-files", "--stage")).stdout;
+    const coordinator = new TurnFileChangesCoordinator({
+      snapshot: createSnapshot,
+      status: getChanges,
+    });
+    await coordinator.prepare("A", repo.cwd);
+    coordinator.handle("A", repo.cwd, { type: "agent_start" });
+    coordinator.handle("A", repo.cwd, {
+      type: "tool_execution_start",
+      toolCallId: "direct",
+      toolName: "edit",
+    });
+    for (const file of modified) await repo.write(file, "updated\nextra\n");
+    await exec(
+      process.execPath,
+      ["-e", "for (const f of process.argv.slice(1)) require('node:fs').unlinkSync(f)", ...deleted],
+      { cwd: repo.cwd, windowsHide: true },
+    );
+    await coordinator.settle("A");
+    const summary = coordinator.get("A")?.summary;
+    expect(summary?.status).toBe("ready");
+    expect(summary?.files).toHaveLength(10);
+    expect(summary?.files.filter((file) => file.status === "modified")).toHaveLength(6);
+    expect(summary?.files.filter((file) => file.status === "deleted")).toHaveLength(4);
+    expect(summary?.files.reduce((sum, file) => sum + (file.additions ?? 0), 0)).toBe(12);
+    expect(summary?.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0)).toBe(10);
+    await repo.write("later.ts", "after round\n");
+    expect(summary?.files.map((file) => file.path)).not.toContain("prior.ts");
+    expect(summary?.files.map((file) => file.path)).not.toContain("later.ts");
+    expect((await repo.git("ls-files", "--stage")).stdout).toBe(index);
+  });
+
   it.each([
     {
       name: "autocrlf=true / CRLF",

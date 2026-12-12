@@ -14,6 +14,7 @@ import { completeSessionToolReveal, useSessionToolReveal } from "../../stores/se
 import {
   type AssistantBlock,
   findRetrySurfaceId,
+  latestTurnEditsSummaryId,
   type RunStatus,
   type SessionEntry,
   type SnapshotEntry,
@@ -275,14 +276,8 @@ export function SessionView() {
     }
   }
 
-  // 仅流末尾那张汇总卡接撤销/审阅（历史卡只读回看）
-  let latestEditsId: string | null = null;
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i].kind === "editsSummary") {
-      latestEditsId = entries[i].id;
-      break;
-    }
-  }
+  // 动作只属于当前用户轮，不能把后一轮的审阅范围挂到上一轮卡片上。
+  const latestEditsId = latestTurnEditsSummaryId(entries);
 
   // 最后一条用户消息 id（用户气泡「重新发送」仅对它开放，与 run 头重试同源）
   let lastUserId: string | null = null;

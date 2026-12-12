@@ -51,6 +51,13 @@
   gap: 6px 8px;
 }
 
+.hint {
+  margin: 0;
+  padding: 0 var(--spacing-md) var(--spacing-sm);
+  font-size: var(--session-stream-font-sm);
+  color: var(--color-text-muted);
+}
+
 .sourceHint {
   font-size: var(--session-stream-font-sm);
   color: var(--color-text-muted);

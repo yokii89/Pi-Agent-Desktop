@@ -23,9 +23,11 @@ import type {
   SessionTranscriptPayload,
   ThinkingLevelId,
 } from "../../shared/ipc";
+import type { TurnFileChanges } from "../../shared/turnFileChanges";
 import { isModeTransitioning } from "../stores/modeTransitionBarrier";
 import { unwrap } from "./ipc";
 import { pideskApi } from "./pideskApi";
+import { turnFileChangesService } from "./turnFileChangesService";
 
 let pushListenersBound = false;
 const pushListeners = new Set<(message: SessionPushMessage) => void>();
@@ -35,6 +37,12 @@ const pushListeners = new Set<(message: SessionPushMessage) => void>();
  * Phase B 多桶后由 store 按 bucket 传入显式 sessionId。
  */
 let currentSessionId: SessionId | null = null;
+const promptEpochs = new Map<SessionId, number>();
+
+function cancelPendingPrompt(sessionId: SessionId): void {
+  promptEpochs.set(sessionId, (promptEpochs.get(sessionId) ?? 0) + 1);
+  turnFileChangesService.coordinator.cancelPrepared(sessionId);
+}
 
 function requireCurrentId(): SessionId {
   if (!currentSessionId) throw new Error("会话未启动");
@@ -46,6 +54,7 @@ function ensureBound(): void {
   if (pushListenersBound || !api) return;
   pushListenersBound = true;
   api.session.onOutput((message) => {
+    turnFileChangesService.handle(message);
     for (const listener of pushListeners) listener(message);
   });
 }
@@ -75,7 +84,10 @@ export const sessionService = {
   async start(req: SessionStartRequest): Promise<SessionId> {
     const api = pideskApi();
     if (!api) return req.sessionId ?? `sess_local_${Date.now()}`;
-    return unwrap(api.session.start(req));
+    if (req.sessionId) turnFileChangesService.register(req.sessionId, req.cwd, req.sessionFile);
+    const id = await unwrap(api.session.start(req));
+    turnFileChangesService.register(id, req.cwd, req.sessionFile);
+    return id;
   },
 
   /**
@@ -93,14 +105,28 @@ export const sessionService = {
     if (!api) return "started";
     const id = sessionId ?? requireCurrentId();
     if (isModeTransitioning(id)) throw new Error("正在切换访问模式");
-    return unwrap(
-      api.session.prompt({
-        sessionId: id,
-        text,
-        ...(images && images.length > 0 ? { images } : {}),
-        ...(streamingBehavior ? { streamingBehavior } : {}),
-      }),
-    );
+    const epoch = promptEpochs.get(id) ?? 0;
+    await turnFileChangesService.prepare(id);
+    if ((promptEpochs.get(id) ?? 0) !== epoch) throw new Error("已中断");
+    if (isModeTransitioning(id)) {
+      turnFileChangesService.coordinator.cancelPrepared(id);
+      throw new Error("正在切换访问模式");
+    }
+    try {
+      const disposition = await unwrap(
+        api.session.prompt({
+          sessionId: id,
+          text,
+          ...(images && images.length > 0 ? { images } : {}),
+          ...(streamingBehavior ? { streamingBehavior } : {}),
+        }),
+      );
+      if (disposition !== "started") turnFileChangesService.coordinator.cancelPrepared(id);
+      return disposition;
+    } catch (error) {
+      turnFileChangesService.coordinator.cancelPrepared(id);
+      throw error;
+    }
   },
 
   /** 清空 pi 的插话 / 稍后队列并取回文本。 */
@@ -117,6 +143,7 @@ export const sessionService = {
     const api = pideskApi();
     const id = sessionId ?? currentSessionId;
     if (!api || !id) return;
+    cancelPendingPrompt(id);
     api.session.stop(id).catch(() => {});
   },
 
@@ -125,6 +152,7 @@ export const sessionService = {
     const api = pideskApi();
     const id = sessionId ?? currentSessionId;
     if (!api || !id) return;
+    cancelPendingPrompt(id);
     if (id === currentSessionId) currentSessionId = null;
     api.session.dispose(id).catch(() => {});
   },
@@ -186,6 +214,16 @@ export const sessionService = {
     return unwrap(api.session.messages(id)).catch(() => []);
   },
 
+  /** 将新会话的统计缓存绑定到主进程已认领的历史文件。 */
+  bindFileChanges(sessionId: SessionId, file: string): void {
+    turnFileChangesService.bindFile(sessionId, file);
+  },
+
+  /** 读取已保存的派生统计；原始消息仍以 JSONL 为准。 */
+  fileChangesHistory(file: string) {
+    return turnFileChangesService.history(file);
+  },
+
   /** 移除历史会话（会话 JSONL 移入系统回收站）。 */
   async remove(file: string): Promise<void> {
     const api = pideskApi();
@@ -202,10 +240,16 @@ export const sessionService = {
   },
 
   /** 读取会话 JSONL 转为消息数组（磁盘优先展示，不依赖 pi 进程）。 */
-  readTranscript(file: string): Promise<SessionTranscriptPayload> {
+  async readTranscript(
+    file: string,
+  ): Promise<SessionTranscriptPayload & { fileChanges: TurnFileChanges[] }> {
     const api = pideskApi();
     if (!api) return Promise.reject(new Error("preload 未就绪"));
-    return unwrap(api.session.readTranscript(file));
+    const [transcript, fileChanges] = await Promise.all([
+      unwrap(api.session.readTranscript(file)),
+      turnFileChangesService.history(file),
+    ]);
+    return { ...transcript, fileChanges };
   },
 
   /** 导出会话记录为 Markdown 文件（系统保存对话框；取消返回 null）。 */

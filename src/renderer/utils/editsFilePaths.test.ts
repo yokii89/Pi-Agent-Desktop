@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GitChange } from "../../shared/ipc";
+import type { TurnFileChanges } from "../../shared/turnFileChanges";
 import { resolveDisplayFiles, resolveEditsPath } from "./editsFilePaths";
 import { findChangeFocus } from "./reviewFocus";
 
@@ -10,87 +11,88 @@ const snapshot = { files: [{ path: "src/a.ts", additions: 7, deletions: 2 }] };
 function change(path: string): GitChange {
   return { path, oldPath: null, status: "modified", layer: "unstaged", additions: 1, deletions: 0 };
 }
+function round(files: TurnFileChanges["files"]): TurnFileChanges {
+  return { anchor: "first-tool", cwd: CWD, repoRoot: REPO, status: "ready", files };
+}
 
 describe("resolveDisplayFiles", () => {
-  it.each([false, true])("历史卡与最新卡工具回落都按 cwd 打开（最新=%s）", (isLatest) => {
-    const [file] = resolveDisplayFiles(snapshot, isLatest, [], CWD, REPO);
+  it("工具回落按 cwd 打开，不混入仓库根的同名文件", () => {
+    const [file] = resolveDisplayFiles(snapshot, CWD, REPO);
     expect(file).toEqual({
       path: "src/a.ts",
-      openPath: "D:/proj/packages/app/src/a.ts",
+      openPath: `${CWD}/src/a.ts`,
       origin: "cwd",
       additions: 7,
       deletions: 2,
     });
-    // 已提交后没有可审阅条目时，预览回落沿用同一个 openPath。
     expect(findChangeFocus(file.openPath, [], [], REPO, CWD, file.origin)).toBeNull();
-    expect(file.openPath).not.toBe("D:/proj/src/a.ts");
   });
 
-  it("历史卡不被 Git lastRound 改成仓库根的同名文件", () => {
-    const [file] = resolveDisplayFiles(snapshot, false, [change("src/a.ts")], CWD, REPO);
-    expect(file.origin).toBe("cwd");
-    expect(file.openPath).toBe("D:/proj/packages/app/src/a.ts");
-    expect(file.additions).toBe(7);
+  it("固定快照使用卡片自己的仓库与工作目录，不随会话切换改写", () => {
+    const entry = {
+      ...snapshot,
+      git: round([{ path: "src/a.ts", status: "deleted", additions: 0, deletions: 12 }]),
+    };
+    const [file] = resolveDisplayFiles(entry, "C:/other", "C:/other");
+    expect(file).toMatchObject({
+      path: "src/a.ts",
+      openPath: `${REPO}/src/a.ts`,
+      origin: "repo",
+      status: "deleted",
+      additions: 0,
+      deletions: 12,
+    });
+    expect(entry.files[0].additions).toBe(7);
   });
 
-  it.each([false, true])("展示、审阅定位与预览目标不随候选顺序变化（反转=%s）", (reverse) => {
+  it.each([false, true])("路径定位不随工作区候选顺序变化（反转=%s）", (reverse) => {
     const rootFile = change("src/a.ts");
     const cwdFile = change("packages/app/src/a.ts");
     const changes = reverse ? [cwdFile, rootFile] : [rootFile, cwdFile];
-    const [toolFile] = resolveDisplayFiles(snapshot, false, [], CWD, REPO);
-    const [gitFile] = resolveDisplayFiles(snapshot, true, [rootFile], CWD, REPO);
+    const [toolFile] = resolveDisplayFiles(snapshot, CWD, REPO);
+    const [gitFile] = resolveDisplayFiles({ ...snapshot, git: round([rootFile]) }, CWD, REPO);
     expect(toolFile.path).toBe(gitFile.path);
     expect(
       findChangeFocus(toolFile.openPath, [rootFile], changes, REPO, CWD, toolFile.origin),
-    ).toEqual({
-      change: cwdFile,
-      source: "all",
-    });
+    ).toEqual({ change: cwdFile, source: "all" });
     expect(findChangeFocus(gitFile.openPath, [], changes, REPO, CWD, gitFile.origin)?.change).toBe(
       rootFile,
     );
-    expect(toolFile.openPath).toBe(`${CWD}/src/a.ts`);
-    expect(gitFile.openPath).toBe(`${REPO}/src/a.ts`);
   });
 
-  it("Git 空统计只从绝对目标相同的工具快照回填", () => {
-    const round = [
-      { path: "src/a.ts", additions: null, deletions: null },
-      { path: "packages/app/src/a.ts", additions: null, deletions: null },
-    ];
-    const files = resolveDisplayFiles(snapshot, true, round, CWD, REPO);
-    expect(files.map(({ path, additions, deletions }) => ({ path, additions, deletions }))).toEqual(
-      [
-        { path: "src/a.ts", additions: 0, deletions: 0 },
-        { path: "packages/app/src/a.ts", additions: 7, deletions: 2 },
-      ],
-    );
-    expect(files.map((file) => file.openPath)).toEqual([
-      "D:/proj/src/a.ts",
-      "D:/proj/packages/app/src/a.ts",
-    ]);
-  });
-
-  it("盘符大小写、反斜杠、定位后缀不妨碍统计回填和 staged/unstaged 去重", () => {
-    const tool = {
-      files: [{ path: "d:\\PROJ\\packages\\app\\src\\a.ts:12:3", additions: 9, deletions: 4 }],
-    };
-    const round = [
-      { path: "packages/app/src/a.ts", additions: null, deletions: 0 },
-      { path: "PACKAGES\\app\\src\\a.ts", additions: 10, deletions: 10 },
-    ];
-    expect(resolveDisplayFiles(tool, true, round, CWD, REPO)).toEqual([
+  it("Git 未知行数不冒用工具估算，成功空差量不回退工具记录", () => {
+    const files = resolveDisplayFiles(
       {
-        path: "packages/app/src/a.ts",
-        openPath: "D:/proj/packages/app/src/a.ts",
-        origin: "repo",
-        additions: 9,
-        deletions: 0,
+        ...snapshot,
+        git: round([
+          { path: "packages/app/src/a.ts", status: "modified", additions: null, deletions: null },
+        ]),
       },
-    ]);
+      CWD,
+      REPO,
+    );
+    expect(files[0]).toMatchObject({ additions: 0, deletions: 0 });
+    expect(resolveDisplayFiles({ ...snapshot, git: round([]) }, CWD, REPO)).toEqual([]);
   });
 
-  it("绝对快照先保留目标，再按来源目录缩短标签", () => {
+  it("绝对/相对路径、盘符大小写、反斜杠、点路径和定位后缀按文件去重", () => {
+    const files = resolveDisplayFiles(
+      {
+        files: [
+          { path: "d:\\PROJ\\packages\\app\\src\\a.ts:12:3", additions: 9, deletions: 4 },
+          { path: ".\\src\\a.ts", additions: 1, deletions: 2 },
+        ],
+      },
+      CWD,
+      REPO,
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ additions: 10, deletions: 6 });
+    const git = round([change("packages/app/src/a.ts"), change("PACKAGES\\app\\src\\a.ts")]);
+    expect(resolveDisplayFiles({ ...snapshot, git }, CWD, REPO)).toHaveLength(1);
+  });
+
+  it("绝对工具目标先保留，再按来源目录缩短标签", () => {
     const tool = {
       files: [
         { path: "d:\\PROJ\\packages\\app\\src\\a.ts:12:3", additions: 1, deletions: 0 },
@@ -98,33 +100,25 @@ describe("resolveDisplayFiles", () => {
         { path: "C:/outside/src/a.ts", additions: 3, deletions: 0 },
       ],
     };
-    const files = resolveDisplayFiles(tool, false, [], CWD, REPO);
-    expect(files.map((file) => file.path)).toEqual([
+    expect(resolveDisplayFiles(tool, CWD, REPO).map((file) => file.path)).toEqual([
       "src/a.ts:12:3",
       "src/a.ts",
       "C:/outside/src/a.ts",
     ]);
-    expect(files.map((file) => file.openPath)).toEqual([
-      "d:/PROJ/packages/app/src/a.ts:12:3",
-      "D:/proj/src/a.ts",
-      "C:/outside/src/a.ts",
-    ]);
   });
 
-  it("非 Git 工作区按 cwd 回落，UNC 快照保留共享根和定位后缀", () => {
-    expect(resolveDisplayFiles(snapshot, true, [], "C:/plain/project", null)[0].openPath).toBe(
+  it("不完整统计使用原轮 cwd；非 Git 与 UNC 保留正确根", () => {
+    expect(resolveDisplayFiles(snapshot, "C:/plain/project", null)[0].openPath).toBe(
       "C:/plain/project/src/a.ts",
     );
-    const tool = { files: [{ path: "src\\a.ts:8:2", additions: 1, deletions: 0 }] };
-    const [file] = resolveDisplayFiles(
-      tool,
-      true,
-      [],
-      "\\\\SERVER\\share\\proj\\app",
-      "//server/share/proj",
+    const git: TurnFileChanges = { ...round([]), status: "ambiguous", reason: "overlap" };
+    expect(resolveDisplayFiles({ ...snapshot, git }, "C:/other", null)[0].openPath).toBe(
+      `${CWD}/src/a.ts`,
     );
-    expect(file.path).toBe("src/a.ts:8:2");
-    expect(file.openPath).toBe("//SERVER/share/proj/app/src/a.ts:8:2");
+    const tool = { files: [{ path: "src\\a.ts:8:2", additions: 1, deletions: 0 }] };
+    expect(
+      resolveDisplayFiles(tool, "\\\\SERVER\\share\\proj\\app", "//server/share/proj")[0].openPath,
+    ).toBe("//SERVER/share/proj/app/src/a.ts:8:2");
   });
 });
 
@@ -139,7 +133,6 @@ describe("resolveEditsPath", () => {
   ] as const)("%s 来源的 %s 只解析一个目标", (origin, path, expected) => {
     expect(resolveEditsPath(path, origin, REPO, CWD)).toBe(expected);
   });
-
   it("保留 POSIX 根与 UNC 共享根，.. 不可吃掉根", () => {
     expect(resolveEditsPath("../a.ts", "cwd", null, "/project/app")).toBe("/project/a.ts");
     expect(resolveEditsPath("../../../a.ts", "cwd", null, "//server/share/app")).toBe(
@@ -147,7 +140,6 @@ describe("resolveEditsPath", () => {
     );
     expect(resolveEditsPath("../../a.ts", "repo", "D:/", null)).toBe("D:/a.ts");
   });
-
   it("缺少所属根时不借用其他来源目录", () => {
     expect(resolveEditsPath("src/a.ts", "cwd", REPO, null)).toBe("src/a.ts");
     expect(resolveEditsPath("src/a.ts", "repo", null, CWD)).toBe("src/a.ts");

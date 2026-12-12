@@ -17,6 +17,7 @@ import type { RailStyle } from "./railStyles";
 import type { ShortcutsMap } from "./shortcuts";
 import type { SplashFontPreset } from "./splash";
 import type { ThinkingAnimation } from "./thinkingAnimation";
+import type { SavedTurnFileChanges } from "./turnFileChanges";
 import type { CloseAction } from "./windowClose";
 
 /** 请求-响应类 IPC 的统一返回信封。 */
@@ -207,6 +208,8 @@ export interface PideskSettings {
    * 工作区置顶的会话不受此表影响，永远按 pinnedSessions 的顺序排在最前。
    */
   sessionOrder: Record<string, string[]>;
+  /** 设备本地的轮末文件统计，与 Git 回滚状态独立保存。 */
+  turnFileChangesHistory?: SavedTurnFileChanges[];
   /** 浏览器面板最近访问 URL（localhost / 内网优先展示）。 */
   browserRecentUrls: BrowserRecentUrl[];
   /** 浏览器面板响应式视口宽度（px）；null 表示跟随面板宽度。 */
@@ -1171,7 +1174,7 @@ export interface PiChatMessage {
   isError?: boolean;
   /**
    * toolResult 专用：该工具运行期间通过 `ctx.executeTool()` 调过的其他工具
-   * （codemode 脚本里的 MCP 调用走这条）。pi 的有界记录，results 不在其中。
+   * （codemode 脚本里的 MCP 调用走这条）。pi 的有界记录，完整 results 不在其中。
    */
   nestedCalls?: PiNestedToolCalls;
   /** 磁盘 JSONL 解析出的 unix ms 时间戳（历史装载合成 run 边界用）。 */
@@ -1185,11 +1188,20 @@ export interface PiChatMessage {
   display?: boolean;
 }
 
-/** 嵌套调用记录里监控卡用得到的字段（arguments / durationMs 不跨层保留）。 */
+/** 嵌套调用保留身份和有界编辑参数，供实时与历史文件改动汇总使用。 */
 export interface PiNestedToolCall {
   /** 工具全名；MCP 为 `mcp__<server>__<tool>`。 */
   name: string;
+  id?: string;
   status?: "ok" | "error" | "unfinished";
+  /** 仅 edit/write 保留；仍受 pi 的单条和总量预算约束。 */
+  arguments?: unknown;
+  /** 实时事件中确认的改动统计；pi 历史缺少结果时由 arguments 估算。 */
+  fileChange?: {
+    path: string;
+    additions: number | null;
+    deletions: number | null;
+  };
 }
 
 /** 一次工具调用内部的嵌套调用记录（pi ToolResultMessage.nestedCalls 子集）。 */
@@ -2045,6 +2057,8 @@ export interface GitFileDiff {
 
 /** 工作区完整快照（含未跟踪文件）；tree OID 可用于后续还原。 */
 export interface GitSnapshotResult {
+  /** 实际 Git 工作树根，用于识别不同 cwd 的并发轮次。 */
+  repoRoot?: string | null;
   /** git tree OID；cwd 不是仓库时为 null。 */
   treeOid: string | null;
   /** 拍摄快照时的 HEAD OID；空仓库为 null。HEAD 变化（已提交）后应作废该快照。 */

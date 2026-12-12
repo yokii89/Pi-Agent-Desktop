@@ -17,14 +17,14 @@ const VISIBLE_FILES = 3;
 
 interface FileEditsSummaryProps {
   entry: EditsSummaryEntry;
-  /** 是否为会话流中最后一张汇总卡：只有最新一张才接撤销/审阅，并优先读 lastRound。 */
+  /** 是否属于当前用户轮；动作还必须核对审阅范围的轮次锚点。 */
   isLatest: boolean;
 }
 
 /**
  * 本轮文件编辑汇总卡：run 收口后出现在文档流末尾。
  * 展示路径相对来源目录缩短，打开目标始终保留解析前的来源语义。
- * 历史卡：只读工具结果快照；最新卡：lastRound 就绪后切到 Git 统计（与撤销/审阅同源）。
+ * 卡片保存自身的轮次结果；撤销/审阅资格单独核对当前 live 快照。
  * 文件行点开 = 右侧栏审阅里这个条目的 diff（工作区已无此改动时回落文件面板预览）。
  */
 export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
@@ -32,6 +32,7 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
   const [expanded, setExpanded] = useState(false);
   const {
     lastRound,
+    lastRoundAnchor,
     changes,
     repoRoot,
     canRollback,
@@ -44,7 +45,10 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
   const { sessionWorkingDir } = useSessionMeta();
   const { openReview, openReviewDocked, dispatch } = useUiStore();
 
-  const files = resolveDisplayFiles(entry, isLatest, lastRound, sessionWorkingDir, repoRoot);
+  const files = resolveDisplayFiles(entry, sessionWorkingDir, repoRoot);
+  const usingGitRound = entry.git?.status === "ready";
+  const matchesReviewRound =
+    isLatest && entry.anchor !== undefined && entry.anchor === lastRoundAnchor;
   const totalAdditions = files.reduce((sum, file) => sum + file.additions, 0);
   const totalDeletions = files.reduce((sum, file) => sum + file.deletions, 0);
   // 无 git / 无 diff 时统计可能是 0：不展示 +0 -0，避免假精确
@@ -57,20 +61,25 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
     file,
     hit: findChangeFocus(
       file.openPath,
-      lastRound,
+      matchesReviewRound ? lastRound : [],
       changes,
       repoRoot,
       sessionWorkingDir,
       file.origin,
     ),
   }));
-  /** 最新卡且已切到 Git lastRound：标题与撤销范围同源。 */
-  const usingGitRound = isLatest && lastRound.length > 0;
-  const title = !isLatest
-    ? t("session.fileEdits.one", { count: files.length })
-    : usingGitRound
-      ? t("session.fileEdits.many", { count: files.length })
-      : t("session.fileEdits.agent", { count: files.length });
+  const title = usingGitRound
+    ? t("session.fileEdits.many", { count: files.length })
+    : files.length > 0
+      ? t("session.fileEdits.agent", { count: files.length })
+      : t("session.fileEdits.incompleteTitle");
+  const hint = usingGitRound
+    ? t("session.fileEdits.snapshotHint")
+    : entry.git?.reason === "overlap"
+      ? t("session.fileEdits.overlapHint")
+      : entry.git?.reason === "lateBaseline"
+        ? t("session.fileEdits.baselineHint")
+        : t("session.fileEdits.partialHint");
   const undoTitle = canRollback
     ? ROLLBACK_BLOCK_REASON_TEXT.ready
     : ROLLBACK_BLOCK_REASON_TEXT[rollbackBlockReason];
@@ -100,7 +109,7 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
   };
 
   return (
-    <aside className={styles.card} aria-label={t("session.fileEdits.aria")}>
+    <aside className={styles.card} aria-label={t("session.fileEdits.aria")} data-selectable-text>
       <div className={styles.head}>
         <span className={styles.iconBox} aria-hidden="true">
           <NotePencil size={18} weight="regular" />
@@ -109,7 +118,20 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
           <span className={styles.title}>{title}</span>
           <div className={styles.metaRow}>
             {usingGitRound && (
-              <span className={styles.sourceHint}>{t("session.fileEdits.sameAsUndo")}</span>
+              <span className={styles.sourceHint}>
+                {t("session.fileEdits.breakdown", {
+                  added: files.filter(
+                    (file) => file.status === "added" || file.status === "untracked",
+                  ).length,
+                  deleted: files.filter((file) => file.status === "deleted").length,
+                  modified: files.filter(
+                    (file) =>
+                      file.status !== "added" &&
+                      file.status !== "untracked" &&
+                      file.status !== "deleted",
+                  ).length,
+                })}
+              </span>
             )}
             {hasAnyStat && (
               <span className={styles.totals}>
@@ -119,7 +141,7 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
             )}
           </div>
         </div>
-        {isLatest && (
+        {matchesReviewRound && (
           <div className={styles.actions}>
             <button
               type="button"
@@ -143,30 +165,44 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
           </div>
         )}
       </div>
-      <ul className={styles.list}>
-        {rows.map(({ file, hit }) => (
-          <li key={file.openPath} className={styles.item}>
-            <FileIcon fileName={baseName(file.path)} className={styles.fileIcon} />
-            <FileLink
-              path={file.openPath}
-              label={file.path}
-              className={styles.filePath}
-              title={
-                hit ? t("session.fileEdits.openReviewTitle", { path: file.openPath }) : undefined
-              }
-              onOpen={() => openFile(file, hit)}
-            />
-            <span className={styles.stats}>
-              {file.additions > 0 && <span className={styles.add}>+{file.additions}</span>}
-              {file.deletions > 0 && <span className={styles.del}>-{file.deletions}</span>}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <p className={styles.hint}>{hint}</p>
+      {files.length > 0 && (
+        <ul className={styles.list}>
+          {rows.map(({ file, hit }) => (
+            <li key={file.openPath} className={styles.item}>
+              <FileIcon fileName={baseName(file.path)} className={styles.fileIcon} />
+              <FileLink
+                path={file.openPath}
+                label={file.path}
+                className={styles.filePath}
+                title={
+                  hit ? t("session.fileEdits.openReviewTitle", { path: file.openPath }) : undefined
+                }
+                onOpen={() => openFile(file, hit)}
+              />
+              {file.status && (
+                <span className={styles.sourceHint}>
+                  {t(
+                    file.status === "added" || file.status === "untracked"
+                      ? "session.fileEdits.added"
+                      : file.status === "deleted"
+                        ? "session.fileEdits.deleted"
+                        : "session.fileEdits.modified",
+                  )}
+                </span>
+              )}
+              <span className={styles.stats}>
+                {file.additions > 0 && <span className={styles.add}>+{file.additions}</span>}
+                {file.deletions > 0 && <span className={styles.del}>-{file.deletions}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {!expanded && hidden > 0 && (
         <button type="button" className={styles.more} onClick={() => setExpanded(true)}>
           {t("session.fileEdits.showMore", { count: hidden })}
-          <CaretDown size={12} weight="bold" />
+          <CaretDown size={16} weight="regular" />
         </button>
       )}
       {expanded && hidden > 0 && (

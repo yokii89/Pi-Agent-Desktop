@@ -105,6 +105,14 @@ export class ReviewRoundState {
     return this.changes;
   }
 
+  /** 恢复既有采样结果时继续排除已撤销路径，不重新开放已消费的范围。 */
+  exclude(paths: readonly string[]): void {
+    for (const path of paths) this.excludedPaths.add(pathKey(path));
+    this.changes = this.changes.filter(
+      (change) => !pathsOf(change).some((path) => this.excludedPaths.has(pathKey(path))),
+    );
+  }
+
   /** 创建整轮或逐文件确认范围；禁止旧快照、伪造路径或已撤销条目。 */
   plan(targets?: GitChange[]): ReviewRollbackPlan | null {
     const baseline = this.baseline;

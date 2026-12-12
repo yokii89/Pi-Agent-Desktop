@@ -36,6 +36,7 @@ import {
   isSplashLogoDataUrl,
 } from "../../shared/splash";
 import { isThinkingAnimation } from "../../shared/thinkingAnimation";
+import { normalizeTurnFileChangesHistory } from "../../shared/turnFileChanges";
 import { clampWallpaperDim, normalizeWallpaperPath } from "../../shared/wallpaper";
 import { envelope } from "../ipc/envelope";
 import { onPrefetchSettingChanged } from "../session/speculativePrefetch";
@@ -150,6 +151,12 @@ function sanitizePatch(patch: unknown): Partial<PideskSettings> {
         // 项目内手动顺序（docs/design/109）：整表形状非法时丢弃该键，不清空现有顺序
         const order = sanitizeSessionOrder(value);
         if (order) clean.sessionOrder = order;
+        break;
+      }
+      case "turnFileChangesHistory": {
+        if (Array.isArray(value)) {
+          clean.turnFileChangesHistory = normalizeTurnFileChangesHistory(value);
+        }
         break;
       }
       case "browserRecentUrls": {

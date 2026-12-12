@@ -467,13 +467,45 @@ export const sessionMessages = defineMessages({
     "en-US": "Edited {count} file",
   },
   "session.fileEdits.many": {
-    "zh-CN": "本轮修改了 {count} 个文件",
-    "en-US": "Changed {count} files this turn",
+    "zh-CN": "本轮检测到 {count} 个文件改动",
+    "en-US": "Detected changes to {count} files this turn",
   },
   "session.fileEdits.agent": {
-    "zh-CN": "Agent 报告编辑了 {count} 个文件",
-    "en-US": "The agent reported editing {count} files",
+    "zh-CN": "已确认 {count} 个文件的工具改动",
+    "en-US": "Confirmed tool edits to {count} files",
   },
+  "session.fileEdits.incompleteTitle": {
+    "zh-CN": "本轮文件改动未能完整统计",
+    "en-US": "File changes could not be fully counted this turn",
+  },
+  "session.fileEdits.snapshotHint": {
+    "zh-CN": "按本轮开始与结束时的文件内容核对。",
+    "en-US": "Compared file contents at the start and end of this turn.",
+  },
+  "session.fileEdits.partialHint": {
+    "zh-CN":
+      "完整快照不可用；仅列出成功的文件工具调用，命令或脚本改动可能遗漏，行数为工具记录估算。",
+    "en-US":
+      "Full snapshots are unavailable. Only successful file tool calls are listed; command or script changes may be missing, and line counts are estimates from tool records.",
+  },
+  "session.fileEdits.overlapHint": {
+    "zh-CN": "同一工作区有并发任务，无法准确区分改动归属；仅列出已确认的工具改动，行数为估算。",
+    "en-US":
+      "Concurrent tasks in this workspace make attribution uncertain. Only confirmed tool edits are listed, with estimated line counts.",
+  },
+  "session.fileEdits.baselineHint": {
+    "zh-CN":
+      "未能在工具执行前记录完整基线；仅列出已确认的工具改动，命令或脚本改动可能遗漏，行数为估算。",
+    "en-US":
+      "A full baseline was not captured before tools ran. Only confirmed tool edits are listed; command or script changes may be missing, and line counts are estimates.",
+  },
+  "session.fileEdits.breakdown": {
+    "zh-CN": "新增 {added} · 修改 {modified} · 删除 {deleted}",
+    "en-US": "{added} added · {modified} modified · {deleted} deleted",
+  },
+  "session.fileEdits.added": { "zh-CN": "新增", "en-US": "Added" },
+  "session.fileEdits.modified": { "zh-CN": "修改", "en-US": "Modified" },
+  "session.fileEdits.deleted": { "zh-CN": "删除", "en-US": "Deleted" },
   "session.fileEdits.aria": {
     "zh-CN": "本轮文件编辑汇总",
     "en-US": "Files edited this turn",

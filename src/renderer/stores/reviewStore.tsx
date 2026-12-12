@@ -17,6 +17,7 @@ import type {
 } from "../../shared/ipc";
 import { gitService } from "../services/gitService";
 import { sessionService } from "../services/sessionService";
+import { turnFileChangesService } from "../services/turnFileChangesService";
 import type { ChangeFocusHit } from "../utils/reviewFocus";
 import { createReviewRefreshScheduler } from "../utils/reviewRefreshScheduler";
 import {
@@ -32,6 +33,7 @@ import {
   rollbackBlockReasonText,
   rollbackInspectionChanged,
 } from "../utils/rollbackLastRound";
+import type { TurnCapture } from "../utils/turnFileChangesCoordinator";
 import { useSessionMeta } from "./sessionStore";
 
 /** 审查面板状态机（docs/design/04 §17）。 */
@@ -95,6 +97,8 @@ interface ReviewStoreValue {
   untracked: GitChange[];
   /** 最近一轮 Agent 任务前后的变更差集。 */
   lastRound: GitChange[];
+  /** 撤销/审阅只绑定这一轮的卡片。 */
+  lastRoundAnchor: string | null;
   summary: ReviewSummary;
   lastUpdated: number | null;
   /** 每次成功刷新递增：diff 缓存失效依据。 */
@@ -164,6 +168,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   const [repoRoot, setRepoRoot] = useState<string | null>(null);
   const [changes, setChanges] = useState<GitChange[]>([]);
   const [lastRound, setLastRound] = useState<GitChange[]>([]);
+  const [lastRoundAnchor, setLastRoundAnchor] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [changesVersion, setChangesVersion] = useState(0);
   const [filterMode, setFilterMode] = useState<ReviewFilterMode>("unstaged");
@@ -172,6 +177,10 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [roundReady, setRoundReady] = useState(false);
   const roundRef = useRef(new ReviewRoundState());
+  const consumedRoundsRef = useRef(
+    new Map<string, { version: number; all: boolean; paths: string[] }>(),
+  );
+  const importedCaptureRef = useRef<{ sessionId: string; version: number } | null>(null);
   const [rollingBack, setRollingBack] = useState(false);
   const [rollbackPromptOpen, setRollbackPromptOpen] = useState(false);
   const [rollbackPromptInspect, setRollbackPromptInspect] = useState<RollbackInspect | null>(null);
@@ -202,6 +211,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     setRollbackPromptInspect(null);
     setRoundReady(false);
     setLastRound([]);
+    setLastRoundAnchor(null);
     setStoredBlockReason(reason);
   }, []);
 
@@ -322,10 +332,58 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [sessionWorkingDir, activeSessionId, refresh, clearRollbackState]);
 
-  // agent 一轮：开始时拍快照（供回滚），工具完成时刷新，收口时锁定轮末快照
-  // 仅 active 会话的事件驱动回滚域（多会话：后台 agent 不改变 A 的 canRollback）
+  // 总结采样覆盖所有会话；审阅只导入当前会话已完成且归属明确的一轮。
   useEffect(() => {
-    return sessionService.subscribe((message) => {
+    let importedVersion: number | null = null;
+    const coordinator = turnFileChangesService.coordinator;
+    const sync = (capture: TurnCapture): void => {
+      if (
+        capture.sessionId !== activeSessionIdRef.current ||
+        capture.cwd !== sessionWorkingDir ||
+        coordinator.get(capture.sessionId)?.version !== capture.version
+      )
+        return;
+      if (importedVersion !== capture.version) {
+        importedVersion = capture.version;
+        importedCaptureRef.current = { sessionId: capture.sessionId, version: capture.version };
+        const consumed = consumedRoundsRef.current.get(capture.sessionId);
+        if (consumed && consumed.version !== capture.version)
+          consumedRoundsRef.current.delete(capture.sessionId);
+        clearRollbackState("noSnapshot");
+        seqRef.current += 1;
+        refreshSchedulerRef.current?.reset();
+        setRefreshing(false);
+      }
+      if (!capture.summary) return;
+      const consumed = consumedRoundsRef.current.get(capture.sessionId);
+      if (consumed?.version === capture.version && consumed.all) {
+        clearRollbackState("empty");
+        return;
+      }
+      if (capture.summary.status !== "ready" || !capture.before || !capture.after) {
+        clearRollbackState("noSnapshot");
+        return;
+      }
+      const round = roundRef.current;
+      const version = round.start();
+      round.capture(version, "before", capture.before);
+      round.settle();
+      round.capture(version, "after", capture.after);
+      if (consumed?.version === capture.version) round.exclude(consumed.paths);
+      if (round.headChanged) {
+        clearRollbackState("committed");
+        return;
+      }
+      setLastRoundAnchor(capture.anchor);
+      seqRef.current += 1;
+      scheduleRefresh(0);
+    };
+    const unsubscribe = coordinator.subscribe(sync);
+    if (activeSessionId) {
+      const capture = coordinator.get(activeSessionId);
+      if (capture) sync(capture);
+    }
+    const unsubscribeEvents = sessionService.subscribe((message) => {
       if (message.sessionId !== activeSessionIdRef.current) return;
       const events =
         message.type === "event"
@@ -334,85 +392,15 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
             ? message.payload
             : [];
       for (const event of events) {
-        const { type } = event;
-        if (type === "agent_start") {
-          const cwd = cwdRef.current;
-          if (!cwd) continue;
-          clearRollbackState("noSnapshot");
-          const round = roundRef.current;
-          const version = round.start();
-          const sessionId = activeSessionIdRef.current;
-          seqRef.current += 1;
-          refreshSchedulerRef.current?.reset();
-          setRefreshing(false);
-          void gitService
-            .snapshot(cwd)
-            .then((result) => {
-              if (cwdRef.current !== cwd || activeSessionIdRef.current !== sessionId) return;
-              if (!round.capture(version, "before", result)) return;
-              if (!result.treeOid || round.headChanged) {
-                clearRollbackState(round.headChanged ? "committed" : "noSnapshot");
-                return;
-              }
-              if (round.baseline) {
-                seqRef.current += 1;
-                scheduleRefresh(0);
-              }
-            })
-            .catch((err: unknown) => {
-              if (
-                round.version !== version ||
-                cwdRef.current !== cwd ||
-                activeSessionIdRef.current !== sessionId
-              )
-                return;
-              clearRollbackState("noSnapshot");
-              console.warn("[review] Failed to capture turn snapshot", err);
-            });
-          continue;
-        }
-        if (type === "tool_execution_end") {
-          scheduleRefresh(150);
-          continue;
-        }
-        if (type !== "agent_settled") continue;
-        // 轮末只在会话级收口点拍：agent_end 之后还可能自动重试／压缩恢复／before_settle 续跑，
-        // 在它上面切轮会把同一轮的文件编辑截成两段（docs/design/76 §6.3）。
-        // 中断轮仍出卡与撤销资格（docs/design/11），不因 aborted 跳过。
-        const cwd = cwdRef.current;
-        const round = roundRef.current;
-        if (cwd && round.settle()) {
-          const version = round.version;
-          const sessionId = activeSessionIdRef.current;
-          void gitService
-            .snapshot(cwd)
-            .then((result) => {
-              if (cwdRef.current !== cwd || activeSessionIdRef.current !== sessionId) return;
-              if (!round.capture(version, "after", result)) return;
-              if (!result.treeOid || round.headChanged) {
-                clearRollbackState(round.headChanged ? "committed" : "noSnapshot");
-                return;
-              }
-              if (round.baseline) {
-                seqRef.current += 1;
-                scheduleRefresh(0);
-              }
-            })
-            .catch((err: unknown) => {
-              if (
-                round.version !== version ||
-                cwdRef.current !== cwd ||
-                activeSessionIdRef.current !== sessionId
-              )
-                return;
-              clearRollbackState("noSnapshot");
-              console.warn("[review] Failed to capture settled snapshot", err);
-            });
-        }
-        scheduleRefresh(AGENT_REFRESH_DELAY_MS);
+        if (event.type === "tool_execution_end") scheduleRefresh(150);
+        else if (event.type === "agent_settled") scheduleRefresh(AGENT_REFRESH_DELAY_MS);
       }
     });
-  }, [scheduleRefresh, clearRollbackState]);
+    return () => {
+      unsubscribe();
+      unsubscribeEvents();
+    };
+  }, [activeSessionId, sessionWorkingDir, scheduleRefresh, clearRollbackState]);
 
   useEffect(
     () => () => {
@@ -586,6 +574,8 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       deleted: number;
     } | null> => {
       if (!isCurrentPlan(plan)) return null;
+      const imported = importedCaptureRef.current;
+      const captureVersion = imported?.sessionId === plan.sessionId ? imported.version : null;
       beginMutation();
       setRollingBack(true);
       // 读取中的旧差异不能在部分撤销成功后把已消耗路径重新放回。
@@ -599,6 +589,15 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
           expectedWorktree,
           paths: [...plan.paths],
         });
+        if (captureVersion !== null && plan.sessionId) {
+          const previous = consumedRoundsRef.current.get(plan.sessionId);
+          const paths = previous?.version === captureVersion ? previous.paths : [];
+          consumedRoundsRef.current.set(plan.sessionId, {
+            version: captureVersion,
+            all: plan.wholeRound || (previous?.version === captureVersion && previous.all),
+            paths: [...new Set([...paths, ...plan.paths])],
+          });
+        }
         if (!isCurrentPlan(plan)) return null;
         const remaining = roundRef.current.complete(plan);
         seqRef.current += 1;
@@ -721,6 +720,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       unstaged,
       untracked,
       lastRound,
+      lastRoundAnchor,
       summary: { files: paths.size, additions, deletions },
       lastUpdated,
       changesVersion,
@@ -762,6 +762,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     repoRoot,
     changes,
     lastRound,
+    lastRoundAnchor,
     lastUpdated,
     changesVersion,
     filterMode,

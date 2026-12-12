@@ -60,6 +60,38 @@ afterEach(async () => {
 });
 
 describe("readSessionTranscript — custom messages", () => {
+  it("preserves bounded nested edit arguments and truncation status when reopening JSONL", async () => {
+    const argumentsValue = { path: "a.ts", edits: [{ oldText: "old", newText: "new" }] };
+    const file = await writeSession([
+      header(),
+      userMessage("edit"),
+      JSON.stringify({
+        type: "message",
+        message: {
+          role: "toolResult",
+          toolCallId: "code",
+          toolName: "codemode",
+          content: [],
+          nestedCalls: {
+            complete: false,
+            calls: [
+              { id: "code/1", name: "edit", status: "ok", arguments: argumentsValue },
+              { id: "code/2", name: "read", status: "ok", arguments: { path: "other.ts" } },
+            ],
+          },
+        },
+      }),
+    ]);
+    const { messages } = await readSessionTranscript(file);
+    expect(messages[1].nestedCalls).toEqual({
+      complete: false,
+      calls: [
+        { id: "code/1", name: "edit", status: "ok", arguments: argumentsValue },
+        { name: "read", status: "ok" },
+      ],
+    });
+  });
+
   it("maps a custom_message line into a role:custom message with its type and display flag", async () => {
     const file = await writeSession([
       header(),

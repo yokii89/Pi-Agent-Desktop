@@ -1,3 +1,4 @@
+import type { GitChangeStatus } from "../../shared/ipc";
 import type { EditsFileStat, EditsSummaryEntry } from "../stores/sessionTranscript";
 import { isAbsolutePath, normalizePathKey, stripLineCol } from "./fileOpen";
 
@@ -7,13 +8,8 @@ export type EditsPathOrigin = "repo" | "cwd";
 export interface DisplayEditsFile extends EditsFileStat {
   openPath: string;
   origin: EditsPathOrigin;
+  status?: GitChangeStatus;
 }
-
-type RoundFileStat = {
-  path: string;
-  additions: number | null;
-  deletions: number | null;
-};
 
 /** 按唯一来源解析路径；绝对路径不再拼接其他根，定位后缀保留给打开动作。 */
 export function resolveEditsPath(
@@ -31,48 +27,64 @@ export function resolveEditsPath(
   return `${normalizeEditsPath(path)}${location}`;
 }
 
-/**
- * 历史卡与最新卡的工具回落共用 cwd 语义；Git 就绪后按绝对目标关联统计，
- * 避免把仓库根与会话子目录里的同名文件当作同一项。
- */
+/** 卡片只消费自身固定的轮次结果；不读取当前可撤销范围来覆盖历史。 */
 export function resolveDisplayFiles(
-  entry: Pick<EditsSummaryEntry, "files">,
-  isLatest: boolean,
-  lastRound: RoundFileStat[],
+  entry: Pick<EditsSummaryEntry, "files" | "git">,
   cwd: string | null,
   repoRoot: string | null,
+): DisplayEditsFile[];
+/** 旧调用签名保留入口；外部 lastRound 不再覆盖卡片所属轮次。 */
+export function resolveDisplayFiles(
+  entry: Pick<EditsSummaryEntry, "files" | "git">,
+  isLatest: boolean,
+  lastRound: { path: string; additions: number | null; deletions: number | null }[],
+  cwd: string | null,
+  repoRoot: string | null,
+): DisplayEditsFile[];
+export function resolveDisplayFiles(
+  entry: Pick<EditsSummaryEntry, "files" | "git">,
+  cwdOrLatest: string | null | boolean,
+  repoOrRound:
+    | string
+    | null
+    | { path: string; additions: number | null; deletions: number | null }[],
+  legacyCwd?: string | null,
+  legacyRepo?: string | null,
 ): DisplayEditsFile[] {
-  const toolFiles = entry.files.map((file) => displayFile(file, "cwd", repoRoot, cwd));
-  if (!isLatest || lastRound.length === 0) return toolFiles;
-
-  const toolByKey = new Map(
-    toolFiles
-      .filter((file) => isAbsolutePath(file.openPath))
-      .map((file) => [pathKey(file.openPath), file]),
-  );
-  // staged/unstaged 可指向同一文件，沿用 Git 顺序并只展示一项。
-  const seen = new Set<string>();
-  const files: DisplayEditsFile[] = [];
-  for (const change of lastRound) {
-    const openPath = resolveEditsPath(change.path, "repo", repoRoot, cwd);
-    const key = pathKey(openPath);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const tool = toolByKey.get(key);
-    files.push(
-      displayFile(
-        {
-          path: change.path,
-          additions: change.additions ?? tool?.additions ?? 0,
-          deletions: change.deletions ?? tool?.deletions ?? 0,
-        },
+  const cwd = typeof cwdOrLatest === "boolean" ? (legacyCwd ?? null) : cwdOrLatest;
+  const repoRoot =
+    typeof cwdOrLatest === "boolean"
+      ? (legacyRepo ?? null)
+      : typeof repoOrRound === "string"
+        ? repoOrRound
+        : null;
+  const summary = entry.git;
+  if (summary?.status === "ready") {
+    const seen = new Set<string>();
+    return summary.files.flatMap((file) => {
+      const display = displayFile(
+        { path: file.path, additions: file.additions ?? 0, deletions: file.deletions ?? 0 },
         "repo",
-        repoRoot,
-        cwd,
-      ),
-    );
+        summary.repoRoot,
+        summary.cwd,
+      );
+      const key = pathKey(display.openPath);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ ...display, status: file.status }];
+    });
   }
-  return files;
+  const files = new Map<string, DisplayEditsFile>();
+  for (const file of entry.files) {
+    const display = displayFile(file, "cwd", repoRoot, summary?.cwd ?? cwd);
+    const key = pathKey(display.openPath);
+    const existing = files.get(key);
+    if (existing) {
+      existing.additions += display.additions;
+      existing.deletions += display.deletions;
+    } else files.set(key, display);
+  }
+  return [...files.values()];
 }
 
 function displayFile(

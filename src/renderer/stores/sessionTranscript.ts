@@ -7,8 +7,11 @@ import type {
   PiUsage,
 } from "../../shared/ipc";
 import { sanitizeNestedToolCalls } from "../../shared/nestedCalls";
+import type { TurnFileChanges } from "../../shared/turnFileChanges";
 import { addPiUsage, isZeroPiUsage } from "../../shared/usage";
 import type { BrowserConsoleError, BrowserContextItem } from "../services/browserService";
+import { resolveEditsPath } from "../utils/editsFilePaths";
+import { normalizePathKey } from "../utils/fileOpen";
 import { imagesFromMessageContent, type UserMessageImage } from "../utils/imageAttach";
 import { customNoticeFromMessage } from "./customMessage";
 import {
@@ -100,6 +103,8 @@ export interface UserEntry {
   consoleErrors?: BrowserConsoleError[];
   /** 随消息发送的图片附件（docs/design/21）；与 text 分槽，不进路径附注。 */
   images?: UserMessageImage[];
+  /** 运行中交付的插话仍属于当前采样轮次。 */
+  continuesTurn?: boolean;
   /** 发送瞬间乐观插入、尚未确认的条目；pi 回 queued/handled 时按此精确撤回。 */
   optimistic?: true;
 }
@@ -131,11 +136,9 @@ export interface ToolAssistantBlock {
   durationMs: number | null;
   /** 在 assistant content 数组中的槽位（并行工具与 message_end 对账用）。 */
   contentIndex: number;
-  /**
-   * 该工具运行期间通过 `ctx.executeTool()` 调过的其他工具（codemode 里的 MCP 调用走这条）。
-   * 只保留 name/status；toolResult 消息到达时回填，历史装载同口径。
-   */
+  /** 嵌套调用留在父工具内；编辑结果与有界参数用于本轮汇总和历史恢复。 */
   nestedCalls?: PiNestedToolCall[];
+  nestedCallsComplete?: boolean;
 }
 
 export type AssistantBlock =
@@ -194,6 +197,9 @@ export interface EditsSummaryEntry {
   totalAdditions: number;
   totalDeletions: number;
   at: number;
+  /** 首个工具调用是 JSONL 可重建的轮次锚点；Git 结果不随撤销状态变化。 */
+  anchor?: string;
+  git?: TurnFileChanges;
 }
 
 /**
@@ -229,6 +235,7 @@ export type SessionAction =
       images?: UserMessageImage[];
       /** 发送瞬间的乐观插入（pi 明确返回 queued/handled 时撤回）。 */
       optimistic?: boolean;
+      continuesTurn?: boolean;
       /** Request-owned id for precise rollback after cancellation or a delayed RPC response. */
       id?: string;
     }
@@ -243,6 +250,7 @@ export type SessionAction =
   /** 主进程合批后的流式事件：一次 action 顺序应用，只触发一次 setState。 */
   | { type: "events"; events: PiAgentEvent[] }
   | { type: "userStop" }
+  | { type: "fileChanges"; summary: TurnFileChanges }
   /** 进程级错误（stderr / spawn 失败 / prompt 拒绝）入流展示。 */
   | { type: "processError"; message: string; title?: string }
   | {
@@ -250,6 +258,7 @@ export type SessionAction =
       messages: PiChatMessage[];
       /** 会话文件起始时间，用于合成 run 头的 startedAt 兜底。 */
       sessionStartedAt?: number;
+      fileChanges?: TurnFileChanges[];
     };
 
 let uidCounter = 0;
@@ -277,6 +286,7 @@ export function sessionEntriesReducer(
           items: action.items,
           ...(action.consoleErrors ? { consoleErrors: action.consoleErrors } : {}),
           images: action.images,
+          ...(action.continuesTurn ? { continuesTurn: true as const } : {}),
           ...(action.optimistic ? { optimistic: true as const } : {}),
         },
       ];
@@ -304,8 +314,13 @@ export function sessionEntriesReducer(
           at: Date.now(),
         },
       ];
-    case "loadMessages":
-      return entriesFromMessages(action.messages, action.sessionStartedAt);
+    case "loadMessages": {
+      let entries = entriesFromMessages(action.messages, action.sessionStartedAt);
+      for (const summary of action.fileChanges ?? []) entries = applyFileChanges(entries, summary);
+      return entries;
+    }
+    case "fileChanges":
+      return applyFileChanges(state, action.summary);
     case "userStop":
       return markInterrupted(state);
     case "processError":
@@ -373,9 +388,7 @@ function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[
       // usage 累加放在 message_end（权威终值）：流式 partial 的 usage 会重复计入
       return accumulateRunUsage(applyMessageEnd(entries, event.message), event.message.usage);
     case "tool_execution_start":
-      // 嵌套调用不进文档流：事实留在父工具的 nestedCalls 里（对齐 TUI），
-      // 否则会先长出一个顶层工具块、message_end 对账时又消失（MCP 行闪现）
-      if (event.parentToolCallId) return entries;
+      if (event.parentToolCallId) return applyNestedToolEvent(entries, event);
       return upsertToolBlock(
         entries,
         event.toolCallId,
@@ -409,7 +422,7 @@ function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[
         };
       });
     case "tool_execution_end":
-      if (event.parentToolCallId) return entries;
+      if (event.parentToolCallId) return applyNestedToolEvent(entries, event);
       return upsertToolBlock(
         entries,
         event.toolCallId,
@@ -503,7 +516,8 @@ function recordStopReason(
 /** 当前用户轮的起始下标（最后一条 user 之后；无则 0）。 */
 function findTurnStart(entries: SessionEntry[]): number {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i].kind === "user") return i + 1;
+    const entry = entries[i];
+    if (entry.kind === "user" && !entry.continuesTurn) return i + 1;
   }
   return 0;
 }
@@ -1044,7 +1058,7 @@ function ensureFinalErrorCard(entries: SessionEntry[]): SessionEntry[] {
 
 /** 路径归一（仅用于去重 key，展示仍保留原始 path）。 */
 function fileEditKey(path: string): string {
-  return path.replace(/\\/g, "/");
+  return normalizePathKey(resolveEditsPath(path, "cwd", null, null));
 }
 
 /**
@@ -1054,30 +1068,51 @@ function fileEditKey(path: string): string {
  */
 function collectFileEdits(entries: SessionEntry[], fromIndex: number): EditsFileStat[] {
   const byPath = new Map<string, EditsFileStat>();
+  const addFile = (file: { path: string; additions: number | null; deletions: number | null }) => {
+    if (!file.path) return;
+    const key = fileEditKey(file.path);
+    const existing = byPath.get(key);
+    if (existing) {
+      existing.additions += file.additions ?? 0;
+      existing.deletions += file.deletions ?? 0;
+    } else {
+      byPath.set(key, {
+        path: file.path,
+        additions: file.additions ?? 0,
+        deletions: file.deletions ?? 0,
+      });
+    }
+  };
   for (let i = fromIndex; i < entries.length; i += 1) {
     const entry = entries[i];
     if (entry.kind !== "assistant") continue;
     for (const block of entry.blocks) {
       if (block.kind !== "tool") continue;
-      if (block.toolKind !== "edit" && block.toolKind !== "write") continue;
-      if (block.status !== "ok") continue;
-      const result = block.result;
-      if (result?.kind !== "change") continue;
-      const path = result.path || block.subject;
-      if (!path) continue;
-      const key = fileEditKey(path);
-      const additions = result.additions ?? 0;
-      const deletions = result.deletions ?? 0;
-      const existing = byPath.get(key);
-      if (existing) {
-        existing.additions += additions;
-        existing.deletions += deletions;
-      } else {
-        byPath.set(key, { path, additions, deletions });
+      // 父脚本失败并不撤销已经成功执行的子编辑。
+      for (const call of block.nestedCalls ?? []) {
+        if (call.status !== "ok" || (call.name !== "edit" && call.name !== "write")) continue;
+        if (call.fileChange) {
+          addFile(call.fileChange);
+        } else if (call.arguments !== undefined) {
+          const result = buildToolResult(call.name, call.arguments, null, false);
+          if (result.kind === "change") addFile(result);
+        }
       }
+      if (block.toolKind !== "edit" && block.toolKind !== "write") continue;
+      if (block.status !== "ok" || block.result?.kind !== "change") continue;
+      addFile({ ...block.result, path: block.result.path || block.subject });
     }
   }
   return [...byPath.values()];
+}
+
+function toolMayChangeFiles(tool: ToolAssistantBlock): boolean {
+  if (tool.name === "codemode" || tool.nestedCallsComplete === false) return true;
+  if (tool.toolKind !== "terminal") return false;
+  if (tool.name === "tool_execution_inspect_output" || tool.name === "bash_job_stop") return false;
+  const command = parseToolArgs("terminal", tool.args).command?.trim() ?? "";
+  // 只排除没有组合、重定向或插值的目录查看；其余 shell 不能靠成功输出判断是否写盘。
+  return !/^(?:ls|pwd|dir|Get-ChildItem|Get-Location)(?:\s+[^\n;&|><`$()]*)?$/i.test(command);
 }
 
 /**
@@ -1097,8 +1132,16 @@ function upsertTurnEditsSummary(entries: SessionEntry[]): SessionEntry[] {
     }
   }
   const files = collectFileEdits(entries, turnStart);
+  const tools = entries
+    .slice(turnStart)
+    .flatMap((entry) =>
+      entry.kind === "assistant"
+        ? entry.blocks.filter((block): block is ToolAssistantBlock => block.kind === "tool")
+        : [],
+    );
+  const opaque = tools.some(toolMayChangeFiles);
   const withoutOld = existingId ? entries.filter((entry) => entry.id !== existingId) : entries;
-  if (files.length === 0) return withoutOld;
+  if (files.length === 0 && !opaque) return withoutOld;
   let totalAdditions = 0;
   let totalDeletions = 0;
   for (const file of files) {
@@ -1113,9 +1156,76 @@ function upsertTurnEditsSummary(entries: SessionEntry[]): SessionEntry[] {
       files,
       totalAdditions,
       totalDeletions,
+      anchor: tools[0]?.toolCallId,
       at: Date.now(),
     },
   ];
+}
+
+/** 按稳定工具锚点更新所属用户轮；迟到结果不能覆盖后来一轮的卡片。 */
+function applyFileChanges(entries: SessionEntry[], summary: TurnFileChanges): SessionEntry[] {
+  const anchorIndex = entries.findIndex(
+    (entry) =>
+      entry.kind === "assistant" &&
+      entry.blocks.some((block) => block.kind === "tool" && block.toolCallId === summary.anchor),
+  );
+  if (anchorIndex < 0) return entries;
+  let start = anchorIndex;
+  while (start > 0) {
+    const previous = entries[start - 1];
+    if (previous.kind === "user" && !previous.continuesTurn) break;
+    start -= 1;
+  }
+  const lastAnchorIndex = summary.endAnchor
+    ? entries.findIndex(
+        (entry) =>
+          entry.kind === "assistant" &&
+          entry.blocks.some(
+            (block) => block.kind === "tool" && block.toolCallId === summary.endAnchor,
+          ),
+      )
+    : anchorIndex;
+  let end = Math.max(anchorIndex, lastAnchorIndex) + 1;
+  while (end < entries.length) {
+    const next = entries[end];
+    if (next.kind === "user" && !next.continuesTurn) break;
+    end += 1;
+  }
+  const turn = entries.slice(start, end);
+  const existing = turn.find((entry): entry is EditsSummaryEntry => entry.kind === "editsSummary");
+  const withoutCard = turn.filter((entry) => entry.kind !== "editsSummary");
+  // 已成功核对但净差量为空时，不能再退回累计工具操作数。
+  if (summary.status === "ready" && summary.files.length === 0) {
+    return [...entries.slice(0, start), ...withoutCard, ...entries.slice(end)];
+  }
+  const files = collectFileEdits(turn, 0);
+  const opaque = turn.some(
+    (entry) =>
+      entry.kind === "assistant" &&
+      entry.blocks.some((block) => block.kind === "tool" && toolMayChangeFiles(block)),
+  );
+  if (summary.status !== "ready" && files.length === 0 && !opaque) return entries;
+  const card: EditsSummaryEntry = {
+    kind: "editsSummary",
+    id: existing?.id ?? uid(),
+    files,
+    totalAdditions: files.reduce((sum, file) => sum + file.additions, 0),
+    totalDeletions: files.reduce((sum, file) => sum + file.deletions, 0),
+    at: existing?.at ?? Date.now(),
+    anchor: summary.anchor,
+    git: summary,
+  };
+  return [...entries.slice(0, start), ...withoutCard, card, ...entries.slice(end)];
+}
+
+/** 只有当前用户轮的卡片可以挂载本轮审阅/撤销动作。 */
+export function latestTurnEditsSummaryId(entries: SessionEntry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry.kind === "user" && !entry.continuesTurn) return null;
+    if (entry.kind === "editsSummary") return entry.id;
+  }
+  return null;
 }
 
 function markInterrupted(entries: SessionEntry[]): SessionEntry[] {
@@ -1580,6 +1690,72 @@ function applyMessageEnd(entries: SessionEntry[], message: PiChatMessage): Sessi
   return next;
 }
 
+type NestedToolEvent = Extract<
+  PiAgentEvent,
+  { type: "tool_execution_start" | "tool_execution_end" }
+>;
+
+/** 子调用只更新父块的事实记录，避免在文档流里生成重复工具行。 */
+function applyNestedToolEvent(entries: SessionEntry[], event: NestedToolEvent): SessionEntry[] {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry.kind !== "assistant") continue;
+    const index = entry.blocks.findIndex(
+      (block) =>
+        block.kind === "tool" &&
+        (block.toolCallId === event.parentToolCallId ||
+          block.nestedCalls?.some((call) => call.id === event.parentToolCallId)),
+    );
+    if (index === -1) continue;
+    const block = entry.blocks[index] as ToolAssistantBlock;
+    const calls = [...(block.nestedCalls ?? [])];
+    const callIndex = calls.findIndex((call) => call.id === event.toolCallId);
+    if (callIndex < 0 && calls.length >= 256) {
+      const blocks = [...entry.blocks];
+      blocks[index] = { ...block, nestedCallsComplete: false };
+      return entries.map((item, at) => (at === i ? { ...entry, blocks } : item));
+    }
+    const previous = callIndex >= 0 ? calls[callIndex] : undefined;
+    const name = event.toolName || previous?.name || "tool";
+    const call: PiNestedToolCall = {
+      ...previous,
+      id: event.toolCallId,
+      name,
+      status: event.type === "tool_execution_start" ? "unfinished" : event.isError ? "error" : "ok",
+    };
+    if (event.type === "tool_execution_start" && (name === "edit" || name === "write")) {
+      const estimate = buildToolResult(name, event.args, null, false);
+      if (estimate.kind === "change" && estimate.path) {
+        call.fileChange = {
+          path: estimate.path,
+          additions: estimate.additions,
+          deletions: estimate.deletions,
+        };
+      }
+    }
+    if (
+      event.type === "tool_execution_end" &&
+      !event.isError &&
+      (name === "edit" || name === "write")
+    ) {
+      const result = buildToolResult(name, { path: call.fileChange?.path }, event.result, false);
+      if (result.kind === "change" && result.path) {
+        call.fileChange = {
+          path: result.path,
+          additions: result.additions ?? call.fileChange?.additions ?? null,
+          deletions: result.deletions ?? call.fileChange?.deletions ?? null,
+        };
+      }
+    }
+    if (callIndex >= 0) calls[callIndex] = call;
+    else calls.push(call);
+    const blocks = [...entry.blocks];
+    blocks[index] = { ...block, nestedCalls: calls };
+    return entries.map((item, at) => (at === i ? { ...entry, blocks } : item));
+  }
+  return entries;
+}
+
 /**
  * toolResult 消息上的嵌套调用记录回填到发起它的工具块。
  * pi 在工具结果消息上记 `nestedCalls`（codemode 脚本里的 MCP 调用走这条），
@@ -1597,9 +1773,22 @@ function attachNestedCalls(entries: SessionEntry[], message: PiChatMessage): Ses
     );
     if (index === -1) continue;
     const block = entry.blocks[index] as ToolAssistantBlock;
-    if (block.nestedCalls && block.nestedCalls.length > 0) return entries;
     const blocks = [...entry.blocks];
-    blocks[index] = { ...block, nestedCalls: calls.calls };
+    const pending = [...(block.nestedCalls ?? [])];
+    const merged = calls.calls.map((call) => {
+      const index = pending.findIndex((existing) =>
+        call.id ? existing.id === call.id : existing.name === call.name,
+      );
+      const existing = index >= 0 ? pending.splice(index, 1)[0] : undefined;
+      return call.name === "edit" || call.name === "write" ? { ...existing, ...call } : call;
+    });
+    // pi 的有界记录可能裁掉参数或调用；实时已确认的成功编辑仍需保留。
+    merged.push(...pending.filter((call) => call.fileChange && call.status === "ok"));
+    blocks[index] = {
+      ...block,
+      nestedCalls: merged,
+      nestedCallsComplete: calls.complete !== false,
+    };
     const next = [...entries];
     next[i] = { ...entry, blocks };
     return next;
@@ -1889,7 +2078,9 @@ function attachToolResult(entries: SessionEntry[], message: PiChatMessage, ended
       result,
       resultText: capRawResultText(resultText ?? block.resultText),
       endedAt: block.endedAt ?? endedAt,
-      ...(nestedCalls ? { nestedCalls: nestedCalls.calls } : {}),
+      ...(nestedCalls
+        ? { nestedCalls: nestedCalls.calls, nestedCallsComplete: nestedCalls.complete !== false }
+        : {}),
     };
     // entries 是 entriesFromMessages 正在组装的本地数组，就地写回；
     // 此前补丁落在局部副本上从未生效，历史装载的工具结果一直丢失

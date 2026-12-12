@@ -35,6 +35,7 @@ import {
   readSlashCommandCache,
   writeSlashCommandCache,
 } from "../services/slashCommandCache";
+import { turnFileChangesService } from "../services/turnFileChangesService";
 import { prefetchService } from "../services/workerService";
 import { buildUserHistory } from "../utils/composerHistory";
 import type { UserMessageImage } from "../utils/imageAttach";
@@ -664,7 +665,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     async (sessionId: SessionId): Promise<string | null> => {
       const run = async (): Promise<string | null> => {
         const current = bucketsStateRef.current.buckets.get(sessionId);
-        if (current?.sessionFile) return current.sessionFile;
+        if (current?.sessionFile) {
+          sessionService.bindFileChanges(sessionId, current.sessionFile);
+          return current.sessionFile;
+        }
         const before = diskSessionsRef.current;
         const sessions = await loadSessions();
         const now = bucketsStateRef.current.buckets.get(sessionId);
@@ -683,6 +687,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const bucket = bucketsStateRef.current.buckets.get(sessionId);
         const claimed = pickClaimedFile(created, taken, firstUserTextOf(bucket?.entries ?? []));
         if (claimed) {
+          sessionService.bindFileChanges(sessionId, claimed);
           setState((prev) => {
             let next = claimFile(prev, sessionId, claimed);
             next = dropFileIndex(next, pendingFileKey(sessionId));
@@ -950,6 +955,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [runStartBucket],
   );
 
+  // Git 统计按会话与稳定工具锚点回填，切换 active 不改变正在采样的轮次。
+  useEffect(
+    () =>
+      turnFileChangesService.coordinator.subscribe((capture) => {
+        if (!capture.summary) return;
+        const summary = capture.summary;
+        setState((prev) => applyEntries(prev, capture.sessionId, { type: "fileChanges", summary }));
+      }),
+    [setState],
+  );
+
   // pi 事件流：按 sessionId 写入对应桶
   useEffect(() => {
     void refreshSessions();
@@ -1048,6 +1064,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (message.type === "event" && message.payload.type === "queue_update") {
         const { steering, followUp } = message.payload;
         const delivered = queuePayloads.current.update(sessionId, { steering, followUp });
+        const capture = turnFileChangesService.coordinator.get(sessionId);
+        const continuesTurn = capture !== null && !capture.settled;
         setState((prev) => {
           const bucket = prev.buckets.get(sessionId);
           if (!bucket) return prev;
@@ -1062,6 +1080,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 type: "userMessage",
                 text: queued.text,
                 images: queued.displayImages,
+                continuesTurn,
               });
             }
           }
@@ -2197,8 +2216,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           // 兜底装载同样走合并守卫，避免清掉加载窗口期的乐观用户消息（§3.3）
           const startedAt = allSessionsRef.current.find((s) => s.file === file)?.startedAt;
           try {
-            const { messages } = await sessionService.readTranscript(file);
-            setState((prev) => loadMessagesIntoBucket(prev, existingId, messages, startedAt));
+            const { messages, fileChanges } = await sessionService.readTranscript(file);
+            setState((prev) =>
+              loadMessagesIntoBucket(prev, existingId, messages, startedAt, fileChanges),
+            );
             setState((prev) =>
               patchBucket(prev, existingId, { transcriptReady: true, phase: "idle" }),
             );
@@ -2305,12 +2326,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
       await sessionService
         .readTranscript(file)
-        .then(({ messages }) => {
+        .then(({ messages, fileChanges }) => {
           if (!isCurrentOpen()) return;
           if (isStale()) return;
           // 竞态守卫（§3.3）：用户抢在落桶前发送时合并落桶，
           // 不走整体替换清掉乐观插入的用户消息
-          setState((prev) => loadMessagesIntoBucket(prev, openId, messages, startedAt));
+          setState((prev) =>
+            loadMessagesIntoBucket(prev, openId, messages, startedAt, fileChanges),
+          );
           setState((prev) =>
             patchBucket(prev, openId, { transcriptReady: true, switching: false, phase: "idle" }),
           );

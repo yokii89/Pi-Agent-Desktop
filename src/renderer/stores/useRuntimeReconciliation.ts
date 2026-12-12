@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { SessionRuntimeSnapshot } from "../../shared/contribution";
 import { runtimeService } from "../services/contributionService";
+import { turnFileChangesService } from "../services/turnFileChangesService";
 import { claimFile, patchBucket, type SessionBucketsState } from "./sessionBuckets";
 import { notifySessionRuntimeContext } from "./sessionContextBridge";
 
@@ -36,6 +37,11 @@ export function useRuntimeReconciliation(
       const alive =
         runtime.state === "ready" || runtime.state === "idle" || runtime.state === "busy";
       if (runtime.state === "starting" || runtime.state === "stopping") return;
+      turnFileChangesService.register(
+        runtime.sessionId,
+        runtime.cwd ?? undefined,
+        runtime.sessionFile ?? undefined,
+      );
       update((state) => reconcileSessionRuntime(state, runtime));
       notifySessionRuntimeContext(runtime.sessionId, {
         cwd: runtime.cwd,
