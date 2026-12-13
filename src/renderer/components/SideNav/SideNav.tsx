@@ -45,7 +45,7 @@ export function SideNav() {
   } = useUiStore();
   const { newSession, allSessions, pinnedFiles, globalPinnedFiles, archivedFiles, sessionOrder } =
     useSessionMeta();
-  const { projects } = useProjectStore();
+  const { sidebarProjects } = useProjectStore();
   const { sidebars: visibleSidebars } = useExtensionViewStore();
   // 设置快捷键可从配对浮窗内调用，此时高亮留给上层设置。
   const pairingActive = mobileOpen && !settingsOpen;
@@ -81,12 +81,12 @@ export function SideNav() {
     () =>
       buildSessionTree(
         excludeArchivedSessions(allSessions, archivedFiles),
-        projects,
+        sidebarProjects,
         pinnedFiles,
         globalPinnedFiles,
         sessionOrder,
       ),
-    [allSessions, archivedFiles, projects, pinnedFiles, globalPinnedFiles, sessionOrder],
+    [allSessions, archivedFiles, sidebarProjects, pinnedFiles, globalPinnedFiles, sessionOrder],
   );
 
   // 启动空闲时预热 GSAP chunk：首次展开项目的图标回弹、行内操作揭示不再等下载。

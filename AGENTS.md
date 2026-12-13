@@ -386,6 +386,13 @@ import { Play } from "@phosphor-icons/react";
 - 空间变化（窗口变窄、右栏展开、折叠期间变窄后再展开）夹回后必须**先写 DOM 再提交 store**，
   只改 store 不会改变视觉，只改 DOM 会让设置与画面不一致。
 
+### 左侧项目虚拟文件夹
+
+- 虚拟文件夹只增加一层侧栏组织：文件夹 → 项目 → 会话；不得改变项目的 `id` / `dir`、会话 cwd 或真实文件系统。删除文件夹只移除分组，项目回到未分组。
+- 配置只经 settings 的 `projectFolders` 保存（名称、Phosphor 图标、令牌颜色、折叠态与有序项目 ID）；随本机项目保留，不进入 Gist 同步。读盘、IPC 和项目删除共用 `shared/projectFolders` 校验，重复或已移除的归属不得隐藏项目。
+- `projectStore.sidebarProjects` 是按文件夹与未分组派生的遍历顺序，侧栏和会话导航共用；项目的真实归属仍按现有目录规则判定。新会话揭示时须展开祖先文件夹。
+- 项目拖拽沿用 `useLongPressReorder` 的长按、捕获与取消语义，落点由 `utils/projectDropTargets` 判定；折叠文件夹、空文件夹和未分组区均可接收，侧栏固定底栏不可接收。行菜单提供等价的移入/移出与排序入口。
+
 ### 右侧会话监控卡：停靠位，不是浮层（docs/design/96）
 
 右侧上下文侧栏收起后，中央区右缘出现「会话监控卡」（`components/SessionMonitor/`）。硬约束：

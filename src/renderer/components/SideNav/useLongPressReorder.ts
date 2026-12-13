@@ -9,6 +9,7 @@ import {
 import {
   dropTargetIndex,
   insertionIndexAt,
+  type ListDropTarget,
   listDragScrollDelta,
   type RowBand,
 } from "../../utils/listReorder";
@@ -33,6 +34,7 @@ export interface ListDragView {
   rect: { left: number; top: number; width: number; height: number };
   /** 落点线相对列表顶部的 Y；null = 落回原位，不画线。 */
   lineY: number | null;
+  target?: ListDropTarget | null;
 }
 
 interface PressSession {
@@ -56,6 +58,7 @@ interface DragSession extends Omit<PressSession, "timer"> {
   rect: ListDragView["rect"];
   dy: number;
   lineY: number | null;
+  target: ListDropTarget | null;
 }
 
 export interface ListReorderHandlers {
@@ -87,12 +90,22 @@ export function useLongPressReorder({
   itemSelector,
   handleSelector,
   onReorder,
+  measureDropTarget,
+  onDrop,
 }: {
   containerRef: RefObject<HTMLElement | null>;
   enabled: boolean;
   itemSelector: string;
   handleSelector: string;
-  onReorder: (id: string, toIndex: number) => void;
+  onReorder?: (id: string, toIndex: number) => void;
+  /** 跨列表移动时自行量取落点；仍由本 hook 负责长按、捕获、滚动与取消。 */
+  measureDropTarget?: (context: {
+    id: string;
+    container: HTMLElement;
+    clientX: number;
+    clientY: number;
+  }) => ListDropTarget | null;
+  onDrop?: (id: string, target: ListDropTarget) => void;
 }): {
   drag: ListDragView | null;
   handlers: ListReorderHandlers;
@@ -103,6 +116,7 @@ export function useLongPressReorder({
   const pressRef = useRef<PressSession | null>(null);
   const dragRef = useRef<DragSession | null>(null);
   const suppressUntilRef = useRef(0);
+  const cancelledPointerRef = useRef<number | null>(null);
   const rafRef = useRef(0);
 
   /** 可拖行（按 DOM 顺序）：既不参与长按的行不会出现在这里，插入位也只数它们。 */
@@ -127,7 +141,16 @@ export function useLongPressReorder({
     if (!container) return;
     let insert: number | null = null;
     let lineY: number | null = null;
-    if (inside) {
+    let target: ListDropTarget | null = null;
+    if (inside && measureDropTarget) {
+      target = measureDropTarget({
+        id: session.id,
+        container,
+        clientX: session.clientX,
+        clientY: session.clientY,
+      });
+      lineY = target?.lineY ?? null;
+    } else if (inside) {
       const items = draggableItems();
       const bands: RowBand[] = items.map((item) => {
         const { top, height } = item.getBoundingClientRect();
@@ -146,22 +169,32 @@ export function useLongPressReorder({
       }
     }
     const dy = session.clientY - session.startY;
-    const changed = session.dy !== dy || session.lineY !== lineY;
+    const changed =
+      session.dy !== dy ||
+      session.lineY !== lineY ||
+      session.target?.scope !== target?.scope ||
+      session.target?.index !== target?.index ||
+      session.target?.highlightId !== target?.highlightId;
     session.insert = insert;
+    session.target = target;
     session.dy = dy;
     session.lineY = lineY;
     if (!changed) return;
-    setDrag({ id: session.id, label: session.label, dy, rect: session.rect, lineY });
+    setDrag({ id: session.id, label: session.label, dy, rect: session.rect, lineY, target });
   }
 
   /** 贴边自动滚动：拖动期间按帧推进，滚动后落点跟着重算（指针不动、列表在动）。 */
   function autoScroll(): void {
     const session = dragRef.current;
     if (!session) return;
+    if (!session.item.isConnected || !containerRef.current?.isConnected) {
+      finishDrag();
+      return;
+    }
     rafRef.current = window.requestAnimationFrame(autoScroll);
     const delta = scrollDelta(session);
     if (delta === null) {
-      if (session.insert !== null) measure(session, false);
+      if (session.insert !== null || session.target !== null) measure(session, false);
       return;
     }
     const { scroller } = session;
@@ -171,7 +204,11 @@ export function useLongPressReorder({
   }
 
   function finishDrag(): void {
+    const session = dragRef.current;
     dragRef.current = null;
+    if (session && containerRef.current?.hasPointerCapture(session.pointerId)) {
+      containerRef.current.releasePointerCapture(session.pointerId);
+    }
     setDrag(null);
     if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     rafRef.current = 0;
@@ -206,6 +243,7 @@ export function useLongPressReorder({
       rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
       dy: 0,
       lineY: null,
+      target: null,
     };
     try {
       container.setPointerCapture(session.pointerId);
@@ -228,6 +266,11 @@ export function useLongPressReorder({
     if (!enabled || pressRef.current || dragRef.current) return;
     if (event.pointerType !== "mouse" || event.button !== 0) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    // 失焦后可能收不到上次抬起；新的按下已是下一次手势。
+    if (cancelledPointerRef.current !== null) {
+      cancelledPointerRef.current = null;
+      suppressUntilRef.current = 0;
+    }
     const target = event.target;
     const handle = target instanceof Element ? target.closest(handleSelector) : null;
     const item = handle?.closest<HTMLElement>(itemSelector);
@@ -284,10 +327,13 @@ export function useLongPressReorder({
     measure(session);
     const target =
       session.insert === null ? session.index : dropTargetIndex(session.insert, session.index);
+    const placement = session.target;
     finishDrag();
     // 进入过拖动态就算一次拖动：松手后紧跟的 click 不能当成点击
     suppressUntilRef.current = performance.now() + CLICK_SUPPRESS_MS;
-    if (target !== session.index) onReorder(session.id, target);
+    if (measureDropTarget) {
+      if (placement) onDrop?.(session.id, placement);
+    } else if (target !== session.index) onReorder?.(session.id, target);
   };
 
   const onPointerCancel = (event: ReactPointerEvent<HTMLUListElement>): void => {
@@ -312,6 +358,38 @@ export function useLongPressReorder({
     suppressUntilRef.current = 0;
     return true;
   }, []);
+
+  useEffect(() => {
+    const cancel = (): void => {
+      cancelPress();
+      if (dragRef.current) {
+        cancelledPointerRef.current = dragRef.current.pointerId;
+        // Escape 可在松手很久之前发生，必须等该手势真正抬起后再启动点击抑制窗口。
+        suppressUntilRef.current = Number.POSITIVE_INFINITY;
+        finishDrag();
+      }
+    };
+    const releaseCancelled = (event: PointerEvent): void => {
+      if (cancelledPointerRef.current !== event.pointerId) return;
+      cancelledPointerRef.current = null;
+      suppressUntilRef.current = performance.now() + CLICK_SUPPRESS_MS;
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      if (dragRef.current) event.preventDefault();
+      cancel();
+    };
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerup", releaseCancelled);
+    window.addEventListener("pointercancel", releaseCancelled);
+    return () => {
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerup", releaseCancelled);
+      window.removeEventListener("pointercancel", releaseCancelled);
+    };
+  });
 
   // 列表卸载（侧栏折叠 / 切项目）时不能留下定时器与滚动帧
   useEffect(

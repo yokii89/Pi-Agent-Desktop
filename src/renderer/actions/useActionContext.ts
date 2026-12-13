@@ -39,7 +39,7 @@ export function useActionContext(): ActionContext {
     archivedFiles,
     sessionOrder,
   } = useSessionMeta();
-  const { projects } = useProjectStore();
+  const { sidebarProjects } = useProjectStore();
   const { canRollback, rollbackBlockReason, requestRollbackPrompt } = useReviewStore();
 
   return useMemo<ActionContext>(
@@ -65,7 +65,7 @@ export function useActionContext(): ActionContext {
         items: flattenSessionTree(
           buildSessionTree(
             excludeArchivedSessions(allSessions, archivedFiles),
-            projects,
+            sidebarProjects,
             pinnedFiles,
             [],
             sessionOrder,
@@ -103,7 +103,7 @@ export function useActionContext(): ActionContext {
       pinnedFiles,
       archivedFiles,
       sessionOrder,
-      projects,
+      sidebarProjects,
       openSessionFile,
       canRollback,
       rollbackBlockReason,

@@ -10,6 +10,7 @@ import { normalizeInputEffect } from "../../shared/inputEffect";
 import type { PideskSettings } from "../../shared/ipc";
 import { clampNavWidth } from "../../shared/navWidth";
 import { normalizeNotificationSettings } from "../../shared/notification";
+import { normalizeProjectFolders } from "../../shared/projectFolders";
 import { normalizeRailStyle } from "../../shared/railStyles";
 import { normalizeSessionIdleReclaimMinutes } from "../../shared/sessionIdle";
 import { sanitizeShortcutsRecord } from "../../shared/shortcuts";
@@ -114,6 +115,7 @@ export function getSettings(): PideskSettings {
     legacySessionTitles = sanitizeLegacySessionTitles(rawSessionTitles);
     legacySessionTitlesPresent = true;
   }
+  const projects = Array.isArray(loaded.projects) ? loaded.projects : DEFAULT_SETTINGS.projects;
   cache = {
     ...DEFAULT_SETTINGS,
     ...settings,
@@ -123,7 +125,8 @@ export function getSettings(): PideskSettings {
     // （closePrompt 的 ensureTrayForHide 会建并置位）。读侧强制会把用户在设置里关掉的图标
     // 在下一次读取 / 任意设置写入时悄悄恢复，与写回结果自相矛盾（docs/design/139）。
     showInTray: loaded.showInTray === true,
-    projects: Array.isArray(loaded.projects) ? loaded.projects : DEFAULT_SETTINGS.projects,
+    projects,
+    projectFolders: normalizeProjectFolders(loaded.projectFolders, projects),
     // 手改过设置文件时也要保证是字符串数组，避免渲染层拿到非数组后崩溃
     pinnedSessions: Array.isArray(settings.pinnedSessions)
       ? settings.pinnedSessions.filter((file): file is string => typeof file === "string")
@@ -187,6 +190,7 @@ export function getSettings(): PideskSettings {
 /** 合并更新设置并写盘（写穿；调用频率低，同步写即可）。 */
 export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   const next: PideskSettings = { ...getSettings(), ...patch };
+  next.projectFolders = normalizeProjectFolders(next.projectFolders, next.projects);
   next.locale = normalizeLocalePreference(next.locale);
   next.closeAction = isCloseAction(next.closeAction) ? next.closeAction : "ask";
   // 选择隐藏偏好时一并启用托盘；之后仍可单独关闭常驻图标。

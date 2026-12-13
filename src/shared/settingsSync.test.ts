@@ -11,6 +11,16 @@ import {
 function fakeSettings(): PideskSettings {
   return {
     projects: [{ id: "p1", name: "demo", dir: "C:/demo" }],
+    projectFolders: [
+      {
+        id: "f1",
+        name: "Work",
+        icon: "folder",
+        color: "blue",
+        collapsed: false,
+        projectIds: ["p1"],
+      },
+    ],
     lastProjectId: "p1",
     piExecutablePath: "C:/pi/pi.exe",
     terminalShell: "powershell",
@@ -70,6 +80,7 @@ describe("settingsSync whitelist", () => {
     const picked = pickSyncableSettings(fakeSettings());
     expect(Object.keys(picked).sort()).toEqual([...SYNCABLE_SETTINGS_KEYS].sort());
     expect(picked).not.toHaveProperty("projects");
+    expect(picked).not.toHaveProperty("projectFolders");
     expect(picked).not.toHaveProperty("piExecutablePath");
     // 标识图片是本机资产，不进 Gist；其余开屏偏好可同步
     expect(picked).not.toHaveProperty("splashLogoImage");

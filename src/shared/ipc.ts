@@ -13,6 +13,7 @@ import type { InputBuddyKind } from "./inputBuddy";
 import type { InputEffect } from "./inputEffect";
 import type { NotificationSettings } from "./notification";
 import type { OfficePreviewFormat, OfficePreviewIssue } from "./officePreview";
+import type { ProjectFolder } from "./projectFolders";
 import type { RailStyle } from "./railStyles";
 import type { ShortcutsMap } from "./shortcuts";
 import type { SplashFontPreset } from "./splash";
@@ -150,6 +151,8 @@ export interface BrowserRecentUrl {
 /** PiDesk 用户设置（docs/design/03 §6），持久化在 userData/settings.json（不与 pi 的 ~/.pi 混放）。 */
 export interface PideskSettings {
   projects: PideskProject[];
+  /** 本机项目的虚拟分组；未分组项目仍保留在项目列表中。 */
+  projectFolders?: ProjectFolder[];
   /** 上次使用的项目，启动时恢复。 */
   lastProjectId: string | null;
   /** pi 可执行文件路径；null 时主进程从 PATH 解析。 */

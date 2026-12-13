@@ -14,6 +14,14 @@ export function moveById<T extends { id: string }>(
   return next;
 }
 
+/** 跨列表落点；scope 由调用方解释，index 为移除原项后的目标下标。 */
+export interface ListDropTarget {
+  scope: string;
+  index: number;
+  lineY: number | null;
+  highlightId?: string;
+}
+
 /** 一行在屏幕上的纵向占位：只用中线判定指针越过了哪几行。 */
 export interface RowBand {
   top: number;

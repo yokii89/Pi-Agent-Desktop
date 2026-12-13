@@ -26,6 +26,7 @@ import {
   type NotificationSettings,
   normalizeNotificationSettings,
 } from "../../shared/notification";
+import { normalizeProjectFolders } from "../../shared/projectFolders";
 import { isRailStyle } from "../../shared/railStyles";
 import { SESSION_IDLE_RECLAIM_OPTIONS } from "../../shared/sessionIdle";
 import { sanitizeShortcutsRecord } from "../../shared/shortcuts";
@@ -122,13 +123,20 @@ function sanitizePatch(patch: unknown): Partial<PideskSettings> {
   }
   const raw = patch as Record<string, unknown>;
   const clean: Partial<PideskSettings> = {};
+  // 先确定同一 patch 的项目集合，分组校验不依赖白名单的遍历顺序。
+  const projects = "projects" in raw ? sanitizeProjects(raw.projects) : undefined;
   for (const key of SETTABLE_KEYS) {
     if (!(key in raw)) continue;
     const value = raw[key];
     switch (key) {
       case "projects": {
-        const projects = sanitizeProjects(value);
         if (projects) clean.projects = projects;
+        break;
+      }
+      case "projectFolders": {
+        if (Array.isArray(value)) {
+          clean.projectFolders = normalizeProjectFolders(value, projects ?? getSettings().projects);
+        }
         break;
       }
       case "pinnedSessions": {

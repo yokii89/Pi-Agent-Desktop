@@ -35,6 +35,7 @@ export { clampSessionStreamFontPx, DEFAULT_SESSION_STREAM_FONT_PX };
 /** 默认设置；与 docs/design/03 §6 对齐。 */
 export const DEFAULT_SETTINGS: PideskSettings = {
   projects: [],
+  projectFolders: [],
   lastProjectId: null,
   piExecutablePath: null,
   terminalShell: "powershell",
@@ -148,6 +149,7 @@ export function sanitizeSessionOrder(value: unknown): Record<string, string[]> |
 /** 允许通过 IPC 更新的设置键白名单。 */
 export const SETTABLE_KEYS = [
   "projects",
+  "projectFolders",
   "lastProjectId",
   "piExecutablePath",
   "terminalShell",
