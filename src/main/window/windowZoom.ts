@@ -31,7 +31,11 @@ export function attachWindowZoom(win: BrowserWindow): void {
     wc.setZoomFactor(factor);
     // 按住不放会连发 keyDown，只在松开前的最后一次落盘
     if (!input.isAutoRepeat && factor !== getSettings().uiZoom) {
-      updateSettings({ uiZoom: factor });
+      try {
+        updateSettings({ uiZoom: factor });
+      } catch {
+        // 只读配置下仍允许调整当前窗口的缩放。
+      }
     }
   });
 }

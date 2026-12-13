@@ -8,6 +8,8 @@ export * from "./contract";
 export * from "./control";
 export * from "./features";
 export * from "./history";
+export * from "./images";
 export * from "./labels";
+export * from "./questionnaire";
 export * from "./toolKind";
 export * from "./v2";

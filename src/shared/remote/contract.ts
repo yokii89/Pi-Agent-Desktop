@@ -118,6 +118,8 @@ export interface MobileCredential extends GrantAccess {
   activationExpiresAt: string;
   state: "activating" | "active";
   refreshPending: boolean;
+  /** Durable client-generated successor and request ID make the same rotation recoverable. */
+  refreshAttempt?: { requestId: string; nextRefreshToken: string };
   pendingOperations: PendingOperationRef[];
 }
 export interface IssuedTokens {
@@ -443,7 +445,8 @@ export function parseTokens(v: unknown): IssuedTokens {
   };
 }
 export function parseMobileCredential(v: unknown): MobileCredential {
-  const r = exact(v, [
+  const value = record(v);
+  const r = exact(value, [
     "version",
     "controlVersion",
     "accountId",
@@ -464,6 +467,7 @@ export function parseMobileCredential(v: unknown): MobileCredential {
     "scopes",
     "projectIds",
     "pendingOperations",
+    ...(Object.hasOwn(value, "refreshAttempt") ? ["refreshAttempt"] : []),
   ]);
   if (r.controlVersion !== CONTROL_VERSION) fail("VERSION_MISMATCH");
   if (typeof r.accountId !== "string" || !/^account-v1-[0-9a-f]{64}$/.test(r.accountId))
@@ -471,6 +475,15 @@ export function parseMobileCredential(v: unknown): MobileCredential {
   if (r.version !== 1 || r.securityProfile !== SECURITY_PROFILE) fail("SECURITY_PROFILE_MISMATCH");
   if ((r.state !== "activating" && r.state !== "active") || typeof r.refreshPending !== "boolean")
     fail("INVALID_FRAME");
+  const refreshAttempt = Object.hasOwn(r, "refreshAttempt")
+    ? (() => {
+        const attempt = exact(r.refreshAttempt, ["requestId", "nextRefreshToken"]);
+        if (!r.refreshPending || r.state !== "active") fail("INVALID_FRAME");
+        const nextRefreshToken = secret(attempt.nextRefreshToken);
+        if (nextRefreshToken === r.refreshToken) fail("INVALID_FRAME");
+        return { requestId: id(attempt.requestId), nextRefreshToken };
+      })()
+    : undefined;
   const pendingOperations = (() => {
     if (!Array.isArray(r.pendingOperations) || r.pendingOperations.length > 64)
       return fail("INVALID_FRAME");
@@ -503,6 +516,7 @@ export function parseMobileCredential(v: unknown): MobileCredential {
     pendingOperations,
     state: r.state as "activating" | "active",
     refreshPending: r.refreshPending as boolean,
+    ...(refreshAttempt ? { refreshAttempt } : {}),
     version: 1,
     relayOrigin: origin(r.relayOrigin),
     securityProfile: SECURITY_PROFILE,

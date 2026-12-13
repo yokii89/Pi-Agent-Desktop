@@ -1,20 +1,41 @@
 import { createHash } from "node:crypto";
-import { open, stat } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { type FileHandle, open, stat } from "node:fs/promises";
 import {
   type Binding,
   fail,
+  HISTORY_PROJECTION_VERSION,
   HISTORY_TAIL_BYTES,
+  type HistoryContentMode,
+  type HistoryProjection,
   type HistoryQuery,
   type HistoryRecord,
   type HistoryReply,
   type HistoryTail,
 } from "../../shared/remote";
 import { MAX_FRAME_BYTES } from "../../shared/remote/business";
-import { projectRemoteMessages, REMOTE_HISTORY_BYTES, remoteSessionFile } from "./readAdapter";
+import {
+  HISTORY_IMAGE_BYTES,
+  IMAGE_CHUNK_CHARS,
+  type RemoteImage,
+} from "../../shared/remote/images";
+import {
+  projectRemoteMessages,
+  REMOTE_HISTORY_BYTES,
+  remoteSessionFile,
+  remoteUserImages,
+} from "./readAdapter";
+import {
+  readTranscriptLine,
+  scanTranscript,
+  type TranscriptLine,
+  transcriptPrefix,
+} from "./transcriptScan";
 
 const digest = (...values: unknown[]) =>
   createHash("sha256").update(JSON.stringify(values)).digest("hex");
-const hashBytes = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const ENTRY_LIMIT = 100_000;
+const PROJECTION_BYTES = 32 * 1024 * 1024;
 const INDEX_LIMIT = 8;
 export const EMPTY_TAIL: HistoryTail = { revision: "empty", messages: [] };
 
@@ -24,6 +45,7 @@ interface Entry {
   toolResult: string | null;
   closesTools: boolean;
   messages: Omit<HistoryRecord, "position">[];
+  images: { image: RemoteImage; locator: TranscriptLine }[];
 }
 
 export interface HistoryView {
@@ -42,61 +64,70 @@ interface HistoryIndex extends HistoryView {
   completeBytes: number;
   pendingTools: string[];
   completeHash: string;
+  projectionBytes: number;
+  visibleImages: Map<string, { image: RemoteImage; locator: TranscriptLine }>;
 }
 
-function indexLines(index: HistoryIndex, bytes: Buffer): void {
-  for (const line of bytes.toString("utf8").split("\n")) {
-    if (!line.trim()) continue;
-    let entry: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(line);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      entry = parsed as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    if (entry.type === "session") continue;
-    // pi v1 transcripts were linear and had no entry IDs.
-    const key =
-      typeof entry.id === "string" ? entry.id : `legacy_${index.entries.size}_${digest(line)}`;
-    const parent =
-      entry.parentId === null || typeof entry.parentId === "string" ? entry.parentId : index.leaf;
-    const messages =
-      entry.type === "message" && entry.display !== false
-        ? projectRemoteMessages([entry.message]).map((message, part) => ({
-            ...message,
-            id: digest(key, part),
-            state: "done" as const,
-          }))
-        : [];
-    const message =
-      entry.message && typeof entry.message === "object"
-        ? (entry.message as Record<string, unknown>)
-        : {};
-    const toolCalls =
-      message.role === "assistant" && Array.isArray(message.content)
-        ? message.content.flatMap((part: Record<string, unknown>) =>
-            part.type === "toolCall" && typeof part.id === "string" ? [part.id] : [],
-          )
-        : [];
-    const metadata = {
-      toolCalls,
-      toolResult:
-        message.role === "toolResult" && typeof message.toolCallId === "string"
-          ? message.toolCallId
-          : null,
-      closesTools: message.role === "assistant" || message.role === "user",
-    };
-    const extendsBranch = parent === index.leaf && !index.entries.has(key);
-    const indexed = { parent, messages, ...metadata };
-    index.entries.set(key, indexed);
-    index.leaf = key;
-    if (extendsBranch) appendEntry(index, indexed);
-    else rebuildBranch(index);
+function indexLine(index: HistoryIndex, line: string, locator: TranscriptLine): void {
+  if (!line.trim()) return;
+  let entry: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(line);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    entry = parsed as Record<string, unknown>;
+  } catch {
+    return;
   }
+  if (entry.type === "session") return;
+  // pi v1 transcripts were linear and had no entry IDs.
+  const key =
+    typeof entry.id === "string" ? entry.id : `legacy_${index.entries.size}_${digest(line)}`;
+  const parent =
+    entry.parentId === null || typeof entry.parentId === "string" ? entry.parentId : index.leaf;
+  const messages =
+    entry.type === "message" && entry.display !== false
+      ? projectRemoteMessages([entry.message]).map((message, part) => ({
+          ...message,
+          id: digest(key, part),
+          state: "done" as const,
+        }))
+      : [];
+  const message =
+    entry.message && typeof entry.message === "object"
+      ? (entry.message as Record<string, unknown>)
+      : {};
+  const toolCalls =
+    message.role === "assistant" && Array.isArray(message.content)
+      ? message.content.flatMap((value: unknown) => {
+          if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+          const part = value as Record<string, unknown>;
+          return part.type === "toolCall" && typeof part.id === "string" ? [part.id] : [];
+        })
+      : [];
+  const metadata = {
+    toolCalls,
+    toolResult:
+      message.role === "toolResult" && typeof message.toolCallId === "string"
+        ? message.toolCallId
+        : null,
+    closesTools: message.role === "assistant" || message.role === "user",
+  };
+  const extendsBranch = parent === index.leaf && !index.entries.has(key);
+  const images = messages.flatMap((message) =>
+    (message.images ?? []).map((image) => ({ image, locator })),
+  );
+  const indexed = { parent, messages, images, ...metadata };
+  index.projectionBytes += Buffer.byteLength(JSON.stringify(indexed));
+  if (index.entries.size >= ENTRY_LIMIT || index.projectionBytes > PROJECTION_BYTES)
+    fail("RESOURCE_UNAVAILABLE");
+  index.entries.set(key, indexed);
+  index.leaf = key;
+  if (extendsBranch) appendEntry(index, indexed);
+  else rebuildBranch(index);
 }
 
 function appendEntry(index: HistoryIndex, entry: Entry): void {
+  for (const image of entry.images) index.visibleImages.set(image.image.id, image);
   if (entry.closesTools) {
     index.pendingTools = [...entry.toolCalls];
     index.pendingToolStart = null;
@@ -129,6 +160,7 @@ function rebuildBranch(index: HistoryIndex): void {
     key = entry.parent;
   }
   index.messages = [];
+  index.visibleImages = new Map();
   index.prefixes = [];
   index.pendingTools = [];
   index.pendingToolStart = null;
@@ -138,23 +170,102 @@ function rebuildBranch(index: HistoryIndex): void {
 /** Cache projections by file identity and verify the previous prefix before appending. */
 export class RemoteHistoryReader {
   private readonly indexes = new Map<string, HistoryIndex>();
-  private readonly pending = new Map<string, Promise<HistoryView>>();
+  private readonly pending = new Map<string, Promise<HistoryIndex>>();
+  private readonly imageCache = new Map<
+    string,
+    { index: HistoryIndex; image: RemoteImage; bytes: Buffer }
+  >();
 
-  read(file: string, directory: string, root: string): Promise<HistoryView> {
-    const active = this.pending.get(file);
+  read(file: string, directory: string, root: string): Promise<HistoryIndex> {
+    const key = JSON.stringify([file, directory, root]);
+    const active = this.pending.get(key);
     if (active) return active;
-    const pending = this.load(file, directory, root).finally(() => this.pending.delete(file));
-    this.pending.set(file, pending);
+    const pending = this.load(file, directory, root).finally(() => this.pending.delete(key));
+    this.pending.set(key, pending);
     return pending;
   }
 
-  private async load(file: string, directory: string, root: string): Promise<HistoryView> {
+  /** Read only a visible user image, with offsets expressed as aligned base64 characters. */
+  async readImage(
+    file: string,
+    directory: string,
+    root: string,
+    imageId: string,
+    offset: number,
+  ): Promise<{ image: RemoteImage; offset: number; data: string; nextOffset: number | null }> {
+    if (
+      !/^[0-9a-f]{64}$/.test(imageId) ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset % 4 !== 0
+    )
+      return fail("INVALID_FRAME");
+    const index = await this.read(file, directory, root);
+    const visible = index.visibleImages.get(imageId);
+    if (!visible) return fail("RESOURCE_UNAVAILABLE");
+    const length = Math.ceil(visible.image.bytes / 3) * 4;
+    if (offset >= length) return fail("INVALID_FRAME");
+    const resolved = await remoteSessionFile(file, directory, root);
+    const handle = await open(resolved, "r");
+    try {
+      const info = await handle.stat();
+      if (digest("images-v1", resolved, info.dev, info.ino, info.birthtimeMs) !== index.identity)
+        return fail("RESOURCE_UNAVAILABLE");
+      if (info.size !== index.size || info.mtimeMs !== index.mtime || info.ctimeMs !== index.ctime)
+        return fail("STATE_UNAVAILABLE");
+      const key = JSON.stringify([resolved, imageId]);
+      let cached = this.imageCache.get(key);
+      if (cached?.index !== index) {
+        const line = await readTranscriptLine(handle, visible.locator);
+        let entry: Record<string, unknown>;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          return fail("STATE_UNAVAILABLE");
+        }
+        if (entry?.type !== "message" || entry.display === false)
+          return fail("RESOURCE_UNAVAILABLE");
+        const found = remoteUserImages(entry.message).find(
+          ({ image }) =>
+            image.id === imageId &&
+            image.mimeType === visible.image.mimeType &&
+            image.bytes === visible.image.bytes,
+        );
+        if (!found) return fail("RESOURCE_UNAVAILABLE");
+        cached = { index, image: found.image, bytes: Buffer.from(found.data, "base64") };
+      }
+      await verifyTranscript(handle, info, file, directory, root, resolved);
+      this.imageCache.delete(key);
+      this.imageCache.set(key, cached);
+      while (
+        this.imageCache.size > 2 ||
+        [...this.imageCache.values()].reduce((sum, item) => sum + item.bytes.length, 0) >
+          2 * HISTORY_IMAGE_BYTES
+      ) {
+        const oldest = this.imageCache.keys().next().value;
+        if (oldest !== undefined) this.imageCache.delete(oldest);
+      }
+      const end = Math.min(length, offset + IMAGE_CHUNK_CHARS);
+      return {
+        image: cached.image,
+        offset,
+        data: cached.bytes
+          .subarray((offset / 4) * 3, Math.min(cached.bytes.length, (end / 4) * 3))
+          .toString("base64"),
+        nextOffset: end < length ? end : null,
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  private async load(file: string, directory: string, root: string): Promise<HistoryIndex> {
     const resolved = await remoteSessionFile(file, directory, root);
     const handle = await open(resolved, "r");
     try {
       const info = await handle.stat();
       if (!info.isFile() || info.size > REMOTE_HISTORY_BYTES) return fail("RESOURCE_UNAVAILABLE");
-      const identity = digest(resolved, info.dev, info.ino, info.birthtimeMs);
+      const identity = digest("images-v1", resolved, info.dev, info.ino, info.birthtimeMs);
       const cached = this.indexes.get(resolved);
       let index: HistoryIndex;
       if (
@@ -165,60 +276,83 @@ export class RemoteHistoryReader {
       ) {
         index = cached;
       } else {
-        const bytes = Buffer.alloc(info.size);
-        let offset = 0;
-        while (offset < bytes.length) {
-          const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-          if (!bytesRead) return fail("STATE_UNAVAILABLE");
-          offset += bytesRead;
-        }
-        const completeBytes = bytes.lastIndexOf(0x0a) + 1;
+        const previous =
+          cached?.identity === identity && info.size >= cached.size
+            ? await transcriptPrefix(handle, cached.completeBytes)
+            : undefined;
         const matchingPrefix =
-          cached?.identity === identity &&
-          info.size >= cached.size &&
-          completeBytes >= cached.completeBytes &&
-          hashBytes(bytes.subarray(0, cached.completeBytes)) === cached.completeHash;
+          previous !== undefined && previous.copy().digest("hex") === cached?.completeHash;
+        const base = matchingPrefix ? cached : undefined;
         index = {
           identity,
           size: info.size,
           mtime: info.mtimeMs,
           ctime: info.ctimeMs,
-          completeBytes,
-          completeHash: hashBytes(bytes.subarray(0, completeBytes)),
-          entries: matchingPrefix ? new Map(cached.entries) : new Map(),
-          leaf: matchingPrefix ? cached.leaf : null,
-          messages: matchingPrefix ? [...cached.messages] : [],
-          prefixes: matchingPrefix ? [...cached.prefixes] : [],
-          pendingTools: matchingPrefix ? [...cached.pendingTools] : [],
-          pendingToolStart: matchingPrefix ? cached.pendingToolStart : null,
+          completeBytes: base?.completeBytes ?? 0,
+          completeHash: "",
+          entries: new Map(base?.entries),
+          leaf: base?.leaf ?? null,
+          messages: base ? [...base.messages] : [],
+          prefixes: base ? [...base.prefixes] : [],
+          pendingTools: base ? [...base.pendingTools] : [],
+          pendingToolStart: base?.pendingToolStart ?? null,
+          projectionBytes: base?.projectionBytes ?? 0,
+          visibleImages: new Map(base?.visibleImages),
         };
-        indexLines(index, bytes.subarray(matchingPrefix ? cached.completeBytes : 0, completeBytes));
+        const scanned = await scanTranscript(
+          handle,
+          info.size,
+          (line, locator) => indexLine(index, line, locator),
+          index.completeBytes,
+          matchingPrefix ? previous : undefined,
+        );
+        Object.assign(index, scanned);
       }
-      if ((await remoteSessionFile(file, directory, root)) !== resolved)
-        return fail("RESOURCE_UNAVAILABLE");
-      const current = await stat(resolved);
-      if (
-        current.dev !== info.dev ||
-        current.ino !== info.ino ||
-        current.birthtimeMs !== info.birthtimeMs
-      )
-        return fail("RESOURCE_UNAVAILABLE");
-      if (
-        current.size !== info.size ||
-        current.mtimeMs !== info.mtimeMs ||
-        current.ctimeMs !== info.ctimeMs
-      )
-        return fail("STATE_UNAVAILABLE");
+      await verifyTranscript(handle, info, file, directory, root, resolved);
+      for (const [key, cachedImage] of this.imageCache) {
+        if (cachedImage.index === cached && cached !== index) this.imageCache.delete(key);
+      }
       this.indexes.delete(resolved);
       this.indexes.set(resolved, index);
       if (this.indexes.size > INDEX_LIMIT) {
         const oldest = this.indexes.keys().next().value;
-        if (oldest !== undefined) this.indexes.delete(oldest);
+        if (oldest !== undefined) {
+          const evicted = this.indexes.get(oldest);
+          this.indexes.delete(oldest);
+          for (const [key, image] of this.imageCache)
+            if (image.index === evicted) this.imageCache.delete(key);
+        }
       }
       return index;
     } finally {
       await handle.close();
     }
+  }
+}
+
+async function verifyTranscript(
+  handle: FileHandle,
+  info: Stats,
+  file: string,
+  directory: string,
+  root: string,
+  resolved: string,
+): Promise<void> {
+  if ((await remoteSessionFile(file, directory, root)) !== resolved)
+    return fail("RESOURCE_UNAVAILABLE");
+  for (const current of [await handle.stat(), await stat(resolved)]) {
+    if (
+      current.dev !== info.dev ||
+      current.ino !== info.ino ||
+      current.birthtimeMs !== info.birthtimeMs
+    )
+      return fail("RESOURCE_UNAVAILABLE");
+    if (
+      current.size !== info.size ||
+      current.mtimeMs !== info.mtimeMs ||
+      current.ctimeMs !== info.ctimeMs
+    )
+      return fail("STATE_UNAVAILABLE");
   }
 }
 
@@ -231,6 +365,31 @@ export function completedHistory(view: HistoryView, settled: boolean): HistoryVi
         messages: view.messages.slice(0, boundary),
         prefixes: view.prefixes.slice(0, boundary),
       };
+}
+
+const simplifiedViews = new WeakMap<HistoryView, HistoryView>();
+const projectionSources = new WeakMap<HistoryView, HistoryView>();
+
+/** Apply after completedHistory: filtering must never settle an unfinished tool group. */
+export function projectHistory(view: HistoryView, mode: HistoryContentMode = "full"): HistoryView {
+  const source = projectionSources.get(view) ?? view;
+  if (mode === "full") return source;
+  const cached = simplifiedViews.get(source);
+  if (cached) return cached;
+  const projected: HistoryView = {
+    identity: digest(source.identity, mode, HISTORY_PROJECTION_VERSION),
+    messages: [],
+    prefixes: [],
+  };
+  for (const item of source.messages) {
+    if (item.role === "tool") continue;
+    const message = { ...item, position: projected.messages.length };
+    projected.prefixes.push(digest(projected.prefixes.at(-1), message));
+    projected.messages.push(message);
+  }
+  simplifiedViews.set(source, projected);
+  projectionSources.set(projected, source);
+  return projected;
 }
 
 export function historyRevision(view: HistoryView): string {
@@ -262,6 +421,16 @@ export function historyPage(
   query: HistoryQuery,
   tail: HistoryTail,
 ): HistoryReply {
+  view = projectHistory(view, query.contentMode);
+  const projection: Partial<HistoryProjection> =
+    query.contentMode === undefined
+      ? {}
+      : {
+          contentMode: query.contentMode,
+          projectionVersion: HISTORY_PROJECTION_VERSION,
+        };
+  // Completed text is the only simplified body; never expose a generating preview.
+  if (query.contentMode === "simplified") tail = EMPTY_TAIL;
   const { messages } = view;
   const { direction } = query;
   let start = direction === "latest" ? messages.length : 0;
@@ -275,11 +444,12 @@ export function historyPage(
       (direction === "before" && position <= 0) ||
       issue(view, binding, query, direction, position) !== query.cursor
     )
-      return { status: "reset_required" };
+      return { status: "reset_required", ...projection };
     start = end = direction === "after" ? position + 1 : position;
   }
   const extra = direction !== "before" && query.tailRevision !== tail.revision ? { tail } : {};
-  if (direction === "after" && start === messages.length) return { status: "unchanged", ...extra };
+  if (direction === "after" && start === messages.length)
+    return { status: "unchanged", ...projection, ...extra };
   let bytes = 0;
   // Leave room for the relay envelope, page metadata, and the optional live tail.
   const budget = MAX_FRAME_BYTES - HISTORY_TAIL_BYTES - 2_048;
@@ -294,6 +464,7 @@ export function historyPage(
   if (start === end && messages.length > 0) return fail("FRAME_TOO_LARGE");
   return {
     status: "page",
+    ...projection,
     messages: messages.slice(start, end),
     checkpoint: direction === "before" ? null : issue(view, binding, query, "after", end - 1),
     beforeCursor: start > 0 ? issue(view, binding, query, "before", start) : null,

@@ -11,6 +11,7 @@
  * 本模块刻意不 import electron / piSession：传输经 {@link SessionUiSink} 注入，
  * 协议解析与结算状态机因此可以纯测（AGENTS.md「测试」条款）。
  */
+import { randomUUID } from "node:crypto";
 import type {
   SessionId,
   SessionUiDialogMethod,
@@ -148,6 +149,7 @@ export function buildResponseRecord(id: string, answer: SessionUiAnswer): Record
 }
 
 interface Pending {
+  remoteId: string;
   method: SessionUiDialogMethod;
   options?: string[];
   request: SessionUiDialogRequest;
@@ -172,11 +174,12 @@ export class SessionUiLedger {
     return [...(this.#pending.get(sessionId)?.keys() ?? [])];
   }
 
-  listPendingRequests(sessionId: SessionId): { id: string; request: SessionUiDialogRequest }[] {
+  listPendingRequests(sessionId: SessionId) {
     const pending = this.#pending.get(sessionId);
     if (!pending) return [];
     return [...pending].map(([id, item]) => ({
       id,
+      remoteId: item.remoteId,
       request: {
         ...item.request,
         ...(item.request.options ? { options: [...item.request.options] } : {}),
@@ -219,7 +222,10 @@ export class SessionUiLedger {
     this.#disarm(pending);
     byId.delete(id);
     if (byId.size === 0) this.#pending.delete(sessionId);
-    if (!this.sink.writeLine(sessionId, buildResponseRecord(id, answer))) return false;
+    if (!this.sink.writeLine(sessionId, buildResponseRecord(id, answer))) {
+      this.sink.push({ sessionId, type: "settled", id, payload: { reason: "session" } });
+      return false;
+    }
     this.sink.push({ sessionId, type: "settled", id, payload: { reason: "answered" } });
     return true;
   }
@@ -249,6 +255,7 @@ export class SessionUiLedger {
     if (byId.has(id)) return true;
 
     byId.set(id, {
+      remoteId: `rpc_${randomUUID()}`,
       method: request.method,
       options: request.options,
       request,
@@ -308,7 +315,7 @@ export function getSessionUiLedger(): SessionUiLedger | null {
 
 export function pendingUiRequests(
   sessionId: SessionId,
-): { id: string; request: SessionUiDialogRequest }[] {
+): { id: string; remoteId: string; request: SessionUiDialogRequest }[] {
   return ledger?.listPendingRequests(sessionId) ?? [];
 }
 

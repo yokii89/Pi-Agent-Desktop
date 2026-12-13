@@ -10,6 +10,7 @@ import {
   type UpdateStatus,
 } from "../../shared/update";
 import { getMainWindow } from "../window/createMainWindow";
+import { isUpdateRestartRequested, setUpdateRestartRequested } from "../window/quitPolicy";
 import { updaterLogger } from "./updaterLogger";
 
 /** 启动静默检查的延迟：避开启动高峰，失败不打扰用户。 */
@@ -77,6 +78,12 @@ export function initUpdater(): void {
 
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
+  // electron-updater 在下载完成后监听 quit 并静默安装。先处理用户明确请求的
+  // 交互式安装，库会自行去重。此时退出确认和账号令牌保存均已结束。
+  app.once("quit", (_event, exitCode) => {
+    if (exitCode === 0 && isUpdateRestartRequested() && status.state === "downloaded")
+      autoUpdater.quitAndInstall(false, true);
+  });
 
   // 默认 logger 是 console：打包环境 GUI 无控制台，差量回退全量等关键链路日志全部丢失
   //（0.5.5→0.5.6 排障只能靠缓存目录取证）。接上文件日志（userData/updater.log），
@@ -301,8 +308,10 @@ export function installUpdate(): void {
   if (status.state !== "downloaded") {
     throw new Error("Update has not been downloaded yet");
   }
-  // isSilent=false：NSIS oneClick=false，保留安装向导；isForceRunAfter=true：装完拉起新版
-  autoUpdater.quitAndInstall(false, true);
+  // quitAndInstall 会先启动 NSIS 再尝试退出，不能在退出仍可取消时调用。
+  if (isUpdateRestartRequested()) return;
+  setUpdateRestartRequested(true);
+  app.quit();
 }
 
 /** 启动后延迟静默检查一次（docs/design/35）。用户已交互则跳过，避免覆盖进行中状态。 */

@@ -11,7 +11,7 @@ import { MAX_PROMPT_IMAGES } from "../../shared/promptImages";
 export const MAX_ATTACH_IMAGES = MAX_PROMPT_IMAGES;
 /** 长边上限（对齐 pi images.autoResize 默认 2000）。 */
 export const MAX_IMAGE_EDGE = 2000;
-/** 处理后单张字节上限（JSONL 单行 8MB 内留余量）。 */
+/** 处理后单张字节上限；历史读取预算覆盖同条消息的全部八张图片。 */
 export const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 
 /** 输入栏待发附件（composerStore 持有）。 */

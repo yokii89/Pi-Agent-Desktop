@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { app } from "electron";
 import { normalizeAccentColor } from "../../shared/accentColor";
@@ -29,6 +28,8 @@ import { normalizeTurnFileChangesHistory } from "../../shared/turnFileChanges";
 import { normalizeUiZoom } from "../../shared/uiZoom";
 import { clampWallpaperDim, normalizeWallpaperPath } from "../../shared/wallpaper";
 import { isCloseAction } from "../../shared/windowClose";
+import { readProfileObject, writeProfileObject } from "./profileFile";
+import { revokeRemoteForProjectChanges } from "./remoteStore";
 import {
   clampSessionStreamFontPx,
   DEFAULT_SETTINGS,
@@ -47,9 +48,8 @@ import {
  *   写到 `~/.pi/agent/settings.json`，职责边界保持清晰。
  */
 
-import { revokeRemoteForProjectChanges } from "./remoteStore";
-
 let cache: PideskSettings | null = null;
+let readFailed = false;
 
 /**
  * 旧版会话标题（settings.sessionTitles）只用于一次性迁移到 pi 的 session_info。
@@ -96,19 +96,42 @@ function settingsFilePath(): string {
   return path.join(app.getPath("userData"), SETTINGS_FILENAME);
 }
 
-/**
- * 读取设置（内存缓存）。文件缺失或损坏时回退默认值，
- * 不抛错——设置读失败不应阻塞应用启动。
- */
+/** 仅在首屏水合前重试。界面一旦读到默认值，不能再把它的自动回写混入恢复的配置。 */
+export function retrySettingsLoad(): boolean {
+  if (readFailed) cache = null;
+  getSettings();
+  return !readFailed;
+}
+
+/** 临时默认配置下跳过可选的记忆动作，不能让持久化失败阻止用户关窗。 */
+export function isSettingsReadOnly(): boolean {
+  return readFailed;
+}
+
+/** 读失败仍可启动，但禁止用临时默认值覆盖原文件。 */
 export function getSettings(): PideskSettings {
   if (cache) return cache;
   let loaded: Partial<PideskSettings> & { sessionTitles?: unknown } = {};
   try {
-    loaded = JSON.parse(fs.readFileSync(settingsFilePath(), "utf8")) as Partial<PideskSettings> & {
-      sessionTitles?: unknown;
-    };
+    const value = readProfileObject(settingsFilePath());
+    if (
+      value &&
+      "projects" in value &&
+      (!Array.isArray(value.projects) ||
+        value.projects.some(
+          (project) =>
+            !project ||
+            typeof project.id !== "string" ||
+            typeof project.dir !== "string" ||
+            typeof project.name !== "string",
+        ))
+    ) {
+      throw new Error("INVALID_PROJECTS");
+    }
+    loaded = value ?? {};
+    readFailed = false;
   } catch {
-    // 首次运行或文件损坏：使用默认值，下次写入时覆盖
+    readFailed = true;
   }
   const { sessionTitles: rawSessionTitles, ...settings } = loaded;
   if (rawSessionTitles !== undefined) {
@@ -189,7 +212,9 @@ export function getSettings(): PideskSettings {
 
 /** 合并更新设置并写盘（写穿；调用频率低，同步写即可）。 */
 export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
-  const next: PideskSettings = { ...getSettings(), ...patch };
+  const current = getSettings();
+  if (readFailed) throw new Error("SETTINGS_UNREADABLE");
+  const next: PideskSettings = { ...current, ...patch };
   next.projectFolders = normalizeProjectFolders(next.projectFolders, next.projects);
   next.locale = normalizeLocalePreference(next.locale);
   next.closeAction = isCloseAction(next.closeAction) ? next.closeAction : "ask";
@@ -222,14 +247,11 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   next.splashTextEn = normalizeSplashText(next.splashTextEn, DEFAULT_SPLASH_TEXT_EN);
   next.splashTextSub = normalizeSplashText(next.splashTextSub, DEFAULT_SPLASH_TEXT_SUB);
   next.splashSpeed = clampSplashSpeed(next.splashSpeed);
-  if (patch.projects !== undefined)
-    revokeRemoteForProjectChanges(getSettings().projects, next.projects);
-  const file = settingsFilePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (patch.projects !== undefined) revokeRemoteForProjectChanges(current.projects, next.projects);
   const payload = legacySessionTitlesPresent
     ? { ...next, sessionTitles: legacySessionTitles }
     : next;
-  fs.writeFileSync(file, JSON.stringify(payload, null, 2), "utf8");
+  writeProfileObject(settingsFilePath(), payload);
   // 写盘失败时保留已生效的设置，媒体协议不能读到尚未保存的新壁纸路径。
   cache = next;
   setI18nLocale(resolveLocale(next.locale, app.getLocale()));

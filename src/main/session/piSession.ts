@@ -17,6 +17,7 @@ import type {
 import { SESSION_IPC, SESSION_UI_IPC } from "../../shared/ipc";
 import { procService } from "../proc/procService";
 import { getSettings } from "../settings/settings";
+import { clearQuestionTools, observeQuestionTool } from "../view/interactionViews";
 import {
   closeSessionViews,
   ensureViewHost,
@@ -32,6 +33,7 @@ import {
 } from "./extensionUi";
 import { resolvePiCommand } from "./piLauncher";
 import { readDefaultModel } from "./piSettings";
+import { QueuedImages } from "./queuedImages";
 import {
   deferRuntimeIdleReclaim,
   getRuntimeState,
@@ -97,6 +99,7 @@ interface SessionInstance extends SessionInstanceSnapshot {
   generation: number;
   nextRequestId: number;
   pendingRequests: Map<number, PendingRequest>;
+  queuedImages: QueuedImages;
   eventBatch: PiAgentEvent[];
   eventBatchTimer: ReturnType<typeof setTimeout> | null;
   cwd: string;
@@ -218,6 +221,7 @@ function buildInstance(id: SessionId, cwd: string, sessionFile: string | null): 
     generation: 0,
     nextRequestId: 0,
     pendingRequests: new Map(),
+    queuedImages: new QueuedImages(),
     eventBatch: [],
     eventBatchTimer: null,
     cwd,
@@ -273,7 +277,9 @@ function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStr
       pending.reject(new Error("pi 进程已退出"));
     }
     inst.pendingRequests.clear();
+    inst.queuedImages.reset();
     // pi 退出 → 旁路对端关闭；只回收该会话名下打开中的视图
+    clearQuestionTools(inst.id);
     closeSessionViews(inst.id);
     // 未答的扩展对话框同样随进程结算（写不回也要撤窗）
     sessionUi().dropSession(inst.id);
@@ -544,6 +550,11 @@ function handleProtocolLine(inst: SessionInstance, line: string): void {
 
   if (typeof record.type === "string" && FORWARD_EVENT_TYPES.has(record.type)) {
     const agentEvent = parsed as PiAgentEvent;
+    observeQuestionTool(inst.id, agentEvent);
+    const outputEvent =
+      agentEvent.type === "queue_update"
+        ? { type: "queue_update" as const, ...inst.queuedImages.update(agentEvent) }
+        : agentEvent;
     // 工具/队列/压缩等扩展活动也算工作，不能仅依赖 agent_start 的到达顺序。
     deferRuntimeIdleReclaim(inst.id);
     if (agentEvent.type === "agent_start") {
@@ -563,7 +574,7 @@ function handleProtocolLine(inst: SessionInstance, line: string): void {
       // toolName 在 end 事件里可缺省：一律按 toolCallId 收口 pending bash（无则 no-op）
       procService.noteBashEnd(inst.id, agentEvent.toolCallId);
     }
-    pushAgentEvent(inst, agentEvent);
+    pushAgentEvent(inst, outputEvent);
   }
 }
 
@@ -650,7 +661,23 @@ export function promptSession(
   } = { message: text };
   if (options?.images && options.images.length > 0) fields.images = options.images;
   if (options?.streamingBehavior) fields.streamingBehavior = options.streamingBehavior;
-  return request(sessionId, "prompt", fields, options?.timeoutMs).then(parseDisposition);
+  const shadow = getLiveInstance(sessionId)?.queuedImages;
+  const pending = shadow?.beginPrompt(
+    text,
+    options?.streamingBehavior ?? "followUp",
+    fields.images,
+  );
+  return request(sessionId, "prompt", fields, options?.timeoutMs).then(
+    (data) => {
+      const disposition = parseDisposition(data);
+      if (pending) shadow?.finishPrompt(pending, disposition);
+      return disposition;
+    },
+    (error: unknown) => {
+      if (pending) shadow?.finishPrompt(pending);
+      throw error;
+    },
+  );
 }
 
 function toStringArray(value: unknown): string[] {
@@ -659,18 +686,27 @@ function toStringArray(value: unknown): string[] {
     : [];
 }
 
-/** 清空 pi 的插话 / 稍后队列并取回文本（RPC clear_queue；仅含文本，不含图片）。 */
+/** 清空 pi 队列并取回实际后缀；附上本进程保存的图片以供撤回/重排。 */
 export async function clearSessionQueue(sessionId: SessionId): Promise<PiQueuedMessages> {
-  const data = await request(sessionId, "clear_queue", {}, 5000);
-  const record = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
-  return {
-    steering: toStringArray(record.steering),
-    followUp: toStringArray(record.followUp),
-  };
+  const shadow = getLiveInstance(sessionId)?.queuedImages;
+  const clearing = shadow?.beginClear();
+  try {
+    const data = await request(sessionId, "clear_queue", {}, 5000);
+    const record = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+    const snapshot = {
+      steering: toStringArray(record.steering),
+      followUp: toStringArray(record.followUp),
+    };
+    return clearing && shadow ? shadow.finishClear(clearing, snapshot) : snapshot;
+  } catch (error) {
+    if (clearing) shadow?.cancelClear(clearing);
+    throw error;
+  }
 }
 
 /** 中断当前执行（RPC abort；pi 会在空闲后应答）。 */
 export function abortSession(sessionId: SessionId): Promise<void> {
+  clearQuestionTools(sessionId);
   sessionUi().dropSession(sessionId);
   return request(sessionId, "abort").then(() => undefined);
 }
@@ -858,6 +894,7 @@ export function disposeSession(sessionId: SessionId): void {
   inst.shuttingDown = true;
   syncRegistrySnapshot(inst);
   flushEventBatch(inst);
+  clearQuestionTools(sessionId);
   closeSessionViews(sessionId);
   // 后台进程登记保留（有意留下的服务）；只取消未决 bash 快照窗口
   procService.noteSessionDisposed(sessionId);
@@ -865,6 +902,7 @@ export function disposeSession(sessionId: SessionId): void {
     pending.reject(new Error("pi 会话已结束"));
   }
   inst.pendingRequests.clear();
+  inst.queuedImages.reset();
   // 未答的扩展对话框随会话一起结算（写回失败也无妨，渲染层必须收到撤窗通知）
   sessionUi().dropSession(sessionId);
   // 显式 dispose 也推 exit，渲染层桶状态与「进程已不在」对齐（B5）

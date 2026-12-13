@@ -112,7 +112,189 @@ function fixture(initial: Grant | null = baseGrant()) {
   };
 }
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function delayRequest(f: ReturnType<typeof fixture>, failure = false) {
+  const requested = deferred();
+  const released = deferred();
+  const fetcher = f.fetcher.getMockImplementation();
+  if (!fetcher) throw new Error("Missing fetch fixture");
+  f.fetcher.mockImplementationOnce(async (...args) => {
+    const response = await fetcher(...args);
+    requested.resolve();
+    await released.promise;
+    if (failure) throw new Error("Delayed network failure");
+    return response;
+  });
+  return { requested: requested.promise, release: released.resolve };
+}
+
 describe("desktop pairing authorization", () => {
+  it.each(["replacement", "activation", "revocation"] as const)(
+    "ignores reconciliation when the requested grant changed by %s",
+    async (change) => {
+      const local: Grant = { ...baseGrant(), state: "active", activationId: "activation-1" };
+      const f = fixture(local);
+      f.relay(null);
+      const pending = delayRequest(f);
+      const reconcile = f.pairing.reconcile(false);
+      await pending.requested;
+      const next: Grant =
+        change === "replacement"
+          ? { ...local, grantId: "replacement" }
+          : change === "activation"
+            ? { ...local, activationId: "replacement-activation" }
+            : {
+                ...local,
+                state: "revoked",
+                grantVersion: 2,
+                revokedAt: new Date(now).toISOString(),
+                revocationReason: "user_revoked",
+              };
+      f.save(next);
+      f.save.mockClear();
+      pending.release();
+      await reconcile;
+      expect(f.saved()).toEqual(next);
+      expect(f.save).not.toHaveBeenCalled();
+      if (change === "revocation") expect(f.pairing.needsRevocationSync()).toBe(true);
+    },
+  );
+
+  it.each(["reconcile", "activation"] as const)(
+    "ignores a stale %s failure after a replacement grant is persisted",
+    async (operation) => {
+      const local: Grant = { ...baseGrant(), state: "active", activationId: "activation-1" };
+      const f = fixture(local);
+      const pending = delayRequest(f, true);
+      const result =
+        operation === "reconcile"
+          ? f.pairing.reconcile(false)
+          : f.pairing.applyState({
+              grant: local,
+              claim: { ...baseClaim(), state: "activating", grant: local },
+            });
+      await pending.requested;
+      const replacement = { ...local, grantId: "replacement" };
+      f.save(replacement);
+      f.save.mockClear();
+      pending.release();
+      await expect(result).resolves.toBeUndefined();
+      expect(f.saved()).toEqual(replacement);
+      expect(f.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it("ignores a reconcile response after its connection becomes obsolete", async () => {
+    const local: Grant = { ...baseGrant(), state: "active", activationId: "activation-1" };
+    const f = fixture(local);
+    f.relay(null);
+    const pending = delayRequest(f);
+    let current = true;
+    const reconcile = f.pairing.reconcile(false, () => current);
+    await pending.requested;
+    current = false;
+    pending.release();
+    await reconcile;
+    expect(f.saved()).toEqual(local);
+    expect(f.save).not.toHaveBeenCalled();
+  });
+
+  it("does not send an obsolete reconciliation after account-token acquisition finishes", async () => {
+    const local: Grant = { ...baseGrant(), state: "active", activationId: "activation-1" };
+    const f = fixture(local);
+    const entered = deferred();
+    const resumed = deferred();
+    f.pairing.client.v2.account.token = async () => {
+      entered.resolve();
+      await resumed.promise;
+      return "account-token";
+    };
+    let current = true;
+    const result = f.pairing.reconcile(false, () => current);
+    await entered.promise;
+    current = false;
+    resumed.resolve();
+    await result;
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.saved()).toEqual(local);
+    expect(f.save).not.toHaveBeenCalled();
+  });
+  it("does not apply obsolete state or revoke a prepared grant on an obsolete startup", async () => {
+    const f = fixture();
+    await f.pairing.applyState({ grant: null, claim: null }, () => false);
+    await f.pairing.reconcile(true, () => false);
+    expect(f.save).not.toHaveBeenCalled();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.pairing.claim).toEqual(baseClaim());
+  });
+
+  it.each(["replacement", "pause"] as const)(
+    "ignores a mismatched activation acknowledgment after %s",
+    async (change) => {
+      const local = baseGrant();
+      const f = fixture(local);
+      const claim: ClaimStatus = {
+        ...baseClaim(),
+        state: "activating",
+        grant: { ...local, activationId: "activation-1" },
+      };
+      f.ack({ ...local, state: "active", activationId: "mismatched" });
+      const pending = delayRequest(f);
+      let current = true;
+      const applying = f.pairing.applyState({ grant: local, claim }, () => current);
+      await pending.requested;
+      const expected: Grant = { ...local, state: "active", activationId: "activation-1" };
+      if (change === "replacement") {
+        expected.grantId = "replacement";
+        f.save(expected);
+      } else current = false;
+      f.save.mockClear();
+      pending.release();
+      await applying;
+      expect(f.saved()).toEqual(expected);
+      expect(f.save).not.toHaveBeenCalled();
+      expect(f.pairing.revocationPending).toBe(false);
+    },
+  );
+
+  it("keeps a replacement revocation pending when a pushed state acknowledges an older grant", async () => {
+    const local: Grant = {
+      ...baseGrant(),
+      state: "revoked",
+      grantVersion: 2,
+      revokedAt: new Date(now).toISOString(),
+      revocationReason: "user_revoked",
+    };
+    const f = fixture(local);
+    await f.pairing.applyState({ grant: { ...local, grantId: "old-grant" }, claim: null });
+    expect(f.pairing.needsRevocationSync()).toBe(true);
+    await f.pairing.applyState({ grant: local, claim: null });
+    expect(f.pairing.needsRevocationSync()).toBe(false);
+    f.save({ ...local, grantId: "replacement" });
+    expect(f.pairing.needsRevocationSync()).toBe(true);
+  });
+
+  it("does not mark a replacement revoked grant as synchronized by an old revoke response", async () => {
+    const f = fixture({ ...baseGrant(), state: "active", activationId: "activation-1" });
+    const pending = delayRequest(f);
+    const revoking = f.pairing.revoke();
+    await pending.requested;
+    const revokedGrant = f.saved();
+    if (!revokedGrant) throw new Error("Missing revoked grant");
+    f.save({ ...revokedGrant, grantId: "replacement" });
+    pending.release();
+    await revoking;
+    expect(f.pairing.needsRevocationSync()).toBe(true);
+    expect(f.pairing.revocationPending).toBe(true);
+  });
+
   it("rejects approval of a different claim than the one the desktop user confirmed", async () => {
     const f = fixture(null);
     f.claim({ ...baseClaim(), claimId: "new-claim", deviceId: "other-phone" });

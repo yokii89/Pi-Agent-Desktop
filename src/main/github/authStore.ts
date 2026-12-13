@@ -1,7 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
 import { app, safeStorage } from "electron";
 import type { GitHubProfile } from "../../shared/github";
+import { readProfileObject, writeProfileObject } from "../settings/profileFile";
 
 /**
  * GitHub 凭据与同步指针落盘（docs/design/36 §4）。
@@ -39,9 +39,10 @@ function readFile(): GitHubAuthFile {
   if (cache) return cache;
   let loaded: Partial<GitHubAuthFile> = {};
   try {
-    loaded = JSON.parse(fs.readFileSync(authFilePath(), "utf8")) as Partial<GitHubAuthFile>;
+    loaded = readProfileObject(authFilePath()) ?? {};
   } catch {
-    // 首次或损坏：走空档案
+    // 临时被占用时不缓存空档案，下次读取重新尝试。
+    return EMPTY;
   }
   cache = {
     encryptedToken: typeof loaded.encryptedToken === "string" ? loaded.encryptedToken : null,
@@ -65,10 +66,8 @@ function readFile(): GitHubAuthFile {
 }
 
 function writeFile(next: GitHubAuthFile): void {
+  writeProfileObject(authFilePath(), next);
   cache = next;
-  const file = authFilePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(next, null, 2), "utf8");
 }
 
 /** 读取档案与同步指针（不含 token）。 */

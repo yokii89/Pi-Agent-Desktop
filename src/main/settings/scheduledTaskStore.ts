@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import path from "node:path";
 import { app } from "electron";
+import { t } from "../../shared/i18n";
 import {
   normalizeScheduleRule,
   SCHEDULER_RUNS_KEEP_PER_TASK,
@@ -9,6 +9,7 @@ import {
   type ScheduledTask,
   type SchedulerSnapshot,
 } from "../../shared/scheduler";
+import { readProfileObject, writeProfileObject } from "./profileFile";
 
 /**
  * 定时任务落盘（userData/scheduled-tasks.json）。
@@ -16,12 +17,12 @@ import {
  * 禁止业务代码散落 fs.writeFile。不并入 settings.json——任务与运行台账写入频率
  * 远高于用户设置，混进去会让每次触发都重写整份设置文件。
  *
- * 损坏处理与 settings.ts 同策略：读失败/字段非法时回退并丢弃坏条目（console.warn），
- * 下次保存即覆盖，不让调度器因脏文件拒启动。
+ * 只有文件缺失才按空任务表初始化。临时读失败时不允许把空表写回磁盘。
  */
 
 const SCHEDULED_TASKS_FILENAME = "scheduled-tasks.json";
 const FILE_VERSION = 1;
+let readFailed = false;
 
 interface ScheduledTasksFile {
   version: number;
@@ -149,13 +150,18 @@ export function trimScheduledRuns(runs: ScheduledRunRecord[]): ScheduledRunRecor
 
 /** 读取快照；文件缺失或损坏时返回空表，不抛错（调度器启动不应被脏文件阻塞）。 */
 export function loadScheduledTasks(): SchedulerSnapshot {
-  let parsed: ScheduledTasksFile | null = null;
+  let parsed: Record<string, unknown> | null;
   try {
-    parsed = JSON.parse(fs.readFileSync(filePath(), "utf8")) as ScheduledTasksFile;
+    parsed = readProfileObject(filePath());
+    readFailed = false;
+    if (!parsed) return { tasks: [], runs: [] };
+    if (
+      !Array.isArray(parsed.tasks) ||
+      (parsed.version !== undefined && parsed.version !== FILE_VERSION)
+    )
+      throw new Error("INVALID_SCHEDULE");
   } catch {
-    return { tasks: [], runs: [] };
-  }
-  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.tasks)) {
+    readFailed = true;
     return { tasks: [], runs: [] };
   }
   const tasks: ScheduledTask[] = [];
@@ -174,14 +180,18 @@ export function loadScheduledTasks(): SchedulerSnapshot {
   return { tasks, runs: trimScheduledRuns(runs) };
 }
 
+/** 读不到既有任务时，禁止创建无法持久化的新任务或把旧任务误报为空。 */
+export function assertScheduledTasksReadable(): void {
+  if (readFailed) throw new Error(t("settings.schedule.unreadable"));
+}
+
 /** 写穿保存（调用频率为「每次触发/增删改」，同步写即可，与 settings.ts 同策略）。 */
 export function saveScheduledTasks(snapshot: SchedulerSnapshot): void {
-  const file = filePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  assertScheduledTasksReadable();
   const payload: ScheduledTasksFile = {
     version: FILE_VERSION,
     tasks: snapshot.tasks,
     runs: trimScheduledRuns(snapshot.runs),
   };
-  fs.writeFileSync(file, JSON.stringify(payload, null, 2), "utf8");
+  writeProfileObject(filePath(), payload);
 }

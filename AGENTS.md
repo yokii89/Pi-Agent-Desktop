@@ -14,6 +14,8 @@
 
 远程用量优化以相邻 `Pi-Mobile/docs/14-relay-usage-optimization.md` 为契约：稳定 WSS 下通过 pairing_state 接收配对状态，不定时查询 /state；通过协商后的连接内重新认证更新 5 分钟短期凭证。手机正文只同步已完成并保存的消息/工具批次，状态通知独立；桌面本地实时渲染沿用现有规则。JSONL 仍是权威历史，工具组完成边界可从历史重建，失败/中断/退出结算后保留已保存结果。共享协议与主进程 Vitest 覆盖通知分类、完成边界、重复事件和续期/暂停竞态；不增加依赖或测试框架。
 
+远程对话简化遵循相邻 `Pi-Mobile/docs/17-conversation-simplification.md`：内容模式与投影版本成对确认，分页/订阅/通知使用同一可见投影；纯工具落盘不触发简化正文或目录刷新，元数据分支切换需按可见历史复核。显式模式的旧历史入口也绑定游标身份，缺省完整模式保留旧游标。会话配置仅返回脱敏模型标签和有限思考档位；存活配置按运行实例与保存元数据缓存，配置/启动/退出事件失效并最多 30 秒兜底，未落盘新会话共用刷新规则；不因列表读取启动冷会话。
+
 ## 项目概述
 
 PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户端，基于 Electron + React + TypeScript。
@@ -112,7 +114,7 @@ node_modules 解析**的包（当前为 `electron-updater` / `node-pty` / `ws`�
 - `mermaid`（devDep，渲染层构建期打包）：会话区 / 文件面板 / ExtensionView 的 ` ```mermaid ` 围栏出图。**只能经 `src/renderer/utils/mermaidLoader.ts` 动态 `import()`**（同 GSAP 条款）——它自带 60+ 个按图表类型切分的惰性 chunk（含 elk 布局引擎），静态引入会把它们全部塞进主 bundle。**不写 `manualChunks` 规则**：mermaid 内部已是动态 import，强行归组反而废掉惰性分块。CSP 无需放宽（`securityLevel: "strict"` 下生产策略实测可跑）。
 - `@codemirror/*` + `@lezer/highlight` + `@codemirror/lang-*`（devDep，渲染层构建期打包）：右侧「文件」面板的统一源码视图（docs/design/141、142）。首次打开源码时加载内核及所需语法，读写切换只重配同一个 `EditorView`。**只能经 `src/renderer/editor/codeEditor.ts` 动态 `import()`**（同 GSAP / mermaid 条款），语言包各自按需拆分。高亮配色只允许 `tokens.css` 的 `--syn-*`，主题差异不改代码。
 
-多模态图片附件**零新依赖**：解码/缩放用浏览器 `createImageBitmap` + `canvas`，不引入 sharp / jimp 等图像库。
+多模态图片附件**零新依赖**：桌面解码/缩放用浏览器 `createImageBitmap` + `canvas`，不引入 sharp / jimp 等图像库。手机图片＋文字提示词使用相邻 Pi-Mobile/AGENTS.md 登记的 Expo 图片选择、处理与临时文件清理模块，仅进入 Android 原生应用；远程分块传输与 pi images 适配复用现有协议及 Vitest，不增加桌面主进程或 Worker 依赖。
 
 ## Phosphor Icons 使用规范
 

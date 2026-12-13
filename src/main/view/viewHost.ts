@@ -54,6 +54,7 @@ import {
 import { showSystemToast } from "../notification/toastService";
 import { getSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
+import { acceptLocalViewEvent, removeInteractionView, updateInteractionView } from "./interactionViews";
 import {
   applyPatch,
   buildOpenedPayload,
@@ -243,21 +244,31 @@ function push(message: ExtensionViewPush): void {
   getMainWindow()?.webContents.send(VIEW_IPC.output, message);
 }
 
-function sendEnvelope(conn: ViewConnection, envelope: Omit<ViewEnvelope, "v">): void {
-  if (conn.socket.destroyed) return;
+function sendEnvelope(conn: ViewConnection, envelope: Omit<ViewEnvelope, "v">): boolean {
+  if (conn.socket.destroyed || !conn.socket.writable) return false;
   const frame = `${JSON.stringify({ v: VIEW_PROTOCOL_VERSION, ...envelope })}\n`;
   if (
     conn.socket.writableLength + Buffer.byteLength(frame, "utf8") >
     SOCKET_WRITE_HIGH_WATER_BYTES
   ) {
     conn.socket.destroy();
-    return;
+    return false;
   }
   try {
     conn.socket.write(frame);
+    return true;
   } catch {
     conn.socket.destroy();
+    return false;
   }
+}
+
+function syncInteraction(view: OpenView, conn: ViewConnection): void {
+  if (!conn.authenticated || conn.role === "worker" || !conn.sessionId || conn.sessionId !== view.sessionId) return;
+  updateInteractionView(view, (event) => {
+    if (views.get(view.id) !== view || connections.get(conn.id) !== conn) return false;
+    return deliverViewEvent(view, conn, event);
+  });
 }
 
 function sendError(conn: ViewConnection, id: string, message: string, code: ViewErrorCode): void {
@@ -376,8 +387,11 @@ function destroyView(
   view: OpenView,
   reason?: ViewClosedReason | string,
   notifyClient = true,
+  result?: ViewClosePayload["result"],
 ): void {
+  if (views.get(view.id) !== view) return;
   clearViewTimeout(view);
+  removeInteractionView(view.id, result);
   views.delete(view.id);
   clearContribution(view);
   const conn = connections.get(view.connectionId);
@@ -619,6 +633,7 @@ async function handleOpen(conn: ViewConnection, id: string, payload: unknown): P
   }
   if (slot) conn.slotViews.set(slot, id);
   registerContribution(view);
+  syncInteraction(view, conn);
 
   push({
     type: "open",
@@ -685,6 +700,7 @@ function handleUpdate(conn: ViewConnection, id: string, payload: unknown): void 
     message.contributionKey = view.contributionKey;
   }
 
+  syncInteraction(view, conn);
   push(message);
 }
 
@@ -744,13 +760,14 @@ function handlePatch(conn: ViewConnection, id: string, payload: unknown): void {
   if (view.contributionKey) {
     message.contributionKey = view.contributionKey;
   }
+  syncInteraction(view, conn);
   push(message);
 }
 
-function handleClose(conn: ViewConnection, id: string, _payload: unknown): void {
+function handleClose(conn: ViewConnection, id: string, payload?: ViewClosePayload): void {
   const view = views.get(id);
   if (!view || view.connectionId !== conn.id) return;
-  destroyView(view, undefined, false);
+  destroyView(view, undefined, false, payload?.result);
 }
 
 function handleEnvelope(conn: ViewConnection, line: string): void {
@@ -1100,7 +1117,6 @@ export function reportViewLayout(viewId: string, width: unknown, height?: unknow
   sendEnvelope(conn, { id: viewId, type: "layout", payload });
 }
 
-/** 渲染层用户事件 → 对应连接上的 Client；dismiss 会同步销毁视图。 */
 /** Resolve diagnostics against the live authenticated owner, never renderer-supplied PIDs or paths. */
 export function getBashJobContext(
   viewId: string,
@@ -1125,19 +1141,19 @@ export function getBashJobContext(
   return { sessionId: view.sessionId, job };
 }
 
+/** 渲染层用户事件 → 对应连接上的 Client；dismiss 会同步销毁视图。 */
 export function sendViewEvent(viewId: string, event: ViewEvent): void {
   const view = views.get(viewId);
   if (!view) return;
   const conn = connections.get(view.connectionId);
-  if (!conn?.authenticated) return;
+  if (!conn?.authenticated || !acceptLocalViewEvent(viewId, event)) return;
+  deliverViewEvent(view, conn, event);
+}
 
-  if (event.type === "dismiss") {
-    // 用户显式关闭：先 dismiss 事件，再 closed（reason: user）并销毁
-    sendEnvelope(conn, { id: viewId, type: "event", payload: event });
-    destroyView(view, "user", true);
-    return;
-  }
-  sendEnvelope(conn, { id: viewId, type: "event", payload: event });
+function deliverViewEvent(view: OpenView, conn: ViewConnection, event: ViewEvent): boolean {
+  const sent = sendEnvelope(conn, { id: view.id, type: "event", payload: event });
+  if (event.type === "dismiss") destroyView(view, "user", true);
+  return sent;
 }
 
 /**
@@ -1161,7 +1177,7 @@ export function closeSessionViews(
 /** SDK 弹窗与 RPC extension_ui_request 分属两个通道，自动回收必须同时保护。 */
 export function hasSessionModal(sessionId: string): boolean {
   for (const view of views.values()) {
-    if (view.sessionId === sessionId && view.placement === "modal") return true;
+    if (view.sessionId === sessionId && (view.placement === "modal" || (view.placement === "widget" && view.placementHint?.floating))) return true;
   }
   return false;
 }

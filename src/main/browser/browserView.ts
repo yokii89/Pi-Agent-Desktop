@@ -104,7 +104,7 @@ function invalidateBrowserOperations(): void {
   switchVersion += 1;
   for (const cancel of reviewReloads) cancel();
 }
-let viewportWidth: number | null = getSettings().browserViewportWidth;
+let viewportWidth: number | null | undefined;
 /**
  * 面板宿主区域最近一次 bounds（渲染层 RO / 显隐同步）。
  * 各页面实例共用同一宿主区，新建/切换实例时直接沿用，避免新实例
@@ -531,7 +531,11 @@ function recordRecentUrl(url: string): void {
     { url, at: Date.now() },
     ...settings.browserRecentUrls.filter((item) => item.url !== url),
   ].slice(0, MAX_RECENT_URLS);
-  updateSettings({ browserRecentUrls: next });
+  try {
+    updateSettings({ browserRecentUrls: next });
+  } catch {
+    // 设置只读时仍需继续处理本次导航和选中页的切换。
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -570,6 +574,8 @@ function applyBoundsFor(entry: BrowserInstance): void {
     return;
   }
   const dipBounds = rendererBoundsToDip(bounds, win.webContents.getZoomFactor());
+  // 首次显示才读取，避免在启动重试设置文件之前缓存兜底宽度。
+  if (viewportWidth === undefined) viewportWidth = getSettings().browserViewportWidth;
   // 响应式视口（P1-4）：按预设宽度收缩视图，余下区域透出面板底色
   const width =
     viewportWidth !== null ? Math.min(Math.round(viewportWidth), dipBounds.width) : dipBounds.width;

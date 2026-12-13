@@ -1,7 +1,9 @@
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { HISTORY_IMAGE_BYTES } from "../../shared/remote/images";
 import {
   projectRemoteMessages,
   REMOTE_HISTORY_BYTES,
@@ -93,6 +95,60 @@ describe("remote history projection", () => {
     expect(messages.map((m) => m.id)).toEqual(["m_0_0", "m_0_6000", "m_0_12000"]);
     expect(messages.map((m) => m.state)).toEqual(["done", "done", "running"]);
   });
+  it("projects images only on the first user text chunk and preserves pure image messages", () => {
+    const data = Buffer.from("historical image").toString("base64");
+    const image = { type: "image", mimeType: "image/png", data };
+    const description = {
+      id: createHash("sha256").update(Buffer.from(data, "base64")).digest("hex"),
+      mimeType: "image/png",
+      bytes: 16,
+    };
+    const projected = projectRemoteMessages([
+      { role: "user", content: [{ type: "text", text: "x".repeat(12_001) }, image] },
+      { role: "user", content: [image] },
+      { role: "toolResult", content: [image] },
+      { role: "assistant", content: [image] },
+    ]);
+    expect(projected).toHaveLength(4);
+    expect(projected[0].images).toEqual([description]);
+    expect(projected.slice(1, 3).every((item) => item.images === undefined)).toBe(true);
+    expect(projected[3]).toMatchObject({ text: "", images: [description], role: "user" });
+    expect(JSON.stringify(projected)).not.toContain(data);
+  });
+
+  it("omits malformed image payloads, unsupported MIME and noncanonical base64", () => {
+    for (const data of ["a", "!!!!", "YQ=", "YQ===", "YR==", "YQ==\n", "AA=A", ""]) {
+      expect(
+        projectRemoteMessages([
+          { role: "user", content: [{ type: "image", mimeType: "image/png", data }] },
+        ]),
+      ).toEqual([]);
+    }
+    expect(
+      projectRemoteMessages([
+        { role: "user", content: [{ type: "image", mimeType: "image/svg+xml", data: "YQ==" }] },
+      ]),
+    ).toEqual([]);
+    expect(
+      projectRemoteMessages([
+        {
+          role: "user",
+          content: [
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: Buffer.alloc(HISTORY_IMAGE_BYTES + 1).toString("base64"),
+            },
+          ],
+        },
+      ]),
+    ).toEqual([]);
+    const image = { type: "image", mimeType: "image/webp", data: "YQ==" };
+    expect(
+      projectRemoteMessages([{ role: "user", content: Array(9).fill(image) }])[0].images,
+    ).toHaveLength(8);
+  });
+
   it("ignores malformed records and whitespace-only content", () => {
     expect(
       projectRemoteMessages([
@@ -148,9 +204,30 @@ describe("remote history filesystem boundary", () => {
   });
   it("rejects oversized histories before loading their text", async () => {
     const f = await fixture();
-    await writeFile(f.file, Buffer.alloc(REMOTE_HISTORY_BYTES + 1, 32));
+    await writeFile(f.file, "");
+    await truncate(f.file, REMOTE_HISTORY_BYTES + 1);
     await expect(readRemoteHistory(f.file, f.dir, f.root)).rejects.toThrow("RESOURCE_UNAVAILABLE");
   });
+  it("streams a valid history larger than the former 2 MiB budget", async () => {
+    const f = await fixture();
+    const image = {
+      type: "image",
+      mimeType: "image/jpeg",
+      data: Buffer.alloc(2 * 1024 * 1024, 7).toString("base64"),
+    };
+    await writeFile(
+      f.file,
+      `${line({ role: "user", content: [image, { type: "text", text: "large image" }] })}\n`,
+    );
+    const messages = await readRemoteHistory(f.file, f.dir, f.root);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      text: "large image",
+      images: [{ bytes: 2 * 1024 * 1024 }],
+    });
+    expect(JSON.stringify(messages).length).toBeLessThan(512);
+  });
+
   it("keeps the newest bounded history", async () => {
     const f = await fixture();
     await writeFile(

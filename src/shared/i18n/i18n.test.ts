@@ -18,7 +18,7 @@ describe("i18n", () => {
     const t = createTranslate(catalog, "en-US");
     expect(t("common.ok")).toBe("OK");
     expect(t("settings.general.language")).toBe("Language");
-    expect(t("session.fileEdits.many", { count: 3 })).toBe("Changed 3 files this turn");
+    expect(t("session.fileEdits.many", { count: 3 })).toBe("Detected changes to 3 files this turn");
   });
 
   it("缺 key 回退 key 本身；缺参数保留占位", () => {

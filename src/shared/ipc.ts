@@ -1110,10 +1110,15 @@ export type QueueIntent = "steer" | "followUp";
 /** prompt 受理结果：started=开新一轮；queued=已排队；handled=扩展命令/输入处理器消费。 */
 export type PromptDisposition = "started" | "queued" | "handled";
 
-/** pi 队列全量快照（`queue_update` / `clear_queue` 的数据体；只含文本）。 */
+/** pi 队列全量快照；主进程可按位置补充本进程已知的图片，不推测 pi 外部来源。 */
 export interface PiQueuedMessages {
   steering: string[];
   followUp: string[];
+  /** 与正文数组位置一一对应；null 表示没有已知图片。仅驻内存。 */
+  imagePayloads?: {
+    steering: (PiImageContent[] | null)[];
+    followUp: (PiImageContent[] | null)[];
+  };
 }
 
 export interface SessionPromptRequest extends SessionProcessRequest {
@@ -1265,7 +1270,7 @@ export type PiAgentEvent =
    */
   | { type: "agent_settled"; aborted?: boolean }
   /** 插话 / 稍后队列变化；两个字段都是当前队列的**全量**快照。 */
-  | { type: "queue_update"; steering: string[]; followUp: string[] }
+  | ({ type: "queue_update" } & PiQueuedMessages)
   /**
    * 会话档位变化（扩展调用 setThinkingLevel、切模型被 pi clamp 等）：
    * PiDesk 自己发起的设置也走这里，渲染层据此对账芯片。

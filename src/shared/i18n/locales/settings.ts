@@ -2,6 +2,27 @@ import { defineMessages } from "../types";
 
 export const settingsMessages = defineMessages({
   "settings.title": { "zh-CN": "设置", "en-US": "Settings" },
+  "settings.profile.unreadable": {
+    "zh-CN": "无法读取 PiDesk 设置。原文件已保留。",
+    "en-US": "PiDesk could not read your settings. The original file is unchanged.",
+  },
+  "settings.profile.preserve": {
+    "zh-CN":
+      "请检查 {dir} 中的 settings.json 文件和读取权限后重试。如果继续，本次将使用默认设置，不会保存对这些设置的更改。",
+    "en-US":
+      "Check settings.json in {dir} and its read permissions, then retry. If you continue, PiDesk will use the defaults for this session and will not save changes to these settings.",
+  },
+  "settings.profile.continue": { "zh-CN": "临时使用默认设置", "en-US": "Use defaults for now" },
+  "settings.schedule.unreadable": {
+    "zh-CN": "无法读取定时任务。请检查 scheduled-tasks.json 文件和读取权限后重启 PiDesk。",
+    "en-US":
+      "Could not load scheduled tasks. Check scheduled-tasks.json and its read permissions, then restart PiDesk.",
+  },
+  "settings.modelRegistry.unreadable": {
+    "zh-CN": "无法读取模型凭据。请检查 credentials.json 文件和读取权限后重试。",
+    "en-US":
+      "Could not load model credentials. Check credentials.json and its read permissions, then retry.",
+  },
   "settings.close": { "zh-CN": "关闭设置", "en-US": "Close settings" },
   "settings.searchPlaceholder": {
     "zh-CN": "搜索设置",

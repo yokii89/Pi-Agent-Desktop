@@ -43,6 +43,7 @@ import {
   onRuntimeActivity,
 } from "../session/runtimeCoordinator";
 import {
+  assertScheduledTasksReadable,
   loadScheduledTasks,
   saveScheduledTasks,
   trimScheduledRuns,
@@ -331,6 +332,7 @@ function handleResume(): void {
 
 /** 当前快照（设置页概览等只读场景）。 */
 export function getSchedulerSnapshot(): SchedulerSnapshot {
+  assertScheduledTasksReadable();
   return snapshot;
 }
 
@@ -345,6 +347,7 @@ function assertTargetsExist(cwd: string, sessionFile: string | null): void {
 }
 
 export function createScheduledTask(raw: unknown): ScheduledTask {
+  assertScheduledTasksReadable();
   const input = sanitizeSchedulerTaskInput(raw);
   if (snapshot.tasks.length >= SCHEDULER_TASK_LIMIT) {
     throw new Error(`定时任务最多 ${SCHEDULER_TASK_LIMIT} 个，请先删除部分任务`);

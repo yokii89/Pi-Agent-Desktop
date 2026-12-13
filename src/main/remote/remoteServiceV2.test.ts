@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionPushMessage } from "../../shared/ipc";
-import { type Grant, RELAY_FEATURES } from "../../shared/remote";
+import { ControlError, type Grant, LIMITS, RELAY_FEATURES } from "../../shared/remote";
+import { loadRemoteCredential } from "../settings/remoteStore";
 
 const fixture = vi.hoisted(() => ({
   owner: `account-v1-${"a".repeat(64)}`,
@@ -41,7 +42,7 @@ vi.mock("../settings/remoteEnrollmentStore", () => ({
   clearRemoteEnrollmentDraft: vi.fn(),
 }));
 vi.mock("../settings/remoteStore", () => ({
-  loadRemoteCredential: () => ({
+  loadRemoteCredential: vi.fn(() => ({
     version: 1,
     controlVersion: 2,
     accountId: fixture.owner,
@@ -50,7 +51,7 @@ vi.mock("../settings/remoteStore", () => ({
     desktopId: fixture.desktop,
     desktopCredential: "d".repeat(43),
     expiresAt: "2099-01-01T00:00:00Z",
-  }),
+  })),
   loadRemoteGrant: () => fixture.grant,
   saveRemoteGrant: (grant: Grant) => {
     fixture.grant = grant;
@@ -168,11 +169,10 @@ beforeEach(() => {
 });
 afterEach(() => {
   service.dispose();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-async function connected() {
-  await service.setAccount({ relayOrigin: "https://relay.example" });
-  const socket = FakeSocket.instances[0];
+function authenticateSocket(socket: FakeSocket) {
   socket.onopen?.();
   socket.receive({
     controlVersion: 2,
@@ -193,6 +193,11 @@ async function connected() {
       accessExpiresAt: new Date(Date.now() + 300_000).toISOString(),
     },
   });
+}
+async function connected() {
+  await service.setAccount({ relayOrigin: "https://relay.example" });
+  const socket = FakeSocket.instances[FakeSocket.instances.length - 1];
+  authenticateSocket(socket);
   await vi.waitFor(() => expect(service.snapshot().connected).toBe(true));
   return socket;
 }
@@ -241,7 +246,184 @@ function pendingAccountLookup() {
   };
 }
 
+function controlErrorOnce(code: string) {
+  vi.mocked(fetch).mockImplementationOnce(async (_url, init) =>
+    Response.json(
+      {
+        controlVersion: 2,
+        requestId: new Headers(init?.headers).get("X-Request-Id"),
+        serverTime: new Date().toISOString(),
+        error: { code, message: code, retryable: true },
+      },
+      { status: code === "RATE_LIMITED" ? 429 : 503 },
+    ),
+  );
+}
+
+function pendingControlResponse(suffix: string, data: unknown) {
+  let complete!: () => void;
+  const response = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  let requested = false;
+  const original = vi.mocked(fetch).getMockImplementation();
+  if (!original) throw new Error("Missing fetch fixture");
+  vi.mocked(fetch).mockImplementation(async (...args) => {
+    if (!String(args[0]).endsWith(suffix)) return original(...args);
+    requested = true;
+    await response;
+    return Response.json({
+      controlVersion: 2,
+      requestId: new Headers(args[1]?.headers).get("X-Request-Id"),
+      serverTime: new Date().toISOString(),
+      data,
+    });
+  });
+  return { wait: () => vi.waitFor(() => expect(requested).toBe(true)), complete };
+}
+
 describe("desktop v2 service", () => {
+  it.each(["NETWORK_UNCERTAIN", "AUTH_NETWORK_ERROR", "STATE_UNAVAILABLE", "RATE_LIMITED"])(
+    "automatically restores a cold start after temporary %s",
+    async (code) => {
+      vi.useFakeTimers();
+      controlErrorOnce(code);
+      await service.start();
+      expect(service.snapshot()).toMatchObject({ connectionState: "disconnected", error: code });
+      expect(FakeSocket.instances).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(LIMITS.pollMs);
+      expect(FakeSocket.instances).toHaveLength(1);
+      authenticateSocket(FakeSocket.instances[0]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.snapshot()).toMatchObject({ connected: true, error: null });
+    },
+  );
+  it.each(["missing", "corrupted"] as const)(
+    "does not retry a %s persisted desktop credential",
+    async (state) => {
+      vi.useFakeTimers();
+      if (state === "missing") vi.mocked(loadRemoteCredential).mockReturnValueOnce(null);
+      else
+        vi.mocked(loadRemoteCredential).mockImplementationOnce(() => {
+          throw new ControlError("STATE_UNAVAILABLE");
+        });
+      await service.start();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(FakeSocket.instances).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+  it("cancels a pending cold-start retry when paused", async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("Network unavailable"));
+    await service.start();
+    expect(vi.getTimerCount()).toBe(1);
+    service.stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(FakeSocket.instances).toHaveLength(0);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(service.snapshot().connectionState).toBe("paused");
+  });
+  it("uses bounded exponential delays for repeated account restoration failures", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    vi.mocked(fetch).mockRejectedValue(new Error("Network unavailable"));
+    await service.start();
+    let elapsed = 0;
+    for (let attempt = 0; attempt < 9; attempt++) {
+      const delay =
+        attempt === 0 ? LIMITS.pollMs : Math.min(60_000, LIMITS.pollMs * 2 ** Math.min(attempt, 5));
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(fetch).toHaveBeenCalledTimes(attempt + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      elapsed += delay;
+      expect(fetch).toHaveBeenCalledTimes(attempt + 2);
+    }
+    expect(elapsed).toBeGreaterThan(60_000);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.mocked(Math.random).mockRestore();
+  });
+  it.each(["ACCOUNT_AUTH_REQUIRED", "AUTH_STORE_INVALID", "AUTH_EXPIRED"])(
+    "does not automatically sign in after %s",
+    async (code) => {
+      vi.useFakeTimers();
+      controlErrorOnce(code);
+      await service.start();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(FakeSocket.instances).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(service.snapshot().connectionState).toBe("paused");
+    },
+  );
+  it.each(["pause", "reset", "replacement", "socket"] as const)(
+    "ignores a delayed reconciliation after %s",
+    async (change) => {
+      const pending = pendingControlResponse("/reconcile", { grant: null });
+      await service.start();
+      const oldSocket = FakeSocket.instances[0];
+      authenticateSocket(oldSocket);
+      await pending.wait();
+      const original = fixture.grant;
+      if (!original) throw new Error("Missing grant");
+      if (change === "pause") service.stop();
+      else if (change === "reset") await service.resetEnrollment(true);
+      else if (change === "socket") oldSocket.close();
+      else fixture.grant = { ...original, grantId: "replacement" };
+      const expected = fixture.grant;
+      pending.complete();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(fixture.grant).toEqual(expected);
+      expect(service.snapshot().connected).toBe(change === "replacement");
+      expect(service.snapshot().error).toBeNull();
+    },
+  );
+  it.each(["pause", "socket", "replacement"] as const)(
+    "ignores a delayed activation mismatch after %s",
+    async (change) => {
+      const socket = await connected();
+      const active = fixture.grant;
+      if (!active) throw new Error("Missing grant");
+      fixture.grant = { ...active, state: "prepared", activationId: null };
+      const pending = pendingControlResponse("/activation-ack", {
+        state: "active",
+        grant: { ...active, activationId: "wrong-activation" },
+      });
+      socket.receive({
+        controlVersion: 2,
+        type: "pairing_state",
+        deliverySequence: 1,
+        state: {
+          revision: 1,
+          grant: active,
+          claim: {
+            invitationId: "invitation",
+            claimId: "claim",
+            deviceId: "phone",
+            state: "activating",
+            deviceName: "Phone",
+            confirmationCode: "12345678",
+            expiresAt: active.activationExpiresAt,
+            grant: active,
+          },
+        },
+      });
+      await pending.wait();
+      if (change === "pause") service.stop();
+      else if (change === "socket") socket.close();
+      else fixture.grant = { ...active, grantId: "replacement" };
+      const expected = fixture.grant;
+      pending.complete();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(fixture.grant).toEqual(expected);
+      expect(service.snapshot().error).toBeNull();
+      if (change === "replacement") expect(socket.close).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
     "ignores account restoration completing after pause (reconnect: %s)",
     async (reconnect) => {

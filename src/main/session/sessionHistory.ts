@@ -28,6 +28,9 @@ interface SessionMeta {
   header: SessionHeader | null;
   firstUserMessage: string | null;
   latestUserMessage: string | null;
+  conversationActivity: string | null;
+  branchActivity: string | null;
+  leafId: string | null;
   sessionName: string | null;
   viewOwner: ViewSessionOwner | null;
   configuration: RemoteSessionConfiguration;
@@ -48,6 +51,9 @@ const EMPTY_META: SessionMeta = {
   header: null,
   firstUserMessage: null,
   latestUserMessage: null,
+  conversationActivity: null,
+  branchActivity: null,
+  leafId: null,
   sessionName: null,
   viewOwner: null,
   configuration: {},
@@ -79,7 +85,9 @@ export async function getSessionMeta(file: string, signal?: AbortSignal): Promis
 
   try {
     if (cached && stat.size > cached.size && stat.size >= cached.scannedBytes) {
-      const scan = await scanSessionFile(file, cached.scannedBytes, signal);
+      const scan = await scanSessionFile(file, cached.scannedBytes, signal, {
+        previousLeafId: cached.leafId,
+      });
       const next: MetaCacheEntry = {
         mtimeMs: stat.mtimeMs,
         size: stat.size,
@@ -88,6 +96,9 @@ export async function getSessionMeta(file: string, signal?: AbortSignal): Promis
         latestUserMessage: scan.latestUserMessage.found
           ? scan.latestUserMessage.value
           : cached.latestUserMessage,
+        conversationActivity: scan.conversationActivity ?? cached.conversationActivity,
+        branchActivity: scan.branchActivity ?? cached.branchActivity,
+        leafId: scan.leafId,
         sessionName: scan.sessionName.found ? scan.sessionName.value : cached.sessionName,
         viewOwner: scan.viewOwner ?? cached.viewOwner,
         configuration: { ...cached.configuration, ...scan.configuration },
@@ -105,6 +116,9 @@ export async function getSessionMeta(file: string, signal?: AbortSignal): Promis
       header: scan.header,
       firstUserMessage: scan.firstUserMessage,
       latestUserMessage: scan.latestUserMessage.value,
+      conversationActivity: scan.conversationActivity,
+      branchActivity: scan.branchActivity,
+      leafId: scan.leafId,
       sessionName: scan.sessionName.found ? scan.sessionName.value : null,
       viewOwner: scan.viewOwner,
       configuration: scan.configuration,

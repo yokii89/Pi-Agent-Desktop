@@ -8,6 +8,8 @@ import {
   record,
 } from "./contract";
 
+import { type HistoryProjection, parseHistoryProjection } from "./history";
+
 export const RELAY_FEATURE_HEADER = "X-PiDesk-Relay-Features";
 export const RELAY_FEATURES = [
   "state-push-v1",
@@ -63,16 +65,17 @@ export function requireRelayFeatures(value: unknown): void {
 }
 
 export type HistoryNotice =
-  | { kind: "history_committed"; revision: string }
+  | ({ kind: "history_committed"; revision: string } & Partial<HistoryProjection>)
   | { kind: "status_changed"; changes: ("projects" | "sessions")[] };
 
 export function parseHistoryNotice(value: unknown): HistoryNotice {
   const r = record(value);
   if (r.kind === "history_committed") {
-    exact(r, ["kind", "revision"]);
+    const projection = parseHistoryProjection(r);
+    exact(r, ["kind", "revision", ...(projection ? ["contentMode", "projectionVersion"] : [])]);
     if (typeof r.revision !== "string" || !r.revision || r.revision.length > 128)
       fail("INVALID_FRAME");
-    return { kind: r.kind, revision: r.revision };
+    return { kind: r.kind, revision: r.revision, ...projection };
   }
   exact(r, ["kind", "changes"]);
   if (r.kind !== "status_changed" || !Array.isArray(r.changes) || r.changes.length > 2)

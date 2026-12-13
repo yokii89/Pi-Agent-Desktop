@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ALL_SCOPES,
   type ClaimStatus,
@@ -14,6 +15,9 @@ import {
   sameAuthorization,
 } from "../../shared/remote";
 
+type IsCurrent = () => boolean;
+const alwaysCurrent: IsCurrent = () => true;
+
 export interface DesktopGrantStore {
   read(): Grant | null;
   save(grant: Grant): void;
@@ -23,7 +27,7 @@ export class DesktopPairing {
   claim: ClaimStatus | null = null;
   qr: PairingQr | null = null;
   revocationPending = false;
-  private syncedRevocationVersion: number | null = null;
+  private syncedRevocation: Grant | null = null;
   constructor(
     readonly client: ControlClient,
     private readonly store: DesktopGrantStore,
@@ -37,23 +41,31 @@ export class DesktopPairing {
   }
   needsRevocationSync(): boolean {
     const grant = this.grant;
-    return grant?.state === "revoked" && this.syncedRevocationVersion !== grant.grantVersion;
+    return grant?.state === "revoked" && !isDeepStrictEqual(this.syncedRevocation, grant);
   }
   private markRevocationSynced(): void {
     const grant = this.grant;
-    this.syncedRevocationVersion = grant?.state === "revoked" ? grant.grantVersion : null;
+    this.syncedRevocation = grant?.state === "revoked" ? structuredClone(grant) : null;
   }
   private async call<T>(
     path: string,
     body: Record<string, unknown> | null,
     parse: (v: unknown) => T,
+    isCurrent: IsCurrent = alwaysCurrent,
   ): Promise<T> {
+    if (!isCurrent()) fail("DESKTOP_OFFLINE");
+    const access = await this.access();
+    if (!isCurrent()) fail("DESKTOP_OFFLINE");
     return this.client.request(
       body === null ? "GET" : "POST",
       path,
-      await this.access(),
+      access,
       body,
       parse,
+      undefined,
+      async () => {
+        if (!isCurrent()) fail("DESKTOP_OFFLINE");
+      },
     );
   }
   async invite(): Promise<PairingQr> {
@@ -75,7 +87,11 @@ export class DesktopPairing {
     });
     await this.applyState(state);
   }
-  async applyState(state: { grant: Grant | null; claim: ClaimStatus | null }): Promise<void> {
+  async applyState(
+    state: { grant: Grant | null; claim: ClaimStatus | null },
+    isCurrent: IsCurrent = alwaysCurrent,
+  ): Promise<void> {
+    if (!isCurrent()) return;
     this.claim = state.claim;
     if (state.claim || (this.qr && this.client.now() >= Date.parse(this.qr.expiresAt)))
       this.qr = null;
@@ -84,8 +100,10 @@ export class DesktopPairing {
       local?.state === "revoked" &&
       state.grant?.grantId === local.grantId &&
       state.grant.state !== "revoked"
-    )
-      await this.revoke();
+    ) {
+      await this.revoke(isCurrent);
+      return;
+    }
     if (
       local?.state === "prepared" &&
       !state.claim &&
@@ -99,10 +117,16 @@ export class DesktopPairing {
       local.state !== "revoked"
     )
       this.store.save(revoked(local, this.client.now(), "relay_revoked"));
-    if (this.claim?.state === "activating") await this.activate(this.claim);
     const current = this.grant;
-    if (current?.state === "revoked" && (!state.grant || state.grant.state === "revoked"))
+    if (
+      current?.state === "revoked" &&
+      (!state.grant ||
+        (state.grant.state === "revoked" &&
+          state.grant.grantId === current.grantId &&
+          state.grant.grantVersion >= current.grantVersion))
+    )
       this.markRevocationSynced();
+    if (this.claim?.state === "activating") await this.activate(this.claim, isCurrent);
   }
   async approve(claimId: string): Promise<void> {
     const claim = this.claim;
@@ -158,7 +182,8 @@ export class DesktopPairing {
     this.claim = await this.call(`/claims/${this.claim.claimId}/reject`, {}, parseClaim);
     this.qr = null;
   }
-  private async activate(claim: ClaimStatus): Promise<void> {
+  private async activate(claim: ClaimStatus, isCurrent: IsCurrent): Promise<void> {
+    if (!isCurrent()) return;
     const remote = claim.grant;
     let local = this.grant;
     if (
@@ -179,6 +204,8 @@ export class DesktopPairing {
       local = { ...local, state: "active", activationId: remote.activationId };
       this.store.save(local);
     }
+    const activated = structuredClone(local);
+    const activationCurrent = () => isCurrent() && isDeepStrictEqual(this.grant, activated);
     const confirmed = await this.call(
       "/activation-ack",
       {
@@ -191,22 +218,40 @@ export class DesktopPairing {
         if (r.state !== "active") fail("STATE_UNAVAILABLE");
         return parseGrant(r.grant);
       },
-    );
+      activationCurrent,
+    ).catch((cause: unknown) => {
+      if (activationCurrent()) throw cause;
+      return null;
+    });
+    if (!activationCurrent() || !confirmed) return;
     if (!sameAuthorization(local, confirmed) || confirmed.activationId !== local.activationId) {
       this.store.save(revoked(local, this.client.now(), "activation_mismatch"));
       this.revocationPending = true;
       fail("DEVICE_REVOKED");
     }
   }
-  async reconcile(startup: boolean): Promise<void> {
+  async reconcile(startup: boolean, isCurrent: IsCurrent = alwaysCurrent): Promise<void> {
+    if (!isCurrent()) return;
     const local = this.grant;
     // An interrupted prepared grant never survives a desktop process restart.
     if (startup && local?.state === "prepared")
       this.store.save(revoked(local, this.client.now(), "desktop_restart"));
-    const remote = await this.call("/reconcile", { grant: this.grant, startup }, (v) => {
-      const r = exact(v, ["grant"]);
-      return r.grant === null ? null : parseGrant(r.grant);
+    // Bind the reply to the complete persisted grant, including its activation and state.
+    const requested = structuredClone(this.grant);
+    const reconciliationCurrent = () => isCurrent() && isDeepStrictEqual(this.grant, requested);
+    const remote = await this.call(
+      "/reconcile",
+      { grant: requested, startup },
+      (v) => {
+        const r = exact(v, ["grant"]);
+        return r.grant === null ? null : parseGrant(r.grant);
+      },
+      reconciliationCurrent,
+    ).catch((cause: unknown) => {
+      if (reconciliationCurrent()) throw cause;
+      return null;
     });
+    if (!reconciliationCurrent()) return;
     const current = this.grant;
     if (
       current &&
@@ -219,19 +264,25 @@ export class DesktopPairing {
       this.markRevocationSynced();
     this.revocationPending = false;
   }
-  async revoke(): Promise<void> {
+  async revoke(isCurrent: IsCurrent = alwaysCurrent): Promise<void> {
+    if (!isCurrent()) return;
     const local = this.grant;
     if (!local) return;
     const next = revoked(local, this.client.now(), "user_revoked");
     this.store.save(next);
     this.revocationPending = true;
     this.qr = null;
+    const revocationCurrent = () => isCurrent() && isDeepStrictEqual(this.grant, next);
     await this.call(
       `/devices/${next.deviceId}/revoke`,
       { grantId: next.grantId, grantVersion: next.grantVersion },
       (v) => exact(v, ["grant"]),
-    );
+      revocationCurrent,
+    ).catch((cause: unknown) => {
+      if (revocationCurrent()) throw cause;
+    });
+    if (!revocationCurrent()) return;
     this.revocationPending = false;
-    this.syncedRevocationVersion = next.grantVersion;
+    this.syncedRevocation = structuredClone(next);
   }
 }

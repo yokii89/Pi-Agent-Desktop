@@ -48,6 +48,8 @@ nsis:
   # helper 的双语文案按 UTF-16 传递；预览与正式安装器必须使用同一 Unicode 模式。
   unicode: true
   oneClick: false
+  # 保留 userData 整个目录，包括 Electron 解密本机登录凭据所需的 Local State。
+  deleteAppDataOnUninstall: false
   allowToChangeInstallationDirectory: true
   artifactName: PiDesk-Setup-${version}.${ext}
   # MUI 完成页生命周期需要侧栏位图输入；SHOW 回调隐藏图控件，正文使用全幅布局。

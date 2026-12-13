@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ALL_SCOPES,
+  ControlError,
   type Grant,
   type HistoryQuery,
   type HistoryRecord,
   LIMITS,
   type ProjectAccess,
+  parseHistoryNotice,
   parseHistoryReply,
   READ_SCOPES,
   type RoutingContext,
@@ -130,6 +132,903 @@ function fixture(
     historyReads: () => historyReads,
   };
 }
+
+describe("remote image bridge", () => {
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMioAAAAASUVORK5CYII=";
+  const upload = (sessionId = "allowed-session", uploadId = "upload-1") =>
+    frame("sessions.images.upload", {
+      sessionId,
+      uploadId,
+      mimeType: "image/png",
+      length: png.length,
+      offset: 0,
+      data: png,
+    });
+  async function uploadId(f: ReturnType<typeof fixture>): Promise<string> {
+    const result = await f.bridge.request(f.context(), upload());
+    return (result as { data: { image: { id: string } } }).data.image.id;
+  }
+  it("uses existing send/read scopes and verifies actual session/project access", async () => {
+    const readOnly = fixture();
+    await expect(readOnly.bridge.request(readOnly.context(), upload())).rejects.toThrow(
+      "FORBIDDEN",
+    );
+    await expect(
+      readOnly.bridge.request(
+        readOnly.context(),
+        frame("sessions.images.capabilities", {
+          sessionId: "allowed-session",
+        }),
+      ),
+    ).rejects.toThrow("FORBIDDEN");
+    const f = fixture(ALL_SCOPES);
+    await expect(
+      f.bridge.request(
+        f.context(),
+        frame("sessions.images.capabilities", {
+          sessionId: "allowed-session",
+        }),
+      ),
+    ).resolves.toMatchObject({
+      data: {
+        version: 1,
+        maxImages: 8,
+        maxImageBytes: 524288,
+        maxTotalBytes: 4194304,
+        chunkChars: 32768,
+      },
+    });
+    await expect(f.bridge.request(f.context(), upload("private-session"))).rejects.toThrow(
+      "RESOURCE_UNAVAILABLE",
+    );
+    await expect(f.bridge.request({ ...f.context(), grantVersion: 2 }, upload())).rejects.toThrow(
+      "DEVICE_REVOKED",
+    );
+    f.revoke();
+    await expect(f.bridge.request(f.context(), upload())).rejects.toThrow("DEVICE_REVOKED");
+  });
+  it("passes images and empty text to pi, while retries survive upload expiration without resending", async () => {
+    const send = vi.fn(async () => ({ disposition: "started" }));
+    const f = fixture(ALL_SCOPES, { send });
+    const imageId = await uploadId(f);
+    const request = frame("sessions.send", {
+      operationId: "image-send",
+      sessionId: "allowed-session",
+      text: "",
+      images: [imageId],
+    });
+    await expect(f.bridge.request(f.context(), request)).resolves.toMatchObject({
+      status: "completed",
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith(sessions[0], "", [
+      { type: "image", mimeType: "image/png", data: png },
+    ]);
+    f.expire(300_001);
+    const refreshed = { ...f.context(), accessExpiresAt: new Date(now + 600_000).toISOString() };
+    await expect(f.bridge.request(refreshed, request)).resolves.toMatchObject({
+      status: "completed",
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(
+      f.bridge.request(
+        refreshed,
+        frame("sessions.send", {
+          operationId: "image-send-next",
+          sessionId: "allowed-session",
+          text: "",
+          images: [imageId],
+        }),
+      ),
+    ).resolves.toMatchObject({ status: "failed", error: { code: "IMAGE_UNAVAILABLE" } });
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(
+      f.bridge.request(
+        refreshed,
+        frame("sessions.send", {
+          ...request.payload,
+          images: ["a".repeat(64)],
+        }),
+      ),
+    ).rejects.toThrow("IDEMPOTENCY_CONFLICT");
+  });
+  it("shares the existing in-flight operation ledger for simultaneous image send retries", async () => {
+    let complete!: () => void;
+    const send = vi.fn(
+      () =>
+        new Promise<{ disposition: string }>((resolve) => {
+          complete = () => resolve({ disposition: "started" });
+        }),
+    );
+    const f = fixture(ALL_SCOPES, { send });
+    const imageId = await uploadId(f);
+    const request = frame("sessions.send", {
+      operationId: "image-flight",
+      sessionId: "allowed-session",
+      text: "describe",
+      images: [imageId],
+    });
+    const first = f.bridge.request(f.context(), request);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const retry = f.bridge.request(f.context(), request);
+    complete();
+    await expect(first).resolves.toMatchObject({ status: "completed" });
+    await expect(retry).resolves.toMatchObject({ status: "completed" });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("rejects cross-session references and clear discards uploads", async () => {
+    const send = vi.fn(async () => ({ disposition: "started" }));
+    const f = fixture(ALL_SCOPES, {
+      send,
+      sessions: async () => [
+        sessions[0],
+        {
+          ...sessions[0],
+          id: "other-session",
+        },
+      ],
+    });
+    const imageId = await uploadId(f);
+    await expect(
+      f.bridge.request(
+        f.context(),
+        frame("sessions.send", {
+          operationId: "cross-session",
+          sessionId: "other-session",
+          text: "",
+          images: [imageId],
+        }),
+      ),
+    ).resolves.toMatchObject({ status: "failed", error: { code: "IMAGE_UNAVAILABLE" } });
+    f.bridge.clear();
+    await expect(
+      f.bridge.request(
+        f.context(),
+        frame("sessions.send", {
+          operationId: "cleared-image",
+          sessionId: "allowed-session",
+          text: "",
+          images: [imageId],
+        }),
+      ),
+    ).resolves.toMatchObject({ status: "failed", error: { code: "IMAGE_UNAVAILABLE" } });
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("keeps the original two-argument text send and rejects empty text without images", async () => {
+    const send = vi.fn(async () => ({ disposition: "started" }));
+    const f = fixture(ALL_SCOPES, { send });
+    await f.bridge.request(
+      f.context(),
+      frame("sessions.send", {
+        operationId: "text-only",
+        sessionId: "allowed-session",
+        text: "hello",
+      }),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith(sessions[0], "hello");
+    for (const extra of [{}, { images: [] }])
+      await expect(
+        f.bridge.request(
+          f.context(),
+          frame("sessions.send", {
+            operationId: "empty",
+            sessionId: "allowed-session",
+            text: "",
+            ...extra,
+          }),
+        ),
+      ).rejects.toThrow();
+  });
+  it("checks read permissions both before and after asynchronous source reads", async () => {
+    const imageId = "a".repeat(64);
+    const image = vi.fn(async () => ({
+      image: { id: imageId, mimeType: "image/png" as const, bytes: 1 },
+      offset: 0,
+      data: "AA==",
+      nextOffset: null,
+    }));
+    const f = fixture(READ_SCOPES, { image });
+    const request = frame("sessions.images.read", {
+      sessionId: "allowed-session",
+      imageId,
+      offset: 0,
+    });
+    await expect(f.bridge.request(f.context(), request)).resolves.toMatchObject({
+      data: { image: { id: imageId }, data: "AA==", nextOffset: null },
+    });
+    expect(image).toHaveBeenCalledExactlyOnceWith(sessions[0], imageId, 0);
+    image.mockImplementationOnce(async () => {
+      f.revoke();
+      return {
+        image: { id: imageId, mimeType: "image/png", bytes: 1 },
+        offset: 0,
+        data: "AA==",
+        nextOffset: null,
+      };
+    });
+    await expect(f.bridge.request(f.context(), request)).rejects.toThrow("DEVICE_REVOKED");
+    const denied = fixture(["sessions.send"], { image });
+    await expect(denied.bridge.request(denied.context(), request)).rejects.toThrow("FORBIDDEN");
+    const allowed = fixture(READ_SCOPES, { image });
+    await expect(
+      allowed.bridge.request(
+        allowed.context(),
+        frame("sessions.images.read", {
+          ...request.payload,
+          sessionId: "private-session",
+        }),
+      ),
+    ).rejects.toThrow("RESOURCE_UNAVAILABLE");
+    expect(image).toHaveBeenCalledTimes(2);
+  });
+  it("does not restore an awaited upload or return an awaited read after clear", async () => {
+    let resolveSessions!: (value: RemoteSession[]) => void;
+    const f = fixture(ALL_SCOPES, {
+      sessions: () =>
+        new Promise((resolve) => {
+          resolveSessions = resolve;
+        }),
+    });
+    const pending = f.bridge.request(f.context(), upload());
+    await vi.waitFor(() => expect(resolveSessions).toBeDefined());
+    f.bridge.clear();
+    resolveSessions([sessions[0]]);
+    await expect(pending).rejects.toThrow("AUTH_EXPIRED");
+    let resolveImage!: (value: {
+      image: { id: string; mimeType: "image/png"; bytes: number };
+      offset: number;
+      data: string;
+      nextOffset: null;
+    }) => void;
+    const reader = fixture(READ_SCOPES, {
+      image: () =>
+        new Promise((resolve) => {
+          resolveImage = resolve;
+        }),
+    });
+    const read = reader.bridge.request(
+      reader.context(),
+      frame("sessions.images.read", {
+        sessionId: "allowed-session",
+        imageId: "a".repeat(64),
+        offset: 0,
+      }),
+    );
+    await vi.waitFor(() => expect(resolveImage).toBeDefined());
+    reader.bridge.clear();
+    resolveImage({
+      image: { id: "a".repeat(64), mimeType: "image/png", bytes: 1 },
+      offset: 0,
+      data: "AA==",
+      nextOffset: null,
+    });
+    await expect(read).rejects.toThrow("AUTH_EXPIRED");
+  });
+  it("does not execute a send if authorization changes inside the operation boundary", async () => {
+    const send = vi.fn(async () => ({ disposition: "started" }));
+    const f = fixture(ALL_SCOPES, { send });
+    const imageId = await uploadId(f);
+    const execute = f.operations.execute.bind(f.operations);
+    vi.spyOn(f.operations, "execute").mockImplementationOnce(async (...args) => {
+      f.revoke();
+      return execute(...args);
+    });
+    await expect(
+      f.bridge.request(
+        f.context(),
+        frame("sessions.send", {
+          operationId: "revoked-action",
+          sessionId: "allowed-session",
+          text: "",
+          images: [imageId],
+        }),
+      ),
+    ).rejects.toThrow("DEVICE_REVOKED");
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("history content projections", () => {
+  const simplified = { contentMode: "simplified", projectionVersion: 1 };
+  const full = { contentMode: "full", projectionVersion: 1 };
+  const subscribe = (projection: Record<string, unknown> = {}) =>
+    frame("sessions.subscribe", { sessionId: "allowed-session", ...projection });
+
+  it.each(["metadata", "history fallback"])(
+    "notifies a catalog-only simplified watch for visible replies via %s",
+    async (kind) => {
+      let updatedAt = 0;
+      let status: RemoteSession["status"] = "idle";
+      let revision = "initial";
+      const records: HistoryRecord[] = [];
+      const history = vi.fn(async () => ({
+        view: { identity: "file", messages: [...records], prefixes: records.map((r) => r.id) },
+        tail: { revision: "empty", messages: [] },
+      }));
+      const conversationRevision = vi.fn(async () => revision);
+      const f = fixture(READ_SCOPES, {
+        sessions: async () => [{ ...sessions[0], updatedAt, status }],
+        history,
+        ...(kind === "metadata" ? { conversationRevision } : {}),
+      });
+      const list = () =>
+        f.bridge.request(
+          f.context(),
+          frame("sessions.list", {
+            projectId: null,
+            cursor: null,
+            limit: 50,
+            ...simplified,
+          }),
+        );
+      await list();
+      expect(f.bridge.isViewing("allowed-session")).toBe(false);
+      const send = vi.fn();
+      await f.bridge.tick(send);
+      send.mockClear();
+      const appendTool = () => {
+        records.push({
+          id: `tool-${updatedAt}`,
+          position: records.length,
+          role: "tool",
+          text: "private",
+          state: "done",
+        });
+        updatedAt++;
+      };
+      appendTool();
+      f.expire(5_001);
+      await list();
+      await f.bridge.tick(send);
+      expect(send).not.toHaveBeenCalled();
+      records.push({
+        id: "answer",
+        position: records.length,
+        role: "assistant",
+        text: "Finished",
+        state: "done",
+      });
+      revision = "visible-reply";
+      updatedAt++;
+      await f.bridge.tick(send);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][1]).toMatchObject({
+        sessionId: "overview",
+        payload: { kind: "status_changed", changes: ["sessions"] },
+      });
+      send.mockClear();
+      appendTool();
+      await f.bridge.request(f.context(), frame("projects.list"));
+      await f.bridge.tick(send);
+      expect(send).not.toHaveBeenCalled();
+      for (const next of ["running", "waiting", "idle"] as const) {
+        status = next;
+        await f.bridge.tick(send);
+      }
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(send.mock.calls.every((call) => call[1].sessionId === "overview")).toBe(true);
+      if (kind === "metadata") {
+        expect(conversationRevision).toHaveBeenCalled();
+        expect(history).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(
+    ["metadata", "history fallback", "lease history"].flatMap((kind) =>
+      ["control", "scanner"].map((errorType) => ({ kind, errorType })),
+    ),
+  )(
+    "retains a simplified watch and lease after a transient $kind read failure ($errorType)",
+    async ({ kind, errorType }) => {
+      const records: HistoryRecord[] = [];
+      let revision = "initial";
+      const history = vi.fn(async () => ({
+        view: { identity: "file", messages: [...records], prefixes: records.map((r) => r.id) },
+        tail: { revision: "empty", messages: [] },
+      }));
+      const conversationRevision = vi.fn(async () => revision);
+      const f = fixture(READ_SCOPES, {
+        history,
+        ...(kind === "history fallback" ? {} : { conversationRevision }),
+      });
+      await f.bridge.request(f.context(), subscribe(simplified));
+      const send = vi.fn();
+      await f.bridge.tick(send);
+      send.mockClear();
+      const error =
+        errorType === "control"
+          ? new ControlError("STATE_UNAVAILABLE")
+          : new Error("STATE_UNAVAILABLE");
+      if (kind === "metadata") conversationRevision.mockRejectedValueOnce(error);
+      else history.mockRejectedValueOnce(error);
+      await f.bridge.tick(send);
+      expect(send).not.toHaveBeenCalled();
+      expect(f.bridge.isViewing("allowed-session")).toBe(true);
+
+      records.push({
+        id: "answer-after-retry",
+        position: 0,
+        role: "assistant",
+        text: "The next completed reply is still delivered",
+        state: "done",
+      });
+      revision = "completed";
+      await f.bridge.tick(send);
+      expect(send.mock.calls.map((call) => call[1].sessionId)).toEqual([
+        "overview",
+        "allowed-session",
+      ]);
+      expect(send.mock.calls[1][1].payload).toMatchObject({
+        kind: "history_committed",
+        ...simplified,
+      });
+      send.mockClear();
+      f.revoke();
+      await f.bridge.tick(send);
+      expect(send).not.toHaveBeenCalled();
+      expect(f.bridge.isViewing("allowed-session")).toBe(false);
+    },
+  );
+
+  it.each(["mode", "connection", "clear", "revoked"])(
+    "discards awaited catalog metadata after %s changes",
+    async (change) => {
+      const conversationRevision = vi.fn(async () => "initial");
+      const f = fixture(READ_SCOPES, { conversationRevision });
+      const list = (projection: Record<string, unknown>, generation = 1) =>
+        f.bridge.request(
+          f.context(generation),
+          frame("sessions.list", {
+            projectId: null,
+            cursor: null,
+            limit: 50,
+            ...projection,
+          }),
+        );
+      await list(simplified);
+      await f.bridge.tick(() => {});
+      let resolve!: (value: string) => void;
+      conversationRevision.mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      );
+      const send = vi.fn();
+      const pending = f.bridge.tick(send);
+      await vi.waitFor(() => expect(resolve).toBeDefined());
+      if (change === "mode") await list(full);
+      else if (change === "connection") await list(simplified, 2);
+      else if (change === "clear") f.bridge.clear();
+      else f.revoke();
+      resolve("new-visible-reply");
+      await pending;
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it("emits 100 full tool batches, no simplified tool notices or catalog refreshes, then one AI notice", async () => {
+    const records: HistoryRecord[] = [];
+    let updatedAt = 0;
+    const source: Partial<ReadOnlySource> = {
+      sessions: async () => [{ ...sessions[0], updatedAt }],
+      history: async () => ({
+        view: { identity: "file", messages: [...records], prefixes: records.map((r) => r.id) },
+        tail: { revision: "empty", messages: [] },
+      }),
+    };
+    const complete = fixture(READ_SCOPES, source);
+    const simple = fixture(READ_SCOPES, source);
+    expect(await complete.bridge.request(complete.context(), subscribe(full))).toMatchObject({
+      data: { ...full, epoch: "process-epoch", sequence: 0, expiresAt: expect.any(String) },
+    });
+    expect(await simple.bridge.request(simple.context(), subscribe(simplified))).toMatchObject({
+      data: simplified,
+    });
+    const fullSend = vi.fn();
+    const simpleSend = vi.fn();
+    await complete.bridge.tick(fullSend);
+    await simple.bridge.tick(simpleSend);
+    fullSend.mockClear();
+    simpleSend.mockClear();
+    // Ordinary requests must retain the last explicit overview mode.
+    await simple.bridge.request(simple.context(), frame("projects.list"));
+    for (let batch = 0; batch < 100; batch++) {
+      records.push({
+        id: `tool-${batch}`,
+        position: batch,
+        role: "tool",
+        text: "x".repeat(1024),
+        state: "done",
+      });
+      updatedAt++;
+      complete.expire(60);
+      simple.expire(60);
+      await complete.bridge.tick(fullSend);
+      await simple.bridge.tick(simpleSend);
+    }
+    const notices = (send: ReturnType<typeof vi.fn>) =>
+      send.mock.calls
+        .map((call) => call[1])
+        .filter((event) => event.payload.kind === "history_committed");
+    expect(notices(fullSend)).toHaveLength(100);
+    expect(simpleSend).not.toHaveBeenCalled();
+    expect(notices(fullSend).every((event) => event.payload.contentMode === "full")).toBe(true);
+    records.push({
+      id: "answer",
+      position: 100,
+      role: "assistant",
+      text: "Finished",
+      state: "done",
+    });
+    await complete.bridge.tick(fullSend);
+    await simple.bridge.tick(simpleSend);
+    expect(notices(fullSend)).toHaveLength(101);
+    expect(notices(simpleSend)).toHaveLength(1);
+    expect(notices(simpleSend)[0].payload).toMatchObject({
+      kind: "history_committed",
+      ...simplified,
+    });
+    const query = {
+      sessionId: "allowed-session",
+      direction: "latest",
+      cursor: null,
+      limit: 50,
+      tailRevision: "empty",
+      ...simplified,
+    };
+    expect(
+      await simple.bridge.request(simple.context(), frame("sessions.history.sync", query)),
+    ).toMatchObject({
+      data: { messages: [{ id: "answer", position: 0, text: "Finished" }], ...simplified },
+    });
+  });
+
+  it("filters the old history route and source.messages fallback with a stable visible fingerprint", async () => {
+    let messages: RemoteMessage[] = [...transcript];
+    const f = fixture(READ_SCOPES, { messages: async () => [...messages] });
+    await f.bridge.request(f.context(), subscribe(simplified));
+    const send = vi.fn();
+    await f.bridge.tick(send);
+    const initialNotice = send.mock.calls.at(-1)?.[1].payload;
+    expect(parseHistoryNotice(initialNotice)).toMatchObject({
+      kind: "history_committed",
+      ...simplified,
+    });
+    expect(initialNotice.revision).toMatch(/^[0-9a-f]{64}$/);
+    send.mockClear();
+    messages = [
+      ...messages,
+      { id: "tool", role: "tool", text: "secret", state: "done" },
+      { id: "preview", role: "assistant", text: "generating", state: "running" },
+    ];
+    await f.bridge.tick(send);
+    expect(send).not.toHaveBeenCalled();
+    const reply = await f.bridge.request(
+      f.context(),
+      frame("sessions.history", {
+        sessionId: "allowed-session",
+        cursor: null,
+        limit: 50,
+        ...simplified,
+      }),
+    );
+    expect(reply).toMatchObject({
+      data: { messages: transcript, nextCursor: null, ...simplified },
+    });
+    expect(JSON.stringify(reply)).not.toContain("secret");
+    messages = [...messages, { id: "final", role: "assistant", text: "done", state: "done" }];
+    await f.bridge.tick(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    const legacy = await f.bridge.request(
+      f.context(),
+      frame("sessions.history", {
+        sessionId: "allowed-session",
+        cursor: null,
+        limit: 50,
+      }),
+    );
+    expect(legacy).toMatchObject({ data: { messages, nextCursor: null } });
+    expect((legacy as { data: object }).data).not.toHaveProperty("contentMode");
+  });
+
+  it.each([false, true])(
+    "binds explicit legacy history cursors to the view, session and grant (completed source=%s)",
+    async (completed) => {
+      const messages: RemoteMessage[] = [
+        { id: "user", role: "user", text: "Inspect", state: "done" },
+        ...Array.from(
+          { length: 53 },
+          (_, i): RemoteMessage => ({
+            id: `tool-${i}`,
+            role: "tool",
+            text: "private",
+            state: "done",
+          }),
+        ),
+        { id: "answer", role: "assistant", text: "Finished", state: "done" },
+      ];
+      const source: Partial<ReadOnlySource> = {
+        sessions: async () => [sessions[0], { ...sessions[0], id: "second" }],
+        messages: async () => [...messages],
+        ...(completed
+          ? {
+              history: async () => ({
+                view: {
+                  identity: "file",
+                  messages: messages.map((message, position) => ({
+                    ...message,
+                    position,
+                    state: "done" as const,
+                  })),
+                  prefixes: messages.map((message) => JSON.stringify(message)),
+                },
+                tail: { revision: "empty", messages: [] },
+              }),
+            }
+          : {}),
+      };
+      const f = fixture(READ_SCOPES, source);
+      const read = (
+        projection: Record<string, unknown>,
+        cursor: string | null,
+        sessionId = "allowed-session",
+      ) =>
+        f.bridge.request(
+          f.context(),
+          frame("sessions.history", { sessionId, cursor, limit: 1, ...projection }),
+        );
+      const fullPage = (await read(full, null)) as { data: { nextCursor: string } };
+      const simplePage = (await read(simplified, null)) as { data: { nextCursor: string } };
+      expect(fullPage.data.nextCursor).toMatch(/^p1\.1\./);
+      expect(simplePage.data.nextCursor).not.toBe(fullPage.data.nextCursor);
+      await expect(read(simplified, fullPage.data.nextCursor)).rejects.toThrow("INVALID_CURSOR");
+      await expect(read(full, simplePage.data.nextCursor)).rejects.toThrow("INVALID_CURSOR");
+      await expect(read(simplified, "50")).rejects.toThrow("INVALID_CURSOR");
+      await expect(read(simplified, simplePage.data.nextCursor, "second")).rejects.toThrow(
+        "INVALID_CURSOR",
+      );
+      const other = fixture(READ_SCOPES, source, "other-phone");
+      await expect(
+        other.bridge.request(
+          other.context(),
+          frame("sessions.history", {
+            sessionId: "allowed-session",
+            cursor: simplePage.data.nextCursor,
+            limit: 1,
+            ...simplified,
+          }),
+        ),
+      ).rejects.toThrow("INVALID_CURSOR");
+      expect(await read(simplified, simplePage.data.nextCursor)).toMatchObject({
+        data: { messages: [{ id: "answer", role: "assistant" }], nextCursor: null },
+      });
+      // Default full requests retain the existing numeric offset contract.
+      expect(await read({}, "54")).toMatchObject({ data: { messages: [{ id: "answer" }] } });
+      messages[0] = { ...messages[0], text: "Rewritten" };
+      await expect(read(simplified, simplePage.data.nextCursor)).rejects.toThrow("INVALID_CURSOR");
+    },
+  );
+
+  it("uses the completed history source for the old route as well as incremental synchronization", async () => {
+    const f = fixture(READ_SCOPES, {
+      history: async () => ({
+        view: {
+          identity: "file",
+          messages: [
+            { id: "tool", position: 0, role: "tool", text: "secret", state: "done" },
+            { id: "answer", position: 1, role: "assistant", text: "visible", state: "done" },
+          ],
+          prefixes: ["tool", "answer"],
+        },
+        tail: { revision: "empty", messages: [] },
+      }),
+      messages: async () => {
+        throw new Error("must use completed source");
+      },
+    });
+    expect(
+      await f.bridge.request(
+        f.context(),
+        frame("sessions.history", {
+          sessionId: "allowed-session",
+          cursor: null,
+          limit: 50,
+          ...simplified,
+        }),
+      ),
+    ).toMatchObject({ data: { messages: [{ id: "answer", position: 0 }], ...simplified } });
+  });
+
+  it("ignores update-time ordering while retaining real catalog, project and interaction changes", async () => {
+    let catalog = [sessions[0], { ...sessions[0], id: "second", updatedAt: 1 }];
+    let configuredProjects = [...projects];
+    let pending: Awaited<ReturnType<ReadOnlySource["interactions"]>> = [];
+    const f = fixture([...READ_SCOPES, "interactions.read"], {
+      sessions: async () => catalog,
+      projects: () => configuredProjects,
+      interactions: async () => pending,
+    });
+    const list = () =>
+      f.bridge.request(
+        f.context(),
+        frame("sessions.list", {
+          projectId: null,
+          cursor: null,
+          limit: 50,
+          ...simplified,
+        }),
+      );
+    expect(await list()).toMatchObject({ data: simplified });
+    const send = vi.fn();
+    await f.bridge.tick(send);
+    send.mockClear();
+    catalog = [...catalog].reverse().map((s) => ({ ...s, updatedAt: s.updatedAt + 10 }));
+    f.expire(5_001);
+    await f.bridge.request(f.context(), frame("interactions.list"));
+    await f.bridge.tick(send);
+    expect(send).not.toHaveBeenCalled();
+    catalog = catalog.map((s) => ({ ...s, status: "waiting" }));
+    await f.bridge.tick(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    pending = [
+      {
+        id: "question",
+        sessionId: "allowed-session",
+        projectId: "allowed",
+        kind: "confirm",
+        title: "Continue?",
+        description: "",
+      },
+    ];
+    await f.bridge.tick(send);
+    expect(send).toHaveBeenCalledTimes(2);
+    configuredProjects = projects.map((p) => ({ ...p, name: `${p.name}!` }));
+    await f.bridge.tick(send);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls.at(-1)?.[1].payload.changes).toEqual(["projects", "sessions"]);
+  });
+
+  it("discards an old asynchronous projection tick when the subscription mode changes", async () => {
+    const history = vi.fn<NonNullable<ReadOnlySource["history"]>>(async () => ({
+      view: { identity: "file", messages: [], prefixes: [] },
+      tail: { revision: "empty", messages: [] },
+    }));
+    const f = fixture(READ_SCOPES, { history });
+    await f.bridge.request(f.context(), subscribe(full));
+    let resolve!: (value: Awaited<ReturnType<NonNullable<ReadOnlySource["history"]>>>) => void;
+    history.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const send = vi.fn();
+    const stale = f.bridge.tick(send);
+    await vi.waitFor(() => expect(history).toHaveBeenCalledOnce());
+    await f.bridge.request(f.context(), subscribe(simplified));
+    send.mockClear();
+    resolve({
+      view: { identity: "file", messages: [], prefixes: [] },
+      tail: { revision: "empty", messages: [] },
+    });
+    await stale;
+    expect(send).not.toHaveBeenCalled();
+    await f.bridge.tick(send);
+    expect(
+      send.mock.calls.filter((call) => call[1].payload.kind === "history_committed"),
+    ).toMatchObject([[expect.anything(), { payload: { ...simplified } }]]);
+    send.mockClear();
+    await f.bridge.request(f.context(), subscribe(full));
+    await f.bridge.tick(send);
+    expect(
+      send.mock.calls.filter((call) => call[1].payload.kind === "history_committed"),
+    ).toMatchObject([[expect.anything(), { payload: { ...full } }]]);
+  });
+
+  it("forgets old modes and viewing leases on a new connection generation", async () => {
+    let updatedAt = 0;
+    const f = fixture(READ_SCOPES, { sessions: async () => [{ ...sessions[0], updatedAt }] });
+    await f.bridge.request(f.context(), subscribe(simplified));
+    await f.bridge.tick(() => {});
+    await f.bridge.request(f.context(2), frame("projects.list"));
+    expect(f.bridge.isViewing("allowed-session")).toBe(false);
+    const legacyReply = await f.bridge.request(f.context(2), subscribe());
+    expect((legacyReply as { data: object }).data).not.toHaveProperty("contentMode");
+    const send = vi.fn();
+    await f.bridge.tick(send);
+    expect(send.mock.calls.at(-1)?.[1].payload).not.toHaveProperty("contentMode");
+    send.mockClear();
+    f.expire(5_001);
+    updatedAt++;
+    await f.bridge.tick(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1].sessionId).toBe("overview");
+  });
+
+  it("negotiates a catalog-only switch back to full and drops a stale simplified catalog tick", async () => {
+    let updatedAt = 0;
+    const readSessions = vi.fn(async () => [{ ...sessions[0], updatedAt }]);
+    const f = fixture(READ_SCOPES, { sessions: readSessions });
+    const list = (projection: Record<string, unknown>) =>
+      f.bridge.request(
+        f.context(),
+        frame("sessions.list", {
+          projectId: null,
+          cursor: null,
+          limit: 50,
+          ...projection,
+        }),
+      );
+    await list(simplified);
+    const send = vi.fn();
+    await f.bridge.tick(send);
+    send.mockClear();
+    let resolve!: (items: RemoteSession[]) => void;
+    readSessions.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const stale = f.bridge.tick(send);
+    expect(await list(full)).toMatchObject({ data: full });
+    resolve([{ ...sessions[0], updatedAt: 100 }]);
+    await stale;
+    expect(send).not.toHaveBeenCalled();
+    await f.bridge.tick(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    send.mockClear();
+    updatedAt++;
+    f.expire(5_001);
+    await f.bridge.request(f.context(), frame("projects.list"));
+    await f.bridge.tick(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1].sessionId).toBe("overview");
+    expect(f.bridge.isViewing("allowed-session")).toBe(false);
+  });
+
+  it("drops a previous connection's asynchronous history read without clear", async () => {
+    const history = vi.fn<NonNullable<ReadOnlySource["history"]>>(async () => ({
+      view: { identity: "file", messages: [], prefixes: [] },
+      tail: { revision: "empty", messages: [] },
+    }));
+    const f = fixture(READ_SCOPES, { history });
+    await f.bridge.request(f.context(), subscribe(simplified));
+    let resolve!: (value: Awaited<ReturnType<NonNullable<ReadOnlySource["history"]>>>) => void;
+    history.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const send = vi.fn();
+    const stale = f.bridge.tick(send);
+    await vi.waitFor(() => expect(history).toHaveBeenCalledOnce());
+    await f.bridge.request(f.context(2), subscribe(full));
+    send.mockClear();
+    resolve({
+      view: { identity: "file", messages: [], prefixes: [] },
+      tail: { revision: "empty", messages: [] },
+    });
+    await stale;
+    expect(send).not.toHaveBeenCalled();
+    await f.bridge.tick(send);
+    expect(send.mock.calls.at(-1)?.[1].payload).toMatchObject(full);
+  });
+
+  it("rejects unpaired mode fields on every projection entry point", async () => {
+    const f = fixture();
+    for (const [command, payload] of [
+      ["sessions.subscribe", { sessionId: "allowed-session" }],
+      ["sessions.list", { projectId: null, cursor: null, limit: 50 }],
+      ["sessions.history", { sessionId: "allowed-session", cursor: null, limit: 50 }],
+    ] as const) {
+      await expect(
+        f.bridge.request(f.context(), frame(command, { ...payload, contentMode: "simplified" })),
+      ).rejects.toThrow();
+    }
+    expect(f.historyReads()).toBe(0);
+  });
+});
 
 describe("desktop read-only authority and project isolation", () => {
   it("syncs one page per completed batch regardless of intermediate token updates", async () => {

@@ -60,6 +60,26 @@ afterEach(async () => {
 });
 
 describe("readSessionTranscript — custom messages", () => {
+  it("restores image messages larger than the previous 8 MiB single-line budget", async () => {
+    const data = Buffer.alloc(6 * 1024 * 1024, 0).toString("base64");
+    const file = await writeSession([
+      header(),
+      JSON.stringify({
+        type: "message",
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: "caption" },
+            { type: "image", mimeType: "image/png", data },
+          ],
+        },
+      }),
+    ]);
+    const result = await readSessionTranscript(file);
+    expect(result.truncated).toBe(false);
+    expect(result.messages).toHaveLength(1);
+    expect((result.messages[0].content as { data?: string }[])[1].data).toBe(data);
+  });
   it("preserves bounded nested edit arguments and truncation status when reopening JSONL", async () => {
     const argumentsValue = { path: "a.ts", edits: [{ oldText: "old", newText: "new" }] };
     const file = await writeSession([

@@ -12,7 +12,7 @@ const MAX_MESSAGES = 2000;
 /** LRU 缓存的会话数上限（进程生命周期内）。 */
 const CACHE_LIMIT = 10;
 /** 单行 JSON 最大长度（防御异常超长行把 readline 撑爆）。 */
-const MAX_LINE_BYTES = 8 * 1024 * 1024;
+const MAX_LINE_BYTES = 72 * 1024 * 1024;
 
 interface TranscriptCacheEntry {
   mtimeMs: number;
@@ -179,7 +179,10 @@ export async function readSessionTranscript(file: string): Promise<SessionTransc
   try {
     for await (const line of rl) {
       if (line.length === 0) continue;
-      if (line.length > MAX_LINE_BYTES) continue;
+      if (line.length > MAX_LINE_BYTES) {
+        truncated = true;
+        continue;
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);

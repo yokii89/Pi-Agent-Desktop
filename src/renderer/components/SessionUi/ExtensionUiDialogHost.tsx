@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { notificationService } from "../../services/notificationService";
 import { sessionUiService } from "../../services/sessionUiService";
 import { useSessionMeta } from "../../stores/sessionStore";
 import { sessionUiStore, usePendingUiDialogs } from "../../stores/sessionUiStore";
@@ -23,6 +24,9 @@ export function ExtensionUiDialogHost() {
     () =>
       sessionUiService.onOutput((message) => {
         const kind = sessionUiStore.applyPush(message);
+        if (kind === "dialog") {
+          notificationService.play({ scenario: "needsAttention", sessionId: message.sessionId, source: "extension" });
+        }
         if (kind === "notice" && message.type === "notice") {
           showToast(message.payload.message);
         }
@@ -32,5 +36,5 @@ export function ExtensionUiDialogHost() {
 
   const current = pending.find((item) => item.sessionId === activeSessionId);
   if (!current) return null;
-  return <ExtensionUiDialog key={current.id} dialog={current} />;
+  return <ExtensionUiDialog key={JSON.stringify([current.sessionId, current.id])} dialog={current} />;
 }

@@ -1,10 +1,15 @@
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { REMOTE_THINKING_LEVELS } from "../../shared/remote/business";
 import { VIEW_SESSION_OWNER_ENTRY_TYPE } from "../../shared/view";
 import { normalizeSessionName, scanSessionFile } from "./sessionMeta";
+
+vi.mock("electron", () => ({ shell: { trashItem: vi.fn() } }));
+vi.mock("../settings/settings", () => ({ getSettings: vi.fn(), updateSettings: vi.fn() }));
+
+import { getSessionMeta, invalidateSessionMeta } from "./sessionHistory";
 
 const dirs: string[] = [];
 
@@ -71,6 +76,148 @@ function userMessageEntry(id: string, content: unknown): string {
 }
 
 describe("scanSessionFile", () => {
+  const conversationEntry = (content: unknown, extra = {}) =>
+    JSON.stringify({
+      type: "message",
+      id: "same-id",
+      message: { role: "assistant", content, ...extra },
+    });
+
+  it.each([
+    ["assistant text", [{ type: "text", text: "visible" }]],
+    [
+      "mixed tool and text",
+      [
+        { type: "toolCall", name: "bash", arguments: { command: "private" } },
+        { type: "text", text: "visible" },
+      ],
+    ],
+    ["string text", "visible"],
+  ])("tracks %s with a bounded opaque activity", async (_name, content) => {
+    const file = await writeSession([HEADER, USER]);
+    const first = await scanSessionFile(file);
+    await fsp.appendFile(file, `${conversationEntry(content)}\n`);
+    const appended = await scanSessionFile(file, first.scannedBytes);
+    expect(appended.conversationActivity).toMatch(/^[a-f0-9]{64}$/);
+    expect(appended.conversationActivity).not.toBe(first.conversationActivity);
+    expect((await scanSessionFile(file)).conversationActivity).toBe(appended.conversationActivity);
+  });
+
+  it("advances visible activity for pure user images and images attached to unchanged text", async () => {
+    const file = await writeSession([HEADER, USER]);
+    const first = await scanSessionFile(file);
+    const image = { type: "image", mimeType: "image/png", data: "YQ==" };
+    await fsp.appendFile(file, `${conversationEntry([image], { role: "user" })}\n`);
+    const pure = await scanSessionFile(file, first.scannedBytes);
+    expect(pure.conversationActivity).toMatch(/^[a-f0-9]{64}$/);
+    await fsp.appendFile(
+      file,
+      `${conversationEntry([{ ...image, data: "Yg==" }], { role: "user" })}\n`,
+    );
+    const changed = await scanSessionFile(file, pure.scannedBytes);
+    expect(changed.conversationActivity).not.toBe(pure.conversationActivity);
+  });
+
+  it.each([
+    ["thinking", [{ type: "thinking", thinking: "private" }], {}],
+    ["tool call", [{ type: "toolCall", arguments: { command: "private" } }], {}],
+    ["tool result", [{ type: "text", text: "tool body" }], { role: "toolResult" }],
+    ["hidden", [{ type: "text", text: "hidden" }], { display: false }],
+    ["blank", [{ type: "text", text: " \n " }], {}],
+    ["image", [{ type: "image", data: "private" }], {}],
+  ])("does not advance activity for %s", async (_name, content, extra) => {
+    const file = await writeSession([HEADER, USER]);
+    const first = await scanSessionFile(file);
+    await fsp.appendFile(file, `${conversationEntry(content, extra)}\n`);
+    const appended = await scanSessionFile(file, first.scannedBytes);
+    expect(appended.conversationActivity).toBeNull();
+    expect((await scanSessionFile(file)).conversationActivity).toBe(first.conversationActivity);
+  });
+
+  it("ignores entry display:false and never parses large tool results", async () => {
+    const hidden = JSON.stringify({
+      type: "message",
+      display: false,
+      message: { role: "assistant", content: "hidden" },
+    });
+    const huge = imageEntry("tool", 3 * 1024 * 1024);
+    const file = await writeSession([HEADER, USER, hidden, huge]);
+    const parse = vi.spyOn(JSON, "parse");
+    let result: Awaited<ReturnType<typeof scanSessionFile>>;
+    try {
+      result = await scanSessionFile(file);
+      expect(parse.mock.calls.every(([value]) => value.length < 1024)).toBe(true);
+    } finally {
+      parse.mockRestore();
+    }
+    expect(result.conversationActivity).toBe(
+      (await scanSessionFile(await writeSession([HEADER, USER]))).conversationActivity,
+    );
+  });
+
+  it("preserves cached activity through tool appends and restores it after metadata rebuild", async () => {
+    const file = await writeSession([HEADER, USER]);
+    const first = await getSessionMeta(file);
+    expect(first.conversationActivity).toMatch(/^[a-f0-9]{64}$/);
+    expect(await getSessionMeta(file)).toBe(first);
+    await fsp.appendFile(file, `${imageEntry("tool", 3 * 1024 * 1024)}\n`);
+    expect((await getSessionMeta(file)).conversationActivity).toBe(first.conversationActivity);
+    await fsp.appendFile(file, `${ASSISTANT}\n`);
+    const visible = await getSessionMeta(file);
+    expect(visible.conversationActivity).not.toBe(first.conversationActivity);
+    invalidateSessionMeta(file);
+    expect((await getSessionMeta(file)).conversationActivity).toBe(visible.conversationActivity);
+    // Same id, offset and byte length still detect a rewritten visible body.
+    await fsp.writeFile(file, `${HEADER}\n${conversationEntry("before")}\n`);
+    invalidateSessionMeta(file);
+    const before = await getSessionMeta(file);
+    await fsp.writeFile(file, `${HEADER}\n${conversationEntry("after!")}\n`);
+    invalidateSessionMeta(file);
+    expect((await getSessionMeta(file)).conversationActivity).not.toBe(before.conversationActivity);
+  });
+
+  it.each(["branch_summary", "message"])(
+    "detects a metadata or invisible-message branch while preserving the append fast path: %s",
+    async (type) => {
+      const file = await writeSession([HEADER, USER, ASSISTANT]);
+      const initial = await getSessionMeta(file);
+      expect(initial.branchActivity).toBeNull();
+      expect(initial.leafId).toBe("m2");
+      const branch = JSON.stringify({
+        type,
+        id: "branch",
+        parentId: "m1",
+        ...(type === "message"
+          ? { message: { role: "assistant", content: [{ type: "thinking", thinking: "private" }] } }
+          : { summary: "private branch metadata" }),
+      });
+      await fsp.appendFile(file, branch);
+      expect((await getSessionMeta(file)).branchActivity).toBeNull();
+      await fsp.appendFile(file, "\n");
+      const branched = await getSessionMeta(file);
+      expect(branched.branchActivity).toMatch(/^[a-f0-9]{64}$/);
+      expect(branched.conversationActivity).toBe(initial.conversationActivity);
+      expect(branched.leafId).toBe("branch");
+      await fsp.appendFile(
+        file,
+        `${JSON.stringify({
+          type: "message",
+          id: "tool",
+          parentId: "branch",
+          message: { role: "toolResult", content: "x".repeat(1024 * 1024) },
+        })}\n`,
+      );
+      const appended = await getSessionMeta(file);
+      expect(appended.branchActivity).toBe(branched.branchActivity);
+      expect(appended.conversationActivity).toBe(initial.conversationActivity);
+      expect(appended.leafId).toBe("tool");
+      invalidateSessionMeta(file);
+      const rebuilt = await getSessionMeta(file);
+      expect(rebuilt.branchActivity).toBe(branched.branchActivity);
+      expect(rebuilt.leafId).toBe("tool");
+    },
+  );
+
   it("读取历史搜索的固定文件边界并限制首条提示词预览", async () => {
     const file = await writeSession([HEADER, userMessageEntry("first", "x".repeat(2000))]);
     const size = (await fsp.stat(file)).size;

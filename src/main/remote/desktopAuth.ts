@@ -75,6 +75,7 @@ async function exchange(
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     });
     if (!response.ok) {
+      if (response.status >= 500) throw new Error("AUTH_NETWORK_UNAVAILABLE");
       let code = "AUTH_EXCHANGE_FAILED";
       try {
         const body = (await response.json()) as { error?: unknown };
@@ -433,6 +434,16 @@ export async function desktopAccessToken(expectedEpoch = credentialEpoch): Promi
     });
   refreshFlight = attempt;
   return attempt.promise;
+}
+
+/** 退出前只等待已发出的令牌轮换落盘。请求沿用 exchange 的截止时间，不触发新的登录。 */
+export function pendingDesktopRefresh(): Promise<void> | null {
+  return (
+    refreshFlight?.promise.then(
+      () => {},
+      () => {},
+    ) ?? null
+  );
 }
 
 export function hasDesktopAuth(): boolean {

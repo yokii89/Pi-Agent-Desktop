@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { SessionPushMessage } from "../../shared/ipc";
+import { fail, type PromptImage, type RemoteInteractionAnswer } from "../../shared/remote";
 import {
   REMOTE_THINKING_LEVELS,
   type RemoteSessionConfiguration,
@@ -20,7 +21,15 @@ import { ensureSessionReady, listRuntimeSnapshots } from "../session/runtimeCoor
 import { encodeCwdToSessionDir, getSessionMeta, listSessions } from "../session/sessionHistory";
 import { SESSION_PREVIEW_MAX_LENGTH } from "../session/sessionMeta";
 import { getSettings } from "../settings/settings";
-import { completedHistory, EMPTY_TAIL, RemoteHistoryReader } from "./historySync";
+import { answerInteractionView, pendingInteractionViews } from "../view/interactionViews";
+import {
+  completedHistory,
+  EMPTY_TAIL,
+  type HistoryView,
+  historyRevision,
+  projectHistory,
+  RemoteHistoryReader,
+} from "./historySync";
 import { remoteInteractionAnswer } from "./interactionAnswer";
 import { remoteSessionFile } from "./readAdapter";
 import type {
@@ -38,6 +47,21 @@ const idForCreate = (creationKey: string) =>
   `remote_${createHash("sha256").update(creationKey).digest("hex").slice(0, 48)}`;
 const sessionRoot = () => path.join(getPiAgentDir(), "sessions");
 const sessionDirectory = (cwd: string) => path.join(sessionRoot(), encodeCwdToSessionDir(cwd));
+const CONFIGURATION_CACHE_LIMIT = 512;
+const CONFIGURATION_TTL_MS = 30_000;
+
+function awaitingReply(sessionId: string): boolean {
+  return pendingUiRequests(sessionId).length > 0 || pendingInteractionViews(sessionId).length > 0;
+}
+
+type ConfigurationEntry = {
+  runtimeId: string;
+  file: string;
+  configuration: RemoteSessionConfiguration;
+  expiresAt: number;
+  failures: number;
+  pending?: Promise<RemoteSessionConfiguration>;
+};
 
 function remoteConfiguration(configuration: {
   modelLabel?: unknown;
@@ -72,12 +96,96 @@ export class DesktopReadOnlySource implements ReadOnlySource {
     { id: string; title: string; projectId: string; root: string }
   >();
   private readonly pendingSessions = new Map<string, Promise<RemoteSession[]>>();
+  private readonly createdSessions = new Map<
+    string,
+    { runtimeId: string; file: string; root: string; session: RemoteSession }
+  >();
   private readonly historyReader = new RemoteHistoryReader();
+  private readonly configurations = new Map<string, ConfigurationEntry>();
+  private readonly branchedConversations = new Map<
+    string,
+    { activity: string; revision: string }
+  >();
+  private configurationVersion = 0;
+
+  private configurationKey(
+    runtimeId: string,
+    file: string,
+    saved: RemoteSessionConfiguration,
+  ): string {
+    return JSON.stringify([runtimeId, file, saved.modelLabel ?? null, saved.thinkingLevel ?? null]);
+  }
+  private cacheConfiguration(key: string, entry: ConfigurationEntry): void {
+    for (const [existingKey, existing] of this.configurations)
+      if (existing.runtimeId === entry.runtimeId && existing.file === entry.file)
+        this.configurations.delete(existingKey);
+    this.configurations.set(key, entry);
+    if (this.configurations.size > CONFIGURATION_CACHE_LIMIT)
+      this.configurations.delete(this.configurations.keys().next().value as string);
+  }
+  private invalidateConfiguration(runtimeId: string): void {
+    this.configurationVersion++;
+    for (const [key, entry] of this.configurations)
+      if (entry.runtimeId === runtimeId) this.configurations.delete(key);
+  }
+  private async liveConfiguration(
+    runtimeId: string,
+    file: string,
+    saved: RemoteSessionConfiguration,
+  ): Promise<RemoteSessionConfiguration> {
+    const key = this.configurationKey(runtimeId, file, saved);
+    const cached = this.configurations.get(key);
+    if (cached?.pending) return cached.pending;
+    if (cached && cached.expiresAt > Date.now()) {
+      this.configurations.delete(key);
+      this.configurations.set(key, cached);
+      return cached.configuration;
+    }
+    const entry: ConfigurationEntry = {
+      runtimeId,
+      file,
+      configuration: saved,
+      expiresAt: 0,
+      failures: cached?.failures ?? 0,
+    };
+    this.cacheConfiguration(key, entry);
+    entry.pending = (async () => {
+      let configuration = saved;
+      try {
+        configuration = { ...saved, ...stateConfiguration(await fetchSessionState(runtimeId)) };
+        entry.failures = 0;
+        entry.expiresAt = Date.now() + CONFIGURATION_TTL_MS;
+      } catch {
+        // Failed RPCs fall back to disk and back off independently of catalog ticks.
+        entry.failures = Math.min(entry.failures + 1, 6);
+        entry.expiresAt =
+          Date.now() + Math.min(1_000 * 2 ** (entry.failures - 1), CONFIGURATION_TTL_MS);
+      }
+      // An invalidated or replaced read cannot repopulate the cache or expose old state.
+      if (this.configurations.get(key) !== entry || liveSessionIdForFile(file) !== runtimeId) {
+        if (this.configurations.get(key) === entry) this.configurations.delete(key);
+        return saved;
+      }
+      entry.configuration = configuration;
+      entry.pending = undefined;
+      return configuration;
+    })();
+    return entry.pending;
+  }
 
   observe(event: SessionPushMessage): boolean {
-    if (event.type === "exit" || event.type === "error") return true;
+    if (event.type === "exit" || event.type === "error") {
+      this.invalidateConfiguration(event.sessionId);
+      return true;
+    }
     const updates =
       event.type === "eventBatch" ? event.payload : event.type === "event" ? [event.payload] : [];
+    if (
+      updates.some((update) =>
+        ["thinking_level_changed", "session_info_changed", "agent_start"].includes(update.type),
+      )
+    )
+      this.invalidateConfiguration(event.sessionId);
     return updates.some((update) =>
       [
         "agent_start",
@@ -93,14 +201,68 @@ export class DesktopReadOnlySource implements ReadOnlySource {
     );
   }
 
+  async conversationRevision(session: RemoteSession): Promise<string> {
+    const ref = this.ref(session);
+    try {
+      await remoteSessionFile(ref.file, sessionDirectory(ref.root), sessionRoot());
+    } catch (cause) {
+      const created = this.createdSessions.get(session.id);
+      const missing = cause instanceof Error && "code" in cause && cause.code === "ENOENT";
+      if (!missing || !created || !this.createdSessionLive(created)) throw cause;
+    }
+    this.ref(session);
+    const meta = await getSessionMeta(ref.file);
+    this.ref(session);
+    if (meta.branchActivity) {
+      const activity = JSON.stringify([meta.conversationActivity, meta.branchActivity]);
+      const cached = this.branchedConversations.get(ref.file);
+      if (cached?.activity === activity) return cached.revision;
+      // A metadata-only branch can remove visible ancestors without appending any text.
+      const { view } = await this.history(session);
+      const revision = historyRevision(projectHistory(view, "simplified"));
+      this.ref(session);
+      this.branchedConversations.delete(ref.file);
+      this.branchedConversations.set(ref.file, { activity, revision });
+      if (this.branchedConversations.size > CONFIGURATION_CACHE_LIMIT)
+        this.branchedConversations.delete(this.branchedConversations.keys().next().value as string);
+      return revision;
+    }
+    return createHash("sha256")
+      .update(JSON.stringify([ref.file, meta.conversationActivity ?? null]))
+      .digest("hex");
+  }
+
   async history(session: RemoteSession) {
     const ref = this.ref(session);
-    const view = await this.historyReader.read(ref.file, sessionDirectory(ref.root), sessionRoot());
+    let view: HistoryView;
+    try {
+      view = await this.historyReader.read(ref.file, sessionDirectory(ref.root), sessionRoot());
+    } catch (cause) {
+      const created = this.createdSessions.get(session.id);
+      // pi keeps setup-only sessions in memory until the first conversation message.
+      const missing = cause instanceof Error && "code" in cause && cause.code === "ENOENT";
+      if (!missing || !created || !this.createdSessionLive(created)) throw cause;
+      view = { identity: `pending:${session.id}`, messages: [], prefixes: [] };
+    }
     this.ref(session);
     const busy = listRuntimeSnapshots().some(
       (runtime) => runtime.sessionFile === ref.file && runtime.state === "busy",
     );
     return { view: completedHistory(view, !busy), tail: EMPTY_TAIL };
+  }
+  private createdSessionLive(created: {
+    runtimeId: string;
+    file: string;
+    root: string;
+    session: RemoteSession;
+  }): boolean {
+    return (
+      hasSession(created.runtimeId) &&
+      liveSessionIdForFile(created.file) === created.runtimeId &&
+      getSettings().projects.some(
+        (project) => project.id === created.session.projectId && project.dir === created.root,
+      )
+    );
   }
   projects(): RemoteProject[] {
     return getSettings().projects.map((p) => ({
@@ -139,19 +301,14 @@ export class DesktopReadOnlySource implements ReadOnlySource {
         if (!getSettings().projects.some((p) => p.id === project.id && p.dir === project.dir))
           continue;
         const id = publicId(project.id, s.file);
-        const live = runtime.find((r) => r.sessionFile === s.file);
-        const liveId = liveSessionIdForFile(s.file);
-        let configuration = (await getSessionMeta(s.file)).configuration;
-        if (liveId) {
-          try {
-            configuration = {
-              ...configuration,
-              ...stateConfiguration(await fetchSessionState(liveId)),
-            };
-          } catch {
-            // A process may exit while listing; use its saved session configuration.
-          }
+        let liveId = liveSessionIdForFile(s.file);
+        const saved = remoteConfiguration((await getSessionMeta(s.file)).configuration);
+        let configuration = liveId ? await this.liveConfiguration(liveId, s.file, saved) : saved;
+        if (liveId && liveSessionIdForFile(s.file) !== liveId) {
+          liveId = null;
+          configuration = saved;
         }
+        const live = runtime.find((r) => r.sessionId === liveId && r.sessionFile === s.file);
         if (!getSettings().projects.some((p) => p.id === project.id && p.dir === project.dir))
           continue;
         refs.set(id, { file: s.file, projectId: project.id, root: project.dir });
@@ -170,7 +327,7 @@ export class DesktopReadOnlySource implements ReadOnlySource {
           projectId: project.id,
           title,
           status:
-            liveId && pendingUiRequests(liveId).length > 0
+            liveId && awaitingReply(liveId)
               ? "waiting"
               : live?.state === "busy"
                 ? "running"
@@ -182,6 +339,41 @@ export class DesktopReadOnlySource implements ReadOnlySource {
           ),
         });
       }
+    }
+    for (const [id, created] of this.createdSessions) {
+      if (refs.has(id) || !this.createdSessionLive(created)) {
+        this.createdSessions.delete(id);
+        continue;
+      }
+      if (
+        !projects.some(
+          (project) => project.id === created.session.projectId && project.dir === created.root,
+        )
+      )
+        continue;
+      const saved = remoteConfiguration((await getSessionMeta(created.file)).configuration);
+      const configuration = await this.liveConfiguration(created.runtimeId, created.file, saved);
+      if (!this.createdSessionLive(created)) {
+        this.createdSessions.delete(id);
+        continue;
+      }
+      refs.set(id, {
+        file: created.file,
+        projectId: created.session.projectId,
+        root: created.root,
+      });
+      const live = runtime.find((item) => item.sessionId === created.runtimeId);
+      const { modelLabel: _model, thinkingLevel: _thinking, ...session } = created.session;
+      result.push({
+        ...session,
+        ...configuration,
+        status:
+          awaitingReply(created.runtimeId)
+            ? "waiting"
+            : live?.state === "busy"
+              ? "running"
+              : "idle",
+      });
     }
     const scanned = new Map(projects.map((project) => [project.id, project.dir]));
     for (const [id, ref] of this.refs)
@@ -231,9 +423,12 @@ export class DesktopReadOnlySource implements ReadOnlySource {
       const ref = this.refs.get(session.id);
       const liveId = ref ? liveSessionIdForFile(ref.file) : null;
       if (!liveId) continue;
+      for (const view of pendingInteractionViews(liveId)) {
+        result.push({ ...view, sessionId: session.id, projectId: session.projectId });
+      }
       for (const pending of pendingUiRequests(liveId)) {
         result.push({
-          id: pending.id,
+          id: pending.remoteId,
           sessionId: session.id,
           projectId: session.projectId,
           kind: pending.request.method,
@@ -254,14 +449,36 @@ export class DesktopReadOnlySource implements ReadOnlySource {
     }
     return result;
   }
-  async send(session: RemoteSession, message: string): Promise<{ disposition: string }> {
+  async image(session: RemoteSession, imageId: string, offset: number) {
     const ref = this.ref(session);
+    const result = await this.historyReader.readImage(
+      ref.file,
+      sessionDirectory(ref.root),
+      sessionRoot(),
+      imageId,
+      offset,
+    );
+    this.ref(session);
+    return result;
+  }
+  async send(
+    session: RemoteSession,
+    message: string,
+    images?: PromptImage[],
+  ): Promise<{ disposition: string }> {
+    const ref = this.ref(session);
+    const created = this.createdSessions.get(session.id);
     const { sessionId } = await ensureSessionReady({
+      ...(created && this.createdSessionLive(created) ? { sessionId: created.runtimeId } : {}),
       sessionFile: ref.file,
       cwd: ref.root,
       reason: "send",
     });
-    const disposition = await promptSession(sessionId, message, { streamingBehavior: "followUp" });
+    this.ref(session);
+    const disposition = await promptSession(sessionId, message, {
+      streamingBehavior: "followUp",
+      ...(images?.length ? { images } : {}),
+    });
     return { disposition };
   }
   async stop(session: RemoteSession): Promise<{ requested: boolean }> {
@@ -277,6 +494,7 @@ export class DesktopReadOnlySource implements ReadOnlySource {
     const sessionId = idForCreate(creationKey);
     const started = await ensureSessionReady({ sessionId, cwd: project.dir, reason: "manual" });
     await setSessionName(started.sessionId, title);
+    const configurationVersion = this.configurationVersion;
     const state = await fetchSessionState(started.sessionId);
     const file =
       state && typeof state === "object" ? (state as { sessionFile?: unknown }).sessionFile : null;
@@ -284,12 +502,18 @@ export class DesktopReadOnlySource implements ReadOnlySource {
     const id = publicId(projectId, file);
     const sessions = await listSessions(project.dir);
     const summary = sessions.find((item) => item.file === file);
-    const configuration = {
-      ...remoteConfiguration((await getSessionMeta(file)).configuration),
-      ...stateConfiguration(state),
-    };
+    const saved = remoteConfiguration((await getSessionMeta(file)).configuration);
+    const configuration = { ...saved, ...stateConfiguration(state) };
     if (!getSettings().projects.some((p) => p.id === projectId && p.dir === project.dir))
       throw new Error("RESOURCE_UNAVAILABLE");
+    if (configurationVersion === this.configurationVersion)
+      this.cacheConfiguration(this.configurationKey(started.sessionId, file, saved), {
+        runtimeId: started.sessionId,
+        file,
+        configuration,
+        expiresAt: Date.now() + CONFIGURATION_TTL_MS,
+        failures: 0,
+      });
     this.refs.set(id, { file, projectId, root: project.dir });
     const sessionTitle = sanitizeRemoteText(summary?.sessionName || title).slice(0, 256);
     this.runtimeSessions.set(started.sessionId, {
@@ -298,7 +522,7 @@ export class DesktopReadOnlySource implements ReadOnlySource {
       projectId,
       root: project.dir,
     });
-    return {
+    const created: RemoteSession = {
       ...configuration,
       id,
       projectId,
@@ -310,19 +534,32 @@ export class DesktopReadOnlySource implements ReadOnlySource {
         SESSION_PREVIEW_MAX_LENGTH,
       ),
     };
+    if (!summary)
+      this.createdSessions.set(id, {
+        runtimeId: started.sessionId,
+        file,
+        root: project.dir,
+        session: created,
+      });
+    return created;
   }
-  answer(
+  async answer(
     session: RemoteSession,
     interactionId: string,
-    value: string | boolean,
-  ): { settled: boolean } {
+    value: RemoteInteractionAnswer,
+  ): Promise<{ settled: boolean }> {
     const ref = this.ref(session);
     const liveId = liveSessionIdForFile(ref.file);
-    if (!liveId) throw new Error("RESOURCE_UNAVAILABLE");
-    const pending = pendingUiRequests(liveId).find((entry) => entry.id === interactionId);
+    if (!liveId) return { settled: false };
+    if (interactionId.startsWith("view_")) {
+      if (typeof value !== "object") return fail("INVALID_FRAME");
+      return { settled: await answerInteractionView(liveId, interactionId, value) };
+    }
+    const pending = pendingUiRequests(liveId).find((entry) => entry.remoteId === interactionId);
     if (!pending) return { settled: false };
+    if (typeof value === "object") return fail("INVALID_FRAME");
     const answer = remoteInteractionAnswer(pending.request, value);
-    return { settled: respondSessionUi(liveId, interactionId, answer) };
+    return { settled: respondSessionUi(liveId, pending.id, answer) };
   }
   isViewingLive(sessionId: string, viewing: (publicId: string) => boolean): boolean {
     for (const [id, ref] of this.refs)

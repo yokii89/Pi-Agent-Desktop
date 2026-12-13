@@ -47,8 +47,8 @@ function setItems(next: readonly PendingUiDialog[]): void {
   emit();
 }
 
-function removeById(id: string): void {
-  const next = items.filter((item) => item.id !== id);
+function removeById({ sessionId, id }: {sessionId: SessionId; id: string}): void {
+  const next = items.filter((item) => item.sessionId !== sessionId || item.id !== id);
   if (next.length !== items.length) setItems(next);
 }
 
@@ -70,7 +70,7 @@ export const sessionUiStore = {
   /** 消费一条推送；`notice` 由调用方降级成提示条，不入表。 */
   applyPush(message: SessionUiPush): "dialog" | "settle" | "notice" | "none" {
     if (message.type === "request") {
-      if (items.some((item) => item.id === message.id)) return "none";
+      if (items.some((item) => item.sessionId === message.sessionId && item.id === message.id)) return "none";
       const { sessionId, id, payload } = message;
       setItems([
         ...items,
@@ -89,7 +89,7 @@ export const sessionUiStore = {
     }
     if (message.type === "settled") {
       const before = items.length;
-      removeById(message.id);
+      removeById(message);
       return items.length === before ? "none" : "settle";
     }
     return "notice";
@@ -109,7 +109,7 @@ export const sessionUiStore = {
     } catch {
       settled = false;
     }
-    if (!settled) removeById(dialog.id);
+    if (!settled) removeById(dialog);
     return settled;
   },
 };

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
   REMOTE_THINKING_LEVELS,
@@ -30,6 +31,11 @@ export interface SessionScanResult {
   firstUserMessage: string | null;
   /** 最新用户消息；增量扫描时只包含本次新增部分。 */
   latestUserMessage: UserMessageScan;
+  /** Last visible user/assistant text in this scan interval; no body is retained. */
+  conversationActivity: string | null;
+  /** Latest non-linear parent change; enables precise branch reconciliation without tool bodies. */
+  branchActivity: string | null;
+  leafId: string | null;
   sessionName: SessionNameScan;
   /** 本次扫描区间内最后一个有效的面板归属；无效条目不会清除已有归属。 */
   viewOwner: ViewSessionOwner | null;
@@ -55,11 +61,14 @@ export const SESSION_PREVIEW_MAX_LENGTH = 256;
 const SESSION_INFO_NEEDLE = Buffer.from('"type":"session_info"');
 const VIEW_OWNER_NEEDLE = Buffer.from(VIEW_SESSION_OWNER_ENTRY_TYPE);
 const USER_ROLE_NEEDLE = Buffer.from('"role":"user"');
+const ASSISTANT_ROLE_NEEDLE = Buffer.from('"role":"assistant"');
 const MESSAGE_PREFIX = Buffer.from('{"type":"message"');
 const TIMESTAMP_FIELD = '"timestamp":"';
 
 /** 条目时间戳固定出现在 id / parentId 之后，256 字节足够覆盖前缀。 */
 const TIMESTAMP_PREFIX_BYTES = 256;
+const ENTRY_LINK_PREFIX =
+  /^\s*\{\s*"type"\s*:\s*"[^"\\]*"\s*,\s*"id"\s*:\s*("(?:[^"\\]|\\.)*")\s*,\s*"parentId"\s*:\s*(null|"(?:[^"\\]|\\.)*")/;
 
 // Configuration entries are small; never decode a message body to find metadata.
 const CONFIGURATION_MAX_BYTES = 16 * 1024;
@@ -122,6 +131,8 @@ export interface SessionScanOptions {
   maxRecordBytes?: number;
   /** Bound retained first-user text for callers that only need a list preview. */
   previewMaxLength?: number;
+  /** Previously scanned leaf, so a new metadata-only branch is visible during append scans. */
+  previousLeafId?: string | null;
 }
 
 /**
@@ -143,6 +154,10 @@ export async function scanSessionFile(
   const offset = Math.max(0, startOffset);
   let header: SessionHeader | null = null;
   let firstUserMessage: string | null = null;
+  let conversationActivity: string | null = null;
+  let branchActivity: string | null = null;
+  let leafId = options.previousLeafId ?? null;
+  let leafKnown = offset === 0 || options.previousLeafId !== undefined;
   const latestUserMessageLine: { value: Buffer | null } = { value: null };
   const configuration: RemoteSessionConfiguration = {};
   let nameFound = false;
@@ -154,6 +169,22 @@ export async function scanSessionFile(
   let sawFirstLine = offset > 0;
 
   const processLine = (line: Buffer, lineStartAbs: number): void => {
+    // pi serializes these fields ahead of message bodies, including very large tool results.
+    const link = ENTRY_LINK_PREFIX.exec(line.subarray(0, 512).toString("utf8"));
+    if (link) {
+      try {
+        const entryId = JSON.parse(link[1]) as string;
+        const parentId = JSON.parse(link[2]) as string | null;
+        if (leafKnown && parentId !== leafId)
+          branchActivity = createHash("sha256")
+            .update(JSON.stringify([lineStartAbs, entryId, parentId]))
+            .digest("hex");
+        leafId = entryId;
+        leafKnown = true;
+      } catch {
+        // Corrupt entry IDs do not invalidate metadata from earlier complete records.
+      }
+    }
     if (!sawFirstLine) {
       const trimmed = line.toString("utf8").trim();
       if (trimmed) {
@@ -192,12 +223,39 @@ export async function scanSessionFile(
         // Ignore incomplete or malformed metadata without losing the last valid configuration.
       }
     }
-    const userRoleAtStart = line.subarray(0, 512).includes(USER_ROLE_NEEDLE);
-    if (userRoleAtStart) {
+    const rolePrefix = line.subarray(0, 512);
+    if (rolePrefix.includes(USER_ROLE_NEEDLE) || rolePrefix.includes(ASSISTANT_ROLE_NEEDLE)) {
       try {
         const entry = JSON.parse(line.toString("utf8")) as {
-          message?: { role?: string; content?: unknown };
+          type?: unknown;
+          id?: unknown;
+          display?: unknown;
+          message?: { role?: string; content?: unknown; display?: unknown };
         };
+        const message = entry.message;
+        if (
+          entry.type === "message" &&
+          (message?.role === "user" || message?.role === "assistant") &&
+          entry.display !== false &&
+          message.display !== false
+        ) {
+          const text = extractUserText(message.content);
+          const hasImages =
+            message.role === "user" &&
+            Array.isArray(message.content) &&
+            message.content.some((block: unknown) => {
+              if (!block || typeof block !== "object") return false;
+              const image = block as { type?: unknown; data?: unknown };
+              return (
+                image.type === "image" && typeof image.data === "string" && image.data.length > 0
+              );
+            });
+          if (text?.trim() || hasImages)
+            conversationActivity = createHash("sha256")
+              .update(JSON.stringify([lineStartAbs, entry.id, message.role, text]))
+              .update(hasImages ? line : "")
+              .digest("hex");
+        }
         if (entry.message?.role === "user") {
           if (firstUserMessage === null && offset === 0 && lineStartAbs < SESSION_HEAD_SCAN_BYTES)
             firstUserMessage = extractUserText(entry.message.content, options.previewMaxLength);
@@ -311,6 +369,9 @@ export async function scanSessionFile(
     header,
     firstUserMessage,
     latestUserMessage,
+    conversationActivity,
+    branchActivity,
+    leafId,
     sessionName: { found: nameFound, value: nameValue },
     viewOwner,
     configuration,

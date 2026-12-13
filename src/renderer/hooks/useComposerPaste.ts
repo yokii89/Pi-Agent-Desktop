@@ -44,9 +44,11 @@ export function useComposerPaste({ disabled, onFiles, onImages }: ComposerPasteO
       return;
     }
 
+    const text = event.clipboardData.getData("text/plain");
     const files = Array.from(event.clipboardData.files);
     if (files.length > 0 && onFiles) {
       onFiles(files);
+      if (text) document.execCommand("insertText", false, text);
       return;
     }
     const images = files.filter((file) => file.type.startsWith("image/"));
@@ -55,9 +57,9 @@ export function useComposerPaste({ disabled, onFiles, onImages }: ComposerPasteO
         images,
         images.map((file) => file.name || t("session.image.clipboard")),
       );
+      if (text) document.execCommand("insertText", false, text);
       return;
     }
-    const text = event.clipboardData.getData("text/plain");
     if (text) document.execCommand("insertText", false, text);
   };
 

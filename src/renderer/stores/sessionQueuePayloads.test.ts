@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { QueuedImages } from "../../main/session/queuedImages";
 import type { PiQueuedMessages, PromptDisposition, QueueIntent } from "../../shared/ipc";
 import { toPiImageContent } from "../utils/imageAttach";
 import {
@@ -487,6 +488,109 @@ describe("queued message payload recovery", () => {
     expect(
       draft.getSnapshot().content.filter((part) => part.kind === "text" && part.text === "second"),
     ).toHaveLength(1);
+  });
+
+  it("restores remote queued image bytes through main-process snapshots and clear races", () => {
+    const shadow = new QueuedImages();
+    const queue = new SessionQueuePayloads();
+    const first = [{ type: "image" as const, data: "AA==", mimeType: "image/png" }];
+    const second = [{ type: "image" as const, data: "AQ==", mimeType: "image/png" }];
+    for (const [index, images] of [first, second].entries()) {
+      const prompt = shadow.beginPrompt("same", "followUp", images);
+      queue.update(
+        "remote",
+        shadow.update({ steering: [], followUp: Array(index + 1).fill("same") }),
+      );
+      shadow.finishPrompt(prompt, "queued");
+    }
+    queue.beginClear("remote");
+    const clearing = shadow.beginClear();
+    queue.update("remote", shadow.update({ steering: [], followUp: ["same"] }));
+    queue.update("remote", shadow.update(EMPTY));
+    const newer = shadow.beginPrompt("same", "followUp", first);
+    queue.update("remote", shadow.update({ steering: [], followUp: ["same"] }));
+    shadow.finishPrompt(newer, "queued");
+    queue.update("remote", shadow.update(EMPTY));
+    const taken = queue.finishClear(
+      "remote",
+      shadow.finishClear(clearing, { steering: [], followUp: ["same"] }),
+    );
+    expect(taken.followUp).toEqual([{ text: "same", intent: "followUp", images: second }]);
+    const draft = new ComposerDraftStore().bind("session:remote");
+    restoreQueuedMessages(draft, taken.followUp);
+    expect(draft.getSnapshot().imageAttachments.map(toPiImageContent)).toEqual(second);
+    expect(draft.getSnapshot().content).toEqual([{ kind: "text", text: "same" }]);
+  });
+
+  it("recovers snapshot images when no local event payload is available", () => {
+    const queue = new SessionQueuePayloads();
+    const images = [{ type: "image" as const, data: "AA==", mimeType: "image/png" }];
+    queue.beginClear("remote");
+    const taken = queue.finishClear("remote", {
+      steering: ["remote"],
+      followUp: [],
+      imagePayloads: { steering: [images], followUp: [] },
+    });
+    expect(taken.steering).toEqual([{ text: "remote", intent: "steer", images }]);
+    const draft = new ComposerDraftStore().bind("session:remote");
+    restoreQueuedMessages(draft, taken.steering);
+    expect(draft.getSnapshot().imageAttachments.map(toPiImageContent)).toEqual(images);
+  });
+
+  it("prefers a matching complete local draft and images over snapshot attachments", async () => {
+    const queue = new SessionQueuePayloads();
+    const local = message("followUp");
+    const snapshot: PiQueuedMessages = {
+      steering: [],
+      followUp: [local.text],
+      imagePayloads: {
+        steering: [],
+        followUp: [local.images ?? null],
+      },
+    };
+    await enqueue(queue, local, snapshot);
+    expect(clear(queue, snapshot).followUp).toEqual([local]);
+  });
+
+  it("does not claim a pending local draft for a remote same-text image send", async () => {
+    const queue = new SessionQueuePayloads();
+    const local = message("followUp");
+    const remote = [{ type: "image" as const, data: "AQ==", mimeType: "image/png" }];
+    let acknowledge!: (value: PromptDisposition) => void;
+    const receipt = new Promise<PromptDisposition>((resolve) => {
+      acknowledge = resolve;
+    });
+    const sending = queue.submit("mixed", local, () => receipt);
+    queue.update("mixed", {
+      steering: [],
+      followUp: [local.text],
+      imagePayloads: { steering: [], followUp: [remote] },
+    });
+    queue.update("mixed", {
+      steering: [],
+      followUp: [local.text, local.text],
+      imagePayloads: { steering: [], followUp: [remote, local.images ?? null] },
+    });
+    acknowledge("queued");
+    await sending;
+    const taken = clear(queue, { steering: [], followUp: [local.text, local.text] }, "mixed");
+    expect(taken.followUp).toEqual([
+      { text: local.text, intent: "followUp", images: remote },
+      local,
+    ]);
+  });
+
+  it("adds images to an existing unknown entry and releases remote images on exit", () => {
+    const queue = new SessionQueuePayloads();
+    const images = [{ type: "image" as const, data: "AA==", mimeType: "image/png" }];
+    queue.update("remote", { steering: [], followUp: ["remote"] });
+    queue.update("remote", {
+      steering: [],
+      followUp: ["remote"],
+      imagePayloads: { steering: [], followUp: [images] },
+    });
+    expect(queue.release("remote")).toEqual([{ text: "remote", intent: "followUp", images }]);
+    expect(queue.release("remote")).toEqual([]);
   });
 
   it("removes the local steer command when converting a message to follow up", () => {

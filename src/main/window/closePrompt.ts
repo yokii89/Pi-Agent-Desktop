@@ -4,10 +4,10 @@ import { WINDOW_IPC } from "../../shared/ipc";
 import type { WindowCloseRequest } from "../../shared/windowClose";
 import { procService } from "../proc/procService";
 import { listLiveSessions } from "../session/piSession";
-import { getSettings, updateSettings } from "../settings/settings";
+import { getSettings, isSettingsReadOnly, updateSettings } from "../settings/settings";
 import { liveTerminalCount } from "../terminal/terminal";
 import { ClosePromptProtocol } from "./closePromptProtocol";
-import { setQuitProcPolicy } from "./quitPolicy";
+import { setQuitProcPolicy, setUpdateRestartRequested } from "./quitPolicy";
 import {
   applyTrayEnabled,
   cancelQuitting,
@@ -33,7 +33,8 @@ export function attachClosePrompt(win: BrowserWindow): void {
   };
   const hide = (remember: boolean): void => {
     if (!ensureTrayForHide()) throw new Error(t("window.close.hide.blocked"));
-    updateSettings({ showInTray: true, ...(remember ? { closeAction: "tray" as const } : {}) });
+    if (!isSettingsReadOnly())
+      updateSettings({ showInTray: true, ...(remember ? { closeAction: "tray" as const } : {}) });
     win.hide();
   };
   const fallback = (): void => {
@@ -74,6 +75,7 @@ export function attachClosePrompt(win: BrowserWindow): void {
     execute: (decision) => {
       if (decision.kind === "process-quit") {
         if (decision.action === "cancel") {
+          setUpdateRestartRequested(false);
           cancelQuitting();
           return;
         }
@@ -86,7 +88,7 @@ export function attachClosePrompt(win: BrowserWindow): void {
       } else if (action === "tray") {
         hide(remember);
       } else {
-        if (remember) updateSettings({ closeAction: "quit" });
+        if (remember && !isSettingsReadOnly()) updateSettings({ closeAction: "quit" });
         quit();
       }
     },

@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import { app } from "electron";
+import { t } from "../../shared/i18n";
 import type {
   PiAuthProviderStatus,
   PiAuthSnapshot,
   PiAuthUpsertRequest,
   PiImportableProvider,
 } from "../../shared/ipc";
+import { readProfileObject, writeProfileObject } from "../settings/profileFile";
 import {
   extractSecret,
   isGatewayProvider,
@@ -65,10 +66,6 @@ function registryFile(): string {
   return path.join(app.getPath("userData"), FILENAME);
 }
 
-function stripBom(raw: string): string {
-  return raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
-}
-
 function emptyFile(): CredentialsFile {
   return { version: FILE_VERSION, credentials: [], activeByProvider: {}, activeCredentialId: null };
 }
@@ -81,16 +78,20 @@ function isStoredCredential(
   return typeof r.id === "string" && typeof r.provider === "string";
 }
 
-function readRegistryLenient(): CredentialsFile {
+class UnreadableRegistry extends Error {}
+
+function readRegistry(): CredentialsFile {
   try {
-    const raw = fs.readFileSync(registryFile(), "utf8");
-    const parsed = JSON.parse(stripBom(raw)) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return emptyFile();
-    const record = parsed as Partial<CredentialsFile>;
+    const record = readProfileObject(registryFile());
+    if (!record) return emptyFile();
+    if (
+      (record.version !== undefined && record.version !== FILE_VERSION) ||
+      !Array.isArray(record.credentials) ||
+      !record.credentials.every(isStoredCredential)
+    )
+      throw new Error("INVALID_CREDENTIALS");
     // 旧注册表没有 origin：默认按 PiDesk 创建处理（与当时行为一致）
-    const credentials = (
-      Array.isArray(record.credentials) ? record.credentials.filter(isStoredCredential) : []
-    ).map(
+    const credentials = record.credentials.map(
       (credential): StoredCredential => ({
         ...credential,
         origin: credential.origin === "pi" ? "pi" : "pidesk",
@@ -108,14 +109,12 @@ function readRegistryLenient(): CredentialsFile {
         : null;
     return { version: FILE_VERSION, credentials, activeByProvider, activeCredentialId };
   } catch {
-    return emptyFile();
+    throw new UnreadableRegistry(t("settings.modelRegistry.unreadable"));
   }
 }
 
 function writeRegistry(next: CredentialsFile): void {
-  const file = registryFile();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
+  writeProfileObject(registryFile(), next);
 }
 
 /**
@@ -123,7 +122,7 @@ function writeRegistry(next: CredentialsFile): void {
  * 之后 auth.json 只是「当前激活凭据」的投影，权威列表在注册表。
  */
 function migrateFromAuthJsonIfEmpty(): CredentialsFile {
-  const registry = readRegistryLenient();
+  const registry = readRegistry();
   if (registry.credentials.length > 0) return registry;
 
   const auth = readAuthLenient();
@@ -616,7 +615,14 @@ export function activateCredential(id: string): PiAuthSnapshot {
  * 防止 pi 会话恢复或同名模型场景把 defaultProvider 悄悄写回旧厂商。
  */
 export function reassertActiveCredential(): void {
-  const registry = migrateFromAuthJsonIfEmpty();
+  let registry: CredentialsFile;
+  try {
+    registry = migrateFromAuthJsonIfEmpty();
+  } catch (error) {
+    // 自动对齐不能阻断已恢复的 pi 会话。管理凭据时仍明确报告原文件不可读。
+    if (error instanceof UnreadableRegistry) return;
+    throw error;
+  }
   const { activeCredentialId } = resolveActiveProvider(registry);
   if (!activeCredentialId) return;
   const target = registry.credentials.find((c) => c.id === activeCredentialId);

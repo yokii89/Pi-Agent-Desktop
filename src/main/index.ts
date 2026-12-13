@@ -1,7 +1,8 @@
 import "./appProfile";
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, shell } from "electron";
+import { app, BrowserWindow, dialog, shell } from "electron";
+import { t } from "../shared/i18n";
 import { browserWindowOpenResponse, isBrowserContents } from "./browser/browserPolicy";
 import { registerBrowserLifecycle } from "./browser/browserView";
 import { disposeExtensionWorker } from "./extension/extensionWorkerManager";
@@ -21,16 +22,16 @@ import { detectPiExecutablePath } from "./session/piLauncher";
 import { disposeAllSessions } from "./session/piSession";
 import { warmPiShellCache } from "./session/piShell";
 import { migrateLegacySessionTitles } from "./session/sessionNameMigration";
-import { getSettings, updateSettings } from "./settings/settings";
+import { getSettings, retrySettingsLoad, updateSettings } from "./settings/settings";
 import { registerTerminalLifecycle } from "./terminal/terminal";
 import { disposeUpdater, scheduleStartupCheck } from "./updater/updaterService";
 import { disposeViewHost, ensureViewHost } from "./view/viewHost";
 import { registerWallpaperProtocol } from "./wallpaper/wallpaperProtocol";
-import { requestProcessQuitPrompt } from "./window/closePrompt";
 import { createMainWindow } from "./window/createMainWindow";
 import { disposeInspectorWindow } from "./window/inspectorWindow";
-import { getQuitProcPolicy, setQuitProcPolicy } from "./window/quitPolicy";
-import { disposeTray, initTrayFromSettings, markQuitting } from "./window/tray";
+import { registerQuitLifecycle } from "./window/quitLifecycle";
+import { getQuitProcPolicy } from "./window/quitPolicy";
+import { disposeTray, initTrayFromSettings } from "./window/tray";
 
 if (!registerToastActivation()) app.exit(0);
 
@@ -92,6 +93,18 @@ function bootstrapEnvironmentProbe(): void {
 }
 
 app.whenReady().then(async () => {
+  while (!retrySettingsLoad()) {
+    const choice = dialog.showMessageBoxSync({
+      type: "warning",
+      title: "PiDesk",
+      message: t("settings.profile.unreadable"),
+      detail: t("settings.profile.preserve", { dir: app.getPath("userData") }),
+      buttons: [t("common.retry"), t("settings.profile.continue")],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (choice === 1) break;
+  }
   registerIpc();
   registerWallpaperProtocol();
   registerImagePreviewProtocol();
@@ -128,28 +141,7 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
-/**
- * 应用退出前若有存活后台进程则统一确认（docs/design/37 §6）。
- * 默认「一并结束」；「保留」只放弃登记不 kill。
- */
-app.on("before-quit", (event) => {
-  if (getQuitProcPolicy() !== null) {
-    markQuitting();
-    return;
-  }
-  const alive = procService.listAllAlive();
-  if (alive.length === 0) {
-    markQuitting();
-    return;
-  }
-  event.preventDefault();
-  if (!requestProcessQuitPrompt()) {
-    // 没有可接管询问的主窗口时保留既有的默认退出策略，不创建原生对话框。
-    setQuitProcPolicy("kill");
-    markQuitting();
-    app.quit();
-  }
-});
+registerQuitLifecycle();
 
 app.on("will-quit", () => {
   disposeTray();

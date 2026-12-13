@@ -6,7 +6,7 @@ import { MAX_PROMPT_IMAGES, readPromptImages } from "./promptImages";
 function images(count: number): PiImageContent[] {
   return Array.from({ length: count }, (_, index) => ({
     type: "image",
-    data: `image-${index}`,
+    data: Buffer.from(`image-${index}`).toString("base64"),
     mimeType: "image/png",
   }));
 }
@@ -15,7 +15,7 @@ describe("prompt image validation", () => {
   it("preserves all images in order when the message meets the limit", () => {
     const input = images(MAX_PROMPT_IMAGES);
     expect(readPromptImages(input)).toEqual(input);
-    expect(readPromptImages([null, ...input, { type: "text", text: "ignored" }])).toEqual(input);
+    expect(() => readPromptImages([null, ...input, { type: "text", text: "ignored" }])).toThrow();
   });
 
   it("rejects the whole over-limit send instead of accepting a truncated image list", () => {
@@ -37,11 +37,18 @@ describe("prompt image validation", () => {
     }
   });
 
-  it("treats missing and malformed image lists as empty", () => {
+  it("allows missing lists but rejects malformed, empty, or unsupported payloads as a whole", () => {
     expect(readPromptImages(undefined)).toEqual([]);
-    expect(readPromptImages("image")).toEqual([]);
-    expect(readPromptImages([null, 1, { type: "image", data: 1, mimeType: "image/png" }])).toEqual(
-      [],
-    );
+    expect(readPromptImages([])).toEqual([]);
+    for (const value of [
+      "image",
+      [null, 1],
+      [{ type: "image", data: 1, mimeType: "image/png" }],
+      [{ type: "image", data: "", mimeType: "image/png" }],
+      [{ type: "image", data: "!!!!", mimeType: "image/png" }],
+      [{ type: "image", data: "YQ==", mimeType: "image/svg+xml" }],
+    ]) {
+      expect(() => readPromptImages(value)).toThrow();
+    }
   });
 });

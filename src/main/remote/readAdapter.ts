@@ -1,11 +1,14 @@
+import { createHash } from "node:crypto";
 import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { HISTORY_IMAGE_BYTES, type RemoteImage } from "../../shared/remote/images";
 import { classifyRemoteTool } from "../../shared/remote/toolKind";
 import type { RemoteMessage } from "./readOnlyBridge";
 import { sanitizeRemoteText } from "./sanitize";
+import { scanTranscript, TRANSCRIPT_SCAN_BYTES } from "./transcriptScan";
 
-/** Match the local companion's read budget before loading a transcript into memory. */
-export const REMOTE_HISTORY_BYTES = 2 * 1024 * 1024;
+/** Whole-file scan budget; scanning uses fixed-size blocks and bounded lines. */
+export const REMOTE_HISTORY_BYTES = TRANSCRIPT_SCAN_BYTES;
 const MAX_MESSAGES = 2_000;
 const MESSAGE_CHUNK = 6_000;
 
@@ -43,9 +46,52 @@ export async function remoteSessionFile(
   return resolved;
 }
 
-/** Keep visible text only, including tool results supported by the current phone protocol. */
-export function projectRemoteMessages(raw: readonly unknown[], running = false): RemoteMessage[] {
-  const messages: RemoteMessage[] = [];
+/** Validate canonical base64 before decoding; Node's permissive decoder alone is insufficient. */
+export function remoteUserImages(value: unknown): { image: RemoteImage; data: string }[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  const item = value as Record<string, unknown>;
+  if (item.role !== "user" || item.display === false || !Array.isArray(item.content)) return [];
+  const images: { image: RemoteImage; data: string }[] = [];
+  for (const block of item.content) {
+    if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+    const part = block as Record<string, unknown>;
+    const { data, mimeType } = part;
+    if (
+      part.type !== "image" ||
+      !["image/jpeg", "image/png", "image/gif", "image/webp"].includes(String(mimeType)) ||
+      typeof data !== "string" ||
+      !data.length ||
+      data.length % 4 !== 0 ||
+      data.length > Math.ceil(HISTORY_IMAGE_BYTES / 3) * 4 ||
+      /[^A-Za-z0-9+/=]/.test(data)
+    )
+      continue;
+    const decoded = Buffer.from(data, "base64");
+    if (
+      !decoded.length ||
+      decoded.length > HISTORY_IMAGE_BYTES ||
+      decoded.toString("base64") !== data
+    )
+      continue;
+    images.push({
+      image: {
+        id: createHash("sha256").update(decoded).digest("hex"),
+        mimeType: mimeType as RemoteImage["mimeType"],
+        bytes: decoded.length,
+      },
+      data,
+    });
+    if (images.length === 8) break;
+  }
+  return images;
+}
+
+/** Keep user image descriptions and visible text; image bodies never enter history pages. */
+export function projectRemoteMessages(
+  raw: readonly unknown[],
+  running = false,
+): (RemoteMessage & { images?: RemoteImage[] })[] {
+  const messages: (RemoteMessage & { images?: RemoteImage[] })[] = [];
   for (const [index, value] of raw.entries()) {
     if (!value || typeof value !== "object" || Array.isArray(value)) continue;
     const item = value as Record<string, unknown>;
@@ -68,12 +114,14 @@ export function projectRemoteMessages(raw: readonly unknown[], running = false):
         ? classifyRemoteTool(item.toolName)
         : undefined;
     const isError = role === "tool" && item.isError === true;
-    if (!body.trim()) continue;
-    for (let start = 0; start < body.length; start += MESSAGE_CHUNK) {
+    const images = remoteUserImages(item).map(({ image }) => image);
+    if (!body.trim() && !images.length) continue;
+    for (let start = 0; start < Math.max(body.length, 1); start += MESSAGE_CHUNK) {
       messages.push({
         id: `m_${index}_${start}`,
         role,
         text: body.slice(start, start + MESSAGE_CHUNK),
+        ...(start === 0 && images.length ? { images } : {}),
         ...(toolKind ? { toolKind } : {}),
         state:
           role === "assistant" && running && start + MESSAGE_CHUNK >= body.length
@@ -97,34 +145,47 @@ export async function readRemoteHistory(
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.size > REMOTE_HISTORY_BYTES) throw new Error("RESOURCE_UNAVAILABLE");
-    const buffer = Buffer.alloc(REMOTE_HISTORY_BYTES + 1);
-    let total = 0;
-    while (total < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
-      if (!bytesRead) break;
-      total += bytesRead;
-    }
-    if (
-      total > REMOTE_HISTORY_BYTES ||
-      (await remoteSessionFile(file, directory, sessionRoot)) !== resolved
-    )
+    const messages: ReturnType<typeof projectRemoteMessages>[] = [];
+    await scanTranscript(
+      handle,
+      info.size,
+      (line) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+        const entry = parsed as Record<string, unknown>;
+        if (entry.type === "message" && entry.display !== false) {
+          // Project immediately so the bounded legacy window never retains base64.
+          messages.push(projectRemoteMessages([entry.message]));
+          if (messages.length > MAX_MESSAGES) messages.splice(0, messages.length - MAX_MESSAGES);
+        }
+      },
+      0,
+      undefined,
+      true,
+    );
+    if ((await remoteSessionFile(file, directory, sessionRoot)) !== resolved)
       throw new Error("RESOURCE_UNAVAILABLE");
     const current = await stat(resolved);
-    if (current.dev !== info.dev || current.ino !== info.ino)
+    if (
+      current.dev !== info.dev ||
+      current.ino !== info.ino ||
+      current.birthtimeMs !== info.birthtimeMs
+    )
       throw new Error("RESOURCE_UNAVAILABLE");
-    const messages: unknown[] = [];
-    for (const line of buffer.subarray(0, total).toString("utf8").split("\n")) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      const entry = parsed as Record<string, unknown>;
-      if (entry.type === "message" && entry.display !== false) messages.push(entry.message);
-    }
-    return projectRemoteMessages(messages.slice(-MAX_MESSAGES));
+    if (
+      current.size !== info.size ||
+      current.mtimeMs !== info.mtimeMs ||
+      current.ctimeMs !== info.ctimeMs
+    )
+      throw new Error("STATE_UNAVAILABLE");
+    return messages.flatMap((parts, index) =>
+      parts.map((message) => ({ ...message, id: message.id.replace(/^m_0_/, `m_${index}_`) })),
+    );
   } finally {
     await handle.close();
   }

@@ -13,6 +13,59 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("v2 control request lifecycle", () => {
+  it.each(["AUTH_REAUTH_REQUIRED", "AUTH_NETWORK_ERROR", "SECURE_STORAGE_UNAVAILABLE"])(
+    "does not prepare or send a room mutation when the account provider fails: %s",
+    async (code) => {
+      const fetcher = vi.fn<ControlFetch>();
+      const beforeSend = vi.fn(async () => {});
+      const client = new ControlClient(
+        "https://relay.example",
+        () => "request",
+        fetcher,
+        Date.now,
+        {
+          ...options,
+          account: {
+            accountId: owner,
+            token: async () => {
+              throw new Error(code);
+            },
+          },
+        },
+      );
+      await expect(
+        client.request("POST", "/auth/refresh", "room-token", {}, (v) => v, "rotation", beforeSend),
+      ).rejects.toThrow(code);
+      expect(beforeSend).not.toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+  it("does not send or convert a local preparation failure into network uncertainty", async () => {
+    const fetcher = vi.fn<ControlFetch>();
+    const client = new ControlClient(
+      "https://relay.example",
+      () => "request",
+      fetcher,
+      Date.now,
+      options,
+    );
+    await expect(
+      client.request(
+        "POST",
+        "/auth/refresh",
+        "room-token",
+        {},
+        (v) => v,
+        "rotation",
+        async () => {
+          throw new Error("SECURE_STORAGE_UNAVAILABLE");
+        },
+      ),
+    ).rejects.toThrow("SECURE_STORAGE_UNAVAILABLE");
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it("keeps the request deadline active while reading a stalled response body", async () => {
     let signal: AbortSignal | undefined;
     let reading = false;

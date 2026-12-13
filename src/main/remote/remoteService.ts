@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SessionPushMessage, SessionUiPush } from "../../shared/ipc";
+import type { SessionPushMessage } from "../../shared/ipc";
 import {
   ConnectionRenewal,
   type ControlClient,
@@ -53,6 +53,7 @@ import {
   saveRemoteOperations,
 } from "../settings/remoteStore";
 import { getSettings } from "../settings/settings";
+import { subscribeInteractionViews } from "../view/interactionViews";
 import {
   cancelDesktopLogin,
   desktopAccessToken,
@@ -173,9 +174,9 @@ export class RemoteService {
     if (this.source.observe(event)) this.scheduleEventTick();
   });
   private readonly unsubscribeUi = subscribeSessionUiEvents((event) => {
-    this.observeUiNotification(event);
-    this.scheduleEventTick();
+    if (event.type !== "notice") this.scheduleEventTick();
   });
+  private readonly unsubscribeViews = subscribeInteractionViews(() => this.scheduleEventTick());
   private observeNotificationOutcome(event: SessionPushMessage): void {
     const updates =
       event.type === "event" ? [event.payload] : event.type === "eventBatch" ? event.payload : [];
@@ -213,9 +214,6 @@ export class RemoteService {
     this.notificationOutcomes.set(event.sessionId, { kind, session });
     if (this.notificationOutcomes.size > 100)
       this.notificationOutcomes.delete(this.notificationOutcomes.keys().next().value as string);
-  }
-  private observeUiNotification(_event: SessionUiPush): void {
-    // The authoritative pending interaction list is read together with the next desktop tick.
   }
   private scheduleEventTick(): void {
     if (!this.ready || this.eventTimer) return;
@@ -402,7 +400,7 @@ export class RemoteService {
         ? "connected"
         : this.starting || this.connecting || this.socket
           ? "connecting"
-          : this.stopped
+          : this.stopped && !this.timer
             ? "paused"
             : "disconnected",
       enrollment,
@@ -706,7 +704,10 @@ export class RemoteService {
   async start(): Promise<void> {
     if (!this.stopped || this.starting) return;
     this.starting = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     const generation = this.generation;
+    let restoringAccount = false;
     try {
       this.credential = loadRemoteCredential();
       if (!this.credential) return;
@@ -714,9 +715,12 @@ export class RemoteService {
       if (!this.account.getSnapshot() || this.accountAuthEpoch !== desktopAuthGeneration()) {
         if (!hasDesktopAuth()) fail("ACCOUNT_AUTH_REQUIRED");
         const authGeneration = desktopAuthGeneration();
+        restoringAccount = true;
         await this.account.connectWithTokenProvider(this.credential.relayOrigin, () =>
           desktopAccessToken(authGeneration),
         );
+        if (generation !== this.generation) return;
+        restoringAccount = false;
         this.accountAuthEpoch = authGeneration;
       }
       if (generation !== this.generation) return;
@@ -737,17 +741,42 @@ export class RemoteService {
       this.stopped = false;
       await this.connect();
     } catch (cause) {
-      if (generation === this.generation) this.error = remoteError(cause, "CONTROL_FAILED");
+      if (generation === this.generation) {
+        const code = remoteError(cause, "CONTROL_FAILED");
+        this.error = code;
+        if (
+          restoringAccount &&
+          [
+            "NETWORK_UNCERTAIN",
+            "AUTH_NETWORK_ERROR",
+            "AUTH_NETWORK_UNAVAILABLE",
+            "AUTH_NETWORK_TIMEOUT",
+            "STATE_UNAVAILABLE",
+            "RATE_LIMITED",
+          ].includes(code)
+        )
+          this.schedule(
+            code === "RATE_LIMITED" && cause instanceof ControlError
+              ? Math.max(this.reconnectDelay(), cause.retryAfterMs)
+              : this.reconnectDelay(),
+            true,
+          );
+      }
     } finally {
       if (generation === this.generation) this.starting = false;
     }
   }
-  private schedule(delay?: number): void {
+  private schedule(delay?: number, restoreAccount = false): void {
     if (this.timer) clearTimeout(this.timer);
-    if (!this.stopped)
+    this.timer = null;
+    const generation = this.generation;
+    if (!this.stopped || restoreAccount)
       this.timer = setTimeout(
         () => {
-          void (this.ready ? this.tick() : this.connect());
+          this.timer = null;
+          if (generation !== this.generation) return;
+          if (restoreAccount) void this.start();
+          else if (!this.stopped) void (this.ready ? this.tick() : this.connect());
         },
         delay ?? (this.ready ? RELAY_TIMING.localReconcileMs : this.reconnectDelay()),
       );
@@ -792,10 +821,11 @@ export class RemoteService {
       let queued = 0;
       let queuedBytes = 0;
       this.socket = ws;
+      const isCurrent = () => this.socket === ws && !this.stopped && generation === this.generation;
       const authTimer = setTimeout(() => ws.close(), LIMITS.authMs);
       let authenticated = false;
       ws.onopen = () => {
-        if (this.socket === ws)
+        if (isCurrent())
           ws.send(
             encodeClientSocketFrame(
               { controlVersion: 2, type: "authenticate", accessToken: token },
@@ -814,7 +844,7 @@ export class RemoteService {
         }
         received = received
           .then(async () => {
-            if (this.socket !== ws) return;
+            if (!isCurrent()) return;
             const raw = String(event.data);
             const r = parseRelaySocketFrame(raw, "desktop");
             if (!authenticated) {
@@ -873,8 +903,8 @@ export class RemoteService {
               this.stateRevision = -1;
               renewal.start(r.accountExpiresAt);
               clearTimeout(authTimer);
-              await this.pairing?.reconcile(this.startup);
-              if (this.socket !== ws) return;
+              await this.pairing?.reconcile(this.startup, isCurrent);
+              if (!isCurrent()) return;
               this.startup = false;
               this.ready = true;
               this.reconnectAttempts = 0;
@@ -900,7 +930,8 @@ export class RemoteService {
               } else {
                 const state = r.state;
                 if (state.revision > this.stateRevision) {
-                  await this.pairing?.applyState(state);
+                  await this.pairing?.applyState(state, isCurrent);
+                  if (!isCurrent()) return;
                   this.stateRevision = state.revision;
                 }
               }
@@ -943,7 +974,7 @@ export class RemoteService {
             this.deliver(context, frame, ws);
           })
           .catch((cause) => {
-            if (this.socket === ws) this.error = remoteError(cause);
+            if (isCurrent()) this.error = remoteError(cause);
             ws.close();
           })
           .finally(() => {
@@ -1022,6 +1053,12 @@ export class RemoteService {
     this.ticking = true;
     const generation = this.generation;
     const pairing = this.pairing;
+    const socket = this.socket;
+    const isCurrent = () =>
+      !this.stopped &&
+      generation === this.generation &&
+      this.pairing === pairing &&
+      this.socket === socket;
     try {
       if (
         !this.access ||
@@ -1034,8 +1071,8 @@ export class RemoteService {
         pairing.grant?.state === "revoked" &&
         (pairing.revocationPending || pairing.needsRevocationSync())
       )
-        await pairing.revoke();
-      if (this.stopped || generation !== this.generation) return;
+        await pairing.revoke(isCurrent);
+      if (!isCurrent()) return;
       await this.bridge.tick((context, frame) => this.deliver(context, frame));
       if (generation === this.generation) this.error = null;
     } catch (cause) {
@@ -1108,6 +1145,7 @@ export class RemoteService {
     this.stop();
     this.unsubscribe();
     this.unsubscribeUi();
+    this.unsubscribeViews();
     this.releaseViewing();
     if (this.eventTimer) clearTimeout(this.eventTimer);
   }

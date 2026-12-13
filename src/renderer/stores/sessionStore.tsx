@@ -1063,7 +1063,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // 队列变化：queue_update 是全量快照；收缩 = 交付（主动 clear_queue 时除外）
       if (message.type === "event" && message.payload.type === "queue_update") {
         const { steering, followUp } = message.payload;
-        const delivered = queuePayloads.current.update(sessionId, { steering, followUp });
+        const delivered = queuePayloads.current.update(sessionId, message.payload);
         const capture = turnFileChangesService.coordinator.get(sessionId);
         const continuesTurn = capture !== null && !capture.settled;
         setState((prev) => {

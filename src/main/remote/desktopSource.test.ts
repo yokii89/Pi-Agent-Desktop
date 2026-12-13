@@ -1,5 +1,6 @@
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionPushMessage } from "../../shared/ipc";
 import type { RemoteSessionConfiguration } from "../../shared/remote/business";
 
 const f = vi.hoisted(() => ({
@@ -16,6 +17,7 @@ const f = vi.hoisted(() => ({
   meta: vi.fn(),
   state: vi.fn(),
   ensure: vi.fn(),
+  prompt: vi.fn(),
 }));
 vi.mock("../settings/settings", () => ({ getSettings: () => ({ projects: f.projects }) }));
 vi.mock("../session/piInfo", () => ({ getPiAgentDir: () => "C:/pi" }));
@@ -37,7 +39,7 @@ vi.mock("../session/piSession", () => ({
   fetchSessionMessages: f.fetch,
   abortSession: vi.fn(),
   fetchSessionState: f.state,
-  promptSession: vi.fn(),
+  promptSession: f.prompt,
   respondSessionUi: vi.fn(),
   setSessionName: vi.fn(),
 }));
@@ -84,7 +86,126 @@ beforeEach(() => {
   f.history.mockResolvedValue([{ id: "m_0_0", role: "user", text: "disk", state: "done" }]);
 });
 
+afterEach(() => vi.restoreAllMocks());
+
 describe("desktop remote catalog integration", () => {
+  it("passes remote image and text together to the existing pi prompt path", async () => {
+    const source = new DesktopReadOnlySource();
+    const [session] = await source.sessions(["allowed"]);
+    f.ensure.mockResolvedValue({ sessionId: "runtime" });
+    f.prompt.mockResolvedValue("queued");
+    const images = [{ type: "image" as const, mimeType: "image/png", data: "YQ==" }];
+    expect(await source.send(session, "Look at this", images)).toEqual({ disposition: "queued" });
+    expect(f.prompt).toHaveBeenCalledExactlyOnceWith("runtime", "Look at this", {
+      streamingBehavior: "followUp",
+      images,
+    });
+  });
+  it("restores an opaque conversation revision from metadata without reading history", async () => {
+    f.meta.mockResolvedValue({ configuration: {}, conversationActivity: "visible-text-hash" });
+    const source = new DesktopReadOnlySource();
+    const [session] = await source.sessions(["allowed"]);
+    const first = await source.conversationRevision(session);
+    expect(first).toMatch(/^[a-f0-9]{64}$/);
+    expect(session).not.toHaveProperty("conversationActivity");
+    expect(session).not.toHaveProperty("conversationRevision");
+    expect(f.meta).toHaveBeenLastCalledWith(summary().file);
+    expect(f.guard).toHaveBeenLastCalledWith(
+      summary().file,
+      path.join("C:/pi", "sessions", "--C--projects-allowed--"),
+      path.join("C:/pi", "sessions"),
+    );
+    const restored = new DesktopReadOnlySource();
+    const [restoredSession] = await restored.sessions(["allowed"]);
+    expect(await restored.conversationRevision(restoredSession)).toBe(first);
+    f.list.mockResolvedValue([{ ...summary(), updatedAt: 500 }]);
+    await source.sessions(["allowed"]);
+    expect(await source.conversationRevision(session)).toBe(first);
+    f.meta.mockResolvedValue({ configuration: {}, conversationActivity: "new-visible-text-hash" });
+    expect(await source.conversationRevision(session)).not.toBe(first);
+    expect(f.history).not.toHaveBeenCalled();
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it("reconciles metadata-only branch changes from the visible history without rereading tool appends", async () => {
+    const source = new DesktopReadOnlySource();
+    let meta = {
+      configuration: {},
+      conversationActivity: "same-last-text",
+      branchActivity: null as string | null,
+    };
+    f.meta.mockImplementation(async () => meta);
+    const [session] = await source.sessions(["allowed"]);
+    const initial = await source.conversationRevision(session);
+    expect(f.history).not.toHaveBeenCalled();
+    meta = { ...meta, branchActivity: "first-branch" };
+    f.history.mockResolvedValue([
+      { id: "user", role: "user", text: "Earlier ancestor", state: "done" },
+    ]);
+    const branched = await source.conversationRevision(session);
+    expect(branched).not.toBe(initial);
+    expect(f.history).toHaveBeenCalledOnce();
+    f.history.mockResolvedValue([
+      { id: "user", role: "user", text: "Earlier ancestor", state: "done" },
+      { id: "tool", role: "tool", text: "private", state: "done" },
+    ]);
+    expect(await source.conversationRevision(session)).toBe(branched);
+    expect(f.history).toHaveBeenCalledOnce();
+    // A branch that only changes tool output has the same actual visible revision.
+    meta = { ...meta, branchActivity: "tool-only-branch" };
+    expect(await source.conversationRevision(session)).toBe(branched);
+    expect(f.history).toHaveBeenCalledTimes(2);
+    meta = { ...meta, branchActivity: "back-to-empty" };
+    f.history.mockResolvedValue([]);
+    expect(await source.conversationRevision(session)).not.toBe(branched);
+    const restored = new DesktopReadOnlySource();
+    const [restoredSession] = await restored.sessions(["allowed"]);
+    expect(await restored.conversationRevision(restoredSession)).toBe(
+      await source.conversationRevision(session),
+    );
+  });
+
+  it("binds empty conversation revisions to the guarded session file", async () => {
+    f.list.mockResolvedValue([
+      summary(),
+      { ...summary(), file: summary().file.replace("history.jsonl", "second.jsonl") },
+    ]);
+    const source = new DesktopReadOnlySource();
+    const [first, second] = await source.sessions(["allowed"]);
+    expect(await source.conversationRevision(first)).not.toBe(
+      await source.conversationRevision(second),
+    );
+    f.guard.mockRejectedValueOnce(new Error("unsafe path"));
+    await expect(source.conversationRevision(first)).rejects.toThrow("unsafe path");
+  });
+
+  it("keeps metadata revisions available for a live session before its file exists", async () => {
+    const source = new DesktopReadOnlySource();
+    f.list.mockResolvedValue([]);
+    f.ensure.mockResolvedValue({ sessionId: "created" });
+    f.state.mockResolvedValue({ sessionFile: summary().file });
+    f.liveId.mockReturnValue("created");
+    f.hasSession.mockReturnValue(true);
+    const created = await source.create("allowed", "New", "creation-key");
+    f.guard.mockRejectedValue(Object.assign(new Error("not persisted"), { code: "ENOENT" }));
+    const revision = await source.conversationRevision(created);
+    expect(revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(await source.conversationRevision(created)).toBe(revision);
+    f.hasSession.mockReturnValue(false);
+    await expect(source.conversationRevision(created)).rejects.toThrow("not persisted");
+    expect(f.history).not.toHaveBeenCalled();
+  });
+
+  it("rechecks project ownership after awaiting conversation metadata", async () => {
+    const source = new DesktopReadOnlySource();
+    const [session] = await source.sessions(["allowed"]);
+    f.meta.mockImplementationOnce(async () => {
+      f.projects = [];
+      return { conversationActivity: "visible" };
+    });
+    await expect(source.conversationRevision(session)).rejects.toThrow("RESOURCE_UNAVAILABLE");
+  });
+
   it("lists only selected configured projects using opaque session ids and guarded paths", async () => {
     const source = new DesktopReadOnlySource();
     const sessions = await source.sessions(["allowed", "unknown"]);
@@ -135,6 +256,190 @@ describe("desktop remote catalog integration", () => {
       modelLabel: "Actual model",
       thinkingLevel: "max",
     });
+  });
+  it("reuses live configuration across tool ticks while refreshing disk summaries and metadata", async () => {
+    const source = new DesktopReadOnlySource();
+    f.liveId.mockReturnValue("live-1");
+    f.state.mockResolvedValue({ model: { name: "Actual" }, thinkingLevel: "low" });
+    await source.sessions(["allowed"]);
+    for (let tick = 0; tick < 3; tick++) {
+      source.observe({
+        sessionId: "live-1",
+        type: "eventBatch",
+        payload: [
+          { type: "tool_execution_start", toolCallId: `${tick}`, toolName: "read" },
+          {
+            type: "message_end",
+            message: { role: "toolResult", content: [{ type: "text", text: "done" }] },
+          },
+        ],
+      });
+      f.list.mockResolvedValue([
+        { ...summary(), updatedAt: tick + 2, latestUserMessage: `${tick}` },
+      ]);
+      const [session] = await source.sessions(["allowed"]);
+      expect(session).toMatchObject({
+        modelLabel: "Actual",
+        updatedAt: tick + 2,
+        preview: `${tick}`,
+      });
+    }
+    expect(f.state).toHaveBeenCalledExactlyOnceWith("live-1");
+    expect(f.list).toHaveBeenCalledTimes(4);
+    expect(f.meta).toHaveBeenCalledTimes(4);
+  });
+  it.each<SessionPushMessage>([
+    { sessionId: "live-1", type: "event", payload: { type: "agent_start" } },
+    { sessionId: "live-1", type: "event", payload: { type: "session_info_changed" } },
+    {
+      sessionId: "live-1",
+      type: "eventBatch",
+      payload: [{ type: "thinking_level_changed", level: "high" }],
+    },
+    { sessionId: "live-1", type: "exit", payload: 0 },
+    { sessionId: "live-1", type: "error", payload: "process error" },
+  ])("invalidates configuration on lifecycle and configuration events: %j", async (event) => {
+    const source = new DesktopReadOnlySource();
+    f.liveId.mockReturnValue("live-1");
+    f.state.mockResolvedValue({ model: { name: "Before" }, thinkingLevel: "low" });
+    await source.sessions(["allowed"]);
+    source.observe({ sessionId: "unrelated", type: "exit", payload: 0 });
+    await source.sessions(["allowed"]);
+    expect(f.state).toHaveBeenCalledTimes(1);
+    expect(source.observe(event)).toBe(true);
+    f.state.mockResolvedValue({ model: { name: "After" }, thinkingLevel: "high" });
+    expect((await source.sessions(["allowed"]))[0]).toMatchObject({
+      modelLabel: "After",
+      thinkingLevel: "high",
+    });
+    await source.sessions(["allowed"]);
+    expect(f.state).toHaveBeenCalledTimes(2);
+  });
+  it("refreshes immediately when saved model or thinking metadata changes, including reversion", async () => {
+    const source = new DesktopReadOnlySource();
+    f.liveId.mockReturnValue("live-1");
+    f.state.mockResolvedValue({ model: { name: "Live" }, thinkingLevel: "high" });
+    const saved = { modelLabel: "Saved", thinkingLevel: "low" };
+    for (const configuration of [
+      saved,
+      { ...saved, modelLabel: "Saved new model" },
+      { ...saved, thinkingLevel: "max" },
+      saved,
+    ]) {
+      f.meta.mockResolvedValue({ configuration });
+      expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("Live");
+    }
+    expect(f.state).toHaveBeenCalledTimes(4);
+  });
+  it("expires live configuration after thirty seconds", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const source = new DesktopReadOnlySource();
+    f.liveId.mockReturnValue("live-1");
+    f.state.mockResolvedValue({ model: { name: "Before" } });
+    await source.sessions(["allowed"]);
+    now.mockReturnValue(129_999);
+    await source.sessions(["allowed"]);
+    expect(f.state).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(130_000);
+    f.state.mockResolvedValue({ model: { name: "After" } });
+    expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("After");
+    expect(f.state).toHaveBeenCalledTimes(2);
+  });
+  it("backs off failed state reads, uses saved configuration, and recovers within thirty seconds", async () => {
+    let clock = 100_000;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const source = new DesktopReadOnlySource();
+    f.liveId.mockReturnValue("live-1");
+    f.meta.mockResolvedValue({ configuration: { modelLabel: "Saved", thinkingLevel: "off" } });
+    f.state.mockRejectedValue(new Error("unavailable"));
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+      const before = f.state.mock.calls.length;
+      expect((await source.sessions(["allowed"]))[0]).toMatchObject({
+        modelLabel: "Saved",
+        thinkingLevel: "off",
+      });
+      expect(f.state).toHaveBeenCalledTimes(before + 1);
+      clock += delay - 1;
+      await source.sessions(["allowed"]);
+      expect(f.state).toHaveBeenCalledTimes(before + 1);
+      clock++;
+    }
+    f.state.mockResolvedValue({ model: { name: "Recovered" } });
+    expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("Recovered");
+    source.observe({ sessionId: "live-1", type: "event", payload: { type: "agent_start" } });
+    f.state.mockRejectedValue(new Error("unavailable again"));
+    expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("Saved");
+  });
+  it("does not reuse configuration for a different runtime instance or file", async () => {
+    const source = new DesktopReadOnlySource();
+    f.liveId.mockReturnValue("live-1");
+    f.state.mockResolvedValue({ model: { name: "First" } });
+    await source.sessions(["allowed"]);
+    f.liveId.mockReturnValue("live-2");
+    f.state.mockResolvedValue({ model: { name: "Replacement" } });
+    expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("Replacement");
+    f.list.mockResolvedValue([{ ...summary(), file: `${summary().file}.other` }]);
+    f.state.mockResolvedValue({ model: { name: "Other file" } });
+    expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("Other file");
+    expect(f.state.mock.calls).toEqual([["live-1"], ["live-2"], ["live-2"]]);
+  });
+  it("bounds the configuration cache to 512 entries", async () => {
+    const source = new DesktopReadOnlySource();
+    const summaries = Array.from({ length: 513 }, (_, i) => ({
+      ...summary(),
+      file: `${summary().file}.${i}`,
+    }));
+    f.list.mockResolvedValue(summaries);
+    f.liveId.mockImplementation((file: string) => file);
+    f.state.mockResolvedValue({ model: { name: "Live" } });
+    await source.sessions(["allowed"]);
+    expect(f.state).toHaveBeenCalledTimes(513);
+    f.list.mockResolvedValue([summaries[512]]);
+    await source.sessions(["allowed"]);
+    expect(f.state).toHaveBeenCalledTimes(513);
+    f.list.mockResolvedValue([summaries[0]]);
+    await source.sessions(["allowed"]);
+    expect(f.state).toHaveBeenCalledTimes(514);
+  });
+  it("shares a live state read across overlapping scans of different project scopes", async () => {
+    const source = new DesktopReadOnlySource();
+    f.list.mockImplementation(async (dir: string) => (dir === summary().cwd ? [summary()] : []));
+    f.liveId.mockReturnValue("live-1");
+    let resolve!: (state: unknown) => void;
+    f.state.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const first = source.sessions(["allowed"]);
+    const second = source.sessions(["allowed", "private"]);
+    await vi.waitFor(() => expect(f.meta).toHaveBeenCalledTimes(2));
+    expect(f.state).toHaveBeenCalledTimes(1);
+    resolve({ model: { name: "Shared" } });
+    const results = await Promise.all([first, second]);
+    expect(results.map((sessions) => sessions[0].modelLabel)).toEqual(["Shared", "Shared"]);
+    expect(f.state).toHaveBeenCalledTimes(1);
+  });
+  it("prevents an invalidated in-flight read from overwriting newer configuration", async () => {
+    const source = new DesktopReadOnlySource();
+    f.list.mockImplementation(async (dir: string) => (dir === summary().cwd ? [summary()] : []));
+    f.meta.mockResolvedValue({ configuration: { modelLabel: "Saved" } });
+    f.liveId.mockReturnValue("live-1");
+    let resolve!: (state: unknown) => void;
+    f.state.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const stale = source.sessions(["allowed"]);
+    await vi.waitFor(() => expect(f.state).toHaveBeenCalledTimes(1));
+    source.observe({ sessionId: "live-1", type: "event", payload: { type: "agent_start" } });
+    f.state.mockResolvedValue({ model: { name: "Current" } });
+    expect((await source.sessions(["allowed", "private"]))[0].modelLabel).toBe("Current");
+    resolve({ model: { name: "Stale" } });
+    expect((await stale)[0].modelLabel).toBe("Saved");
+    expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("Current");
+    expect(f.state).toHaveBeenCalledTimes(2);
   });
   it("falls back to saved configuration when the live state read fails", async () => {
     f.meta.mockResolvedValue({ configuration: { modelLabel: "saved", thinkingLevel: "off" } });
@@ -245,6 +550,194 @@ describe("desktop remote catalog integration", () => {
     const session = await new DesktopReadOnlySource().create("allowed", "New", "creation-key");
     expect(session).toMatchObject({ modelLabel: "Created model", thinkingLevel: "minimal" });
     expect(f.state).toHaveBeenCalledExactlyOnceWith("created");
+  });
+  it.each([false, true])(
+    "seeds subsequent scans from the create state read (persisted: %s)",
+    async (persisted) => {
+      const source = new DesktopReadOnlySource();
+      f.list.mockResolvedValue(persisted ? [summary()] : []);
+      f.ensure.mockResolvedValue({ sessionId: "created" });
+      f.liveId.mockReturnValue("created");
+      f.hasSession.mockReturnValue(true);
+      f.state.mockResolvedValue({
+        sessionFile: summary().file,
+        model: { name: "Created model" },
+        thinkingLevel: "minimal",
+      });
+      await source.create("allowed", "New", "creation-key");
+      for (let tick = 0; tick < 3; tick++)
+        expect((await source.sessions(["allowed"]))[0]).toMatchObject({
+          modelLabel: "Created model",
+          thinkingLevel: "minimal",
+        });
+      expect(f.state).toHaveBeenCalledExactlyOnceWith("created");
+    },
+  );
+  it("does not seed create state invalidated while the RPC was pending", async () => {
+    const source = new DesktopReadOnlySource();
+    f.ensure.mockResolvedValue({ sessionId: "created" });
+    f.liveId.mockReturnValue("created");
+    f.state.mockImplementationOnce(async () => {
+      source.observe({ sessionId: "created", type: "event", payload: { type: "agent_start" } });
+      return { sessionFile: summary().file, model: { name: "Stale" } };
+    });
+    await source.create("allowed", "New", "creation-key");
+    f.state.mockResolvedValue({ model: { name: "Current" } });
+    expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("Current");
+    expect(f.state).toHaveBeenCalledTimes(2);
+  });
+  it("refreshes unpersisted model and thinking configuration via events, metadata, and TTL", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const source = new DesktopReadOnlySource();
+    f.list.mockResolvedValue([]);
+    f.ensure.mockResolvedValue({ sessionId: "created" });
+    f.liveId.mockReturnValue("created");
+    f.hasSession.mockReturnValue(true);
+    f.state.mockResolvedValue({
+      sessionFile: summary().file,
+      model: { name: "Created" },
+      thinkingLevel: "low",
+    });
+    await source.create("allowed", "New", "creation-key");
+    source.observe({
+      sessionId: "created",
+      type: "event",
+      payload: { type: "thinking_level_changed", level: "high" },
+    });
+    f.state.mockResolvedValue({ model: { name: "Changed" }, thinkingLevel: "high" });
+    expect((await source.sessions(["allowed"]))[0]).toMatchObject({
+      modelLabel: "Changed",
+      thinkingLevel: "high",
+    });
+    f.meta.mockResolvedValue({ configuration: { modelLabel: "Saved", thinkingLevel: "max" } });
+    f.state.mockResolvedValue({ model: { name: "Metadata changed" }, thinkingLevel: "max" });
+    expect((await source.sessions(["allowed"]))[0]).toMatchObject({
+      modelLabel: "Metadata changed",
+      thinkingLevel: "max",
+    });
+    now.mockReturnValue(130_000);
+    f.state.mockResolvedValue({ model: { name: "TTL changed" }, thinkingLevel: "off" });
+    expect((await source.sessions(["allowed"]))[0]).toMatchObject({
+      modelLabel: "TTL changed",
+      thinkingLevel: "off",
+    });
+    expect(f.state).toHaveBeenCalledTimes(4);
+  });
+  it.each(["exit", "replacement", "removed", "replaced"])(
+    "drops unpersisted sessions invalidated during a configuration refresh: %s",
+    async (change) => {
+      const source = new DesktopReadOnlySource();
+      f.list.mockResolvedValue([]);
+      f.ensure.mockResolvedValue({ sessionId: "created" });
+      f.liveId.mockReturnValue("created");
+      f.hasSession.mockReturnValue(true);
+      f.state.mockResolvedValue({ sessionFile: summary().file, model: { name: "Created" } });
+      const created = await source.create("allowed", "New", "creation-key");
+      source.observe({ sessionId: "created", type: "event", payload: { type: "agent_start" } });
+      f.state.mockImplementationOnce(async () => {
+        if (change === "exit") {
+          f.hasSession.mockReturnValue(false);
+          source.observe({ sessionId: "created", type: "exit", payload: 0 });
+        } else if (change === "replacement") f.liveId.mockReturnValue("replacement");
+        else
+          f.projects = change === "removed" ? [] : [{ id: "allowed", name: "New", dir: "C:/new" }];
+        return { model: { name: "Must not escape" } };
+      });
+      expect(await source.sessions(["allowed"])).toEqual([]);
+      await expect(source.messages(created)).rejects.toThrow("RESOURCE_UNAVAILABLE");
+    },
+  );
+  it.each([null, "replacement"])(
+    "discards live configuration if a saved session runtime changes during refresh: %s",
+    async (replacement) => {
+      const source = new DesktopReadOnlySource();
+      f.liveId.mockReturnValue("live-1");
+      f.meta.mockResolvedValue({ configuration: { modelLabel: "Saved", thinkingLevel: "off" } });
+      f.state.mockImplementationOnce(async () => {
+        f.liveId.mockReturnValue(replacement);
+        return { model: { name: "Stale" }, thinkingLevel: "high" };
+      });
+      expect((await source.sessions(["allowed"]))[0]).toMatchObject({
+        modelLabel: "Saved",
+        thinkingLevel: "off",
+      });
+      if (replacement) {
+        f.state.mockResolvedValue({ model: { name: "Replacement" } });
+        expect((await source.sessions(["allowed"]))[0].modelLabel).toBe("Replacement");
+        expect(f.state).toHaveBeenLastCalledWith(replacement);
+      }
+    },
+  );
+  it("keeps a new live session available until pi writes its first conversation message", async () => {
+    const source = new DesktopReadOnlySource();
+    f.list.mockResolvedValue([]);
+    f.ensure.mockResolvedValue({ sessionId: "created" });
+    f.state.mockResolvedValue({ sessionFile: summary().file, model: { name: "Created model" } });
+    f.liveId.mockReturnValue("created");
+    f.hasSession.mockReturnValue(true);
+    const created = await source.create("allowed", "New", "creation-key");
+
+    expect(await source.sessions(["allowed"])).toEqual([created]);
+    expect(await source.sessions(["private"])).toEqual([]);
+    expect(await source.sessions(["allowed"])).toEqual([created]);
+    f.history.mockRejectedValue(Object.assign(new Error("not persisted"), { code: "ENOENT" }));
+    await expect(source.history(created)).resolves.toMatchObject({
+      view: { messages: [], prefixes: [] },
+      tail: { messages: [] },
+    });
+    f.prompt.mockResolvedValue("sent");
+    await expect(source.send(created, "First prompt")).resolves.toEqual({ disposition: "sent" });
+    expect(f.ensure).toHaveBeenLastCalledWith({
+      sessionId: "created",
+      sessionFile: summary().file,
+      cwd: "C:/projects/allowed",
+      reason: "send",
+    });
+    expect(f.prompt).toHaveBeenCalledExactlyOnceWith("created", "First prompt", {
+      streamingBehavior: "followUp",
+    });
+
+    f.list.mockResolvedValue([summary()]);
+    f.history.mockResolvedValue([
+      { id: "saved", role: "user", text: "First prompt", state: "done" },
+    ]);
+    const [persisted] = await source.sessions(["allowed"]);
+    expect(persisted.id).toBe(created.id);
+    expect(persisted.title).toBe("Hello");
+    expect(await source.messages(persisted)).toMatchObject([{ id: "saved", text: "First prompt" }]);
+    f.list.mockResolvedValue([]);
+    expect(await source.sessions(["allowed"])).toEqual([]);
+  });
+  it.each(["exit", "replacement", "removed", "replaced"])(
+    "drops unpersisted sessions after runtime or project changes: %s",
+    async (change) => {
+      const source = new DesktopReadOnlySource();
+      f.list.mockResolvedValue([]);
+      f.ensure.mockResolvedValue({ sessionId: "created" });
+      f.state.mockResolvedValue({ sessionFile: summary().file });
+      f.liveId.mockReturnValue("created");
+      f.hasSession.mockReturnValue(true);
+      const created = await source.create("allowed", "New", "creation-key");
+      expect(await source.sessions(["allowed"])).toHaveLength(1);
+      if (change === "exit") f.hasSession.mockReturnValue(false);
+      else if (change === "replacement") f.liveId.mockReturnValue("other");
+      else f.projects = change === "removed" ? [] : [{ id: "allowed", name: "New", dir: "C:/new" }];
+
+      expect(await source.sessions(["allowed"])).toEqual([]);
+      await expect(source.messages(created)).rejects.toThrow("RESOURCE_UNAVAILABLE");
+    },
+  );
+  it("does not hide history errors other than a missing new session file", async () => {
+    const source = new DesktopReadOnlySource();
+    f.list.mockResolvedValue([]);
+    f.ensure.mockResolvedValue({ sessionId: "created" });
+    f.state.mockResolvedValue({ sessionFile: summary().file });
+    f.liveId.mockReturnValue("created");
+    f.hasSession.mockReturnValue(true);
+    const created = await source.create("allowed", "New", "creation-key");
+    await source.sessions(["allowed"]);
+    f.history.mockRejectedValue(Object.assign(new Error("access denied"), { code: "EACCES" }));
+    await expect(source.history(created)).rejects.toThrow("access denied");
   });
   it("rejects creation if the project is replaced during metadata loading", async () => {
     f.ensure.mockResolvedValue({ sessionId: "created" });

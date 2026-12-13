@@ -60,6 +60,7 @@ export class ControlClient {
     body: Record<string, unknown> | null,
     decode: (v: unknown) => T,
     stableRequestId?: string,
+    beforeSend?: () => Promise<void>,
   ): Promise<T> {
     path = controlPath(path, this.v2.desktopId);
     const requestId = id(stableRequestId ?? this.newId());
@@ -75,6 +76,9 @@ export class ControlClient {
     };
     if (path !== "/v2/meta") headers.Authorization = `Bearer ${await this.v2.account.token()}`;
     if (token) headers["X-PiDesk-Room-Authorization"] = `Bearer ${token}`;
+    // Account authentication may refresh or end a session. Only mark a room mutation
+    // pending after that succeeds, and keep local preparation failures outside transport errors.
+    await beforeSend?.();
     let response: ControlResponse | undefined;
     let r: Record<string, unknown>;
     const controller = new AbortController();

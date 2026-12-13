@@ -17,13 +17,18 @@ const filePath = () => path.join(app.getPath("userData"), "auth0-session.bin");
 /** Read only OS-encrypted account credentials; an unreadable store remains recoverable via logout. */
 export function loadDesktopAuth(): DesktopAuthTokens | null {
   if (cached !== undefined) return cached;
-  if (!fs.existsSync(filePath())) {
+  let encrypted: Buffer;
+  try {
+    encrypted = fs.readFileSync(filePath());
+  } catch (error) {
+    // existsSync 也会把文件暂时被占用报告为 false，不能因此缓存为已退出。
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("AUTH_STORE_INVALID");
     cached = null;
     return null;
   }
   if (!safeStorage.isEncryptionAvailable()) throw new Error("SECURE_STORAGE_UNAVAILABLE");
   try {
-    const value: unknown = JSON.parse(safeStorage.decryptString(fs.readFileSync(filePath())));
+    const value: unknown = JSON.parse(safeStorage.decryptString(encrypted));
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new Error("AUTH_STORE_INVALID");
     const record = value as Record<string, unknown>;
@@ -36,16 +41,8 @@ export function loadDesktopAuth(): DesktopAuthTokens | null {
       !Number.isFinite(record.expiresAt)
     )
       throw new Error("AUTH_STORE_INVALID");
+    // 旧版显示资料缺失或不完整时仍可用有效登录续期，随后从 userinfo 补全。
     const identity = record.identity as DesktopAuthSnapshot["identity"] | undefined;
-    if (
-      identity != null &&
-      (typeof identity !== "object" ||
-        typeof identity.name !== "string" ||
-        typeof identity.subject !== "string" ||
-        identity.name.length > 256 ||
-        identity.subject.length > 256)
-    )
-      throw new Error("AUTH_STORE_INVALID");
     cached = {
       accessToken: record.accessToken,
       refreshToken: record.refreshToken,

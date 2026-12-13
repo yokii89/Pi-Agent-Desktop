@@ -24,7 +24,7 @@ export interface QueueItems<T> {
 
 export type QueuedMessagePayloads = QueueItems<QueuedMessage>;
 
-type QueueKey = keyof PiQueuedMessages;
+type QueueKey = keyof QueuedMessagePayloads;
 const QUEUE_KEYS: QueueKey[] = ["steering", "followUp"];
 const empty = (): QueuedMessagePayloads => ({ steering: [], followUp: [] });
 
@@ -40,7 +40,7 @@ interface SessionQueue {
   closed: boolean;
 }
 
-/** pi 的队列 RPC 只有文本；完整草稿和图片仅在所属会话的窗口内存中保留。 */
+/** 完整草稿保留在窗口内存；旁路发送的图片由主进程队列快照补齐。 */
 export class SessionQueuePayloads {
   private readonly sessions = new Map<string, SessionQueue>();
 
@@ -102,20 +102,33 @@ export class SessionQueuePayloads {
       }
       const dropped = before.slice(0, before.length - overlap);
       removed.push(...dropped);
-      queue.clearing?.removed[key].push(...dropped);
+      if (queue.clearing && !queue.clearing.emptied) queue.clearing.removed[key].push(...dropped);
       queue.current[key] = [
-        ...before.slice(before.length - overlap),
-        ...texts.slice(overlap).map((text): QueuedMessage => {
+        ...before
+          .slice(before.length - overlap)
+          .map((message, index) =>
+            withSnapshotImages(message, snapshot.imagePayloads?.[key][index]),
+          ),
+        ...texts.slice(overlap).map((text, offset): QueuedMessage => {
           const pending = queue.pending[key];
-          let index = pending.findIndex((item) => item.message.text === text);
+          const images = snapshot.imagePayloads?.[key][overlap + offset];
+          let index = pending.findIndex((item) => matchesSnapshot(item.message, text, images));
           // pi 会在入队前展开技能/模板；此时保留原始可编辑草稿而使用展开后的队列正文。
-          if (index < 0 && pending.length === 1 && pending[0].message.text.startsWith("/")) {
+          if (
+            index < 0 &&
+            pending.length === 1 &&
+            pending[0].message.text.startsWith("/") &&
+            matchesSnapshot(pending[0].message, pending[0].message.text, images)
+          ) {
             index = 0;
           }
           const local = index >= 0 ? pending.splice(index, 1)[0].message : undefined;
-          return local
-            ? { ...local, text }
-            : { text, intent: key === "steering" ? "steer" : "followUp" };
+          return withSnapshotImages(
+            local
+              ? { ...local, text }
+              : { text, intent: key === "steering" ? "steer" : "followUp" },
+            images,
+          );
         }),
       ];
     }
@@ -142,13 +155,23 @@ export class SessionQueuePayloads {
       for (let index = snapshot[key].length - 1; index >= 0; index -= 1) {
         const text = snapshot[key][index];
         let found = end - 1;
-        while (found >= 0 && candidates[found].text !== text) found -= 1;
+        while (
+          found >= 0 &&
+          !matchesSnapshot(candidates[found], text, snapshot.imagePayloads?.[key][index])
+        ) {
+          found -= 1;
+        }
         const message = found >= 0 ? candidates[found] : undefined;
         if (message) {
           end = found;
           taken.add(message);
         }
-        result[key].unshift(message ?? { text, intent: key === "steering" ? "steer" : "followUp" });
+        result[key].unshift(
+          withSnapshotImages(
+            message ?? { text, intent: key === "steering" ? "steer" : "followUp" },
+            snapshot.imagePayloads?.[key][index],
+          ),
+        );
       }
       queue.current[key] = queue.current[key].filter((item) => !taken.has(item));
     }
@@ -189,6 +212,30 @@ export class SessionQueuePayloads {
     if (queue) queue.closed = true;
     this.sessions.delete(id);
   }
+}
+
+function matchesSnapshot(
+  message: QueuedMessage,
+  text: string,
+  images: PiImageContent[] | null | undefined,
+): boolean {
+  if (message.text !== text) return false;
+  if (images === undefined) return true;
+  const local = message.images ?? [];
+  return (
+    local.length === (images?.length ?? 0) &&
+    local.every(
+      (image, index) =>
+        image.data === images?.[index].data && image.mimeType === images?.[index].mimeType,
+    )
+  );
+}
+
+function withSnapshotImages(
+  message: QueuedMessage,
+  images: PiImageContent[] | null | undefined,
+): QueuedMessage {
+  return !message.images?.length && images?.length ? { ...message, images } : message;
 }
 
 /** 改变排队类型后，撤回的可编辑 /steer 前缀也必须与当前队列一致。 */
