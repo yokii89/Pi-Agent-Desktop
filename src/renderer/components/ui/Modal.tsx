@@ -3,12 +3,14 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
 import { useGlideOverlay } from "../../hooks/useGlideOverlay";
+import { browserService } from "../../services/browserService";
 import { type GlideCancel, glide } from "../../utils/glideMotion";
 import { GLIDE_MOTION } from "../../utils/motionTokens";
 import styles from "./Modal.module.css";
@@ -64,6 +66,7 @@ export function Modal({
 }: ModalProps) {
   const backdropRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const overlayReason = `modal:${useId()}`;
   const stackId = useRef<number | null>(null);
   const backdropTween = useRef<GlideCancel>(() => {});
   const overlay = useGlideOverlay(panelRef);
@@ -95,6 +98,17 @@ export function Modal({
    */
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
+
+  // Electron 的 WebContentsView 绘制在 DOM 之上，z-index 无法覆盖它。
+  // 每个 Modal 使用独立抑制原因，嵌套弹窗关闭时不会提前恢复浏览器页；
+  // 按 mounted 而非 open 配对，让带退场动画的弹窗结束后再恢复。
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    void browserService.setOverlaySuppressed(true, overlayReason);
+    return () => {
+      void browserService.setOverlaySuppressed(false, overlayReason);
+    };
+  }, [mounted, overlayReason]);
 
   useEffect(() => {
     if (open || !mounted) return;
