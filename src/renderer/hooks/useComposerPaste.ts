@@ -1,5 +1,6 @@
 import type { ClipboardEvent, MouseEvent } from "react";
 import { useUiStore } from "../stores/uiStore";
+import { looksLikeImage } from "../utils/fileAttach";
 import { pasteIntoElement } from "../utils/nativePaste";
 import { readUserMessageClipboard } from "../utils/userMessageClipboard";
 import { useT } from "./useT";
@@ -44,22 +45,19 @@ export function useComposerPaste({ disabled, onFiles, onImages }: ComposerPasteO
       return;
     }
 
-    const text = event.clipboardData.getData("text/plain");
     const files = Array.from(event.clipboardData.files);
+    const images = files.filter(looksLikeImage);
     if (files.length > 0 && onFiles) {
       onFiles(files);
-      if (text) document.execCommand("insertText", false, text);
-      return;
-    }
-    const images = files.filter((file) => file.type.startsWith("image/"));
-    if (images.length > 0 && onImages) {
+      // 普通文件的 text/plain 可能是文件名或路径，只有纯图片附件才一并插入配文。
+      if (images.length !== files.length) return;
+    } else if (images.length > 0 && onImages) {
       onImages(
         images,
         images.map((file) => file.name || t("session.image.clipboard")),
       );
-      if (text) document.execCommand("insertText", false, text);
-      return;
     }
+    const text = event.clipboardData.getData("text/plain");
     if (text) document.execCommand("insertText", false, text);
   };
 

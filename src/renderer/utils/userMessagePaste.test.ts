@@ -78,6 +78,26 @@ describe("pasting copied user messages", () => {
     expect(insertText).toHaveBeenCalledExactlyOnceWith("insertText", false, "[图片]");
   });
 
+  it("keeps the caption when pasting native images without message HTML", () => {
+    const onFiles = vi.fn();
+    const onImages = vi.fn();
+    const files = [image, new File(["gif"], "second.gif")];
+    useComposerPaste({ disabled: false, onFiles, onImages }).onPaste(pasteEvent(files, "图片说明"));
+    expect(onFiles).toHaveBeenCalledExactlyOnceWith(files);
+    expect(onImages).not.toHaveBeenCalled();
+    expect(insertText).toHaveBeenCalledExactlyOnceWith("insertText", false, "图片说明");
+  });
+
+  it("does not insert file names when pasting images and ordinary files together", () => {
+    const onFiles = vi.fn();
+    const files = [image, new File(["file"], "notes.txt", { type: "text/plain" })];
+    useComposerPaste({ disabled: false, onFiles }).onPaste(
+      pasteEvent(files, "image.png\nnotes.txt"),
+    );
+    expect(onFiles).toHaveBeenCalledExactlyOnceWith(files);
+    expect(insertText).not.toHaveBeenCalled();
+  });
+
   it("keeps ordinary file paste and plain-text paste behavior", () => {
     const onFiles = vi.fn();
     const { onPaste } = useComposerPaste({ disabled: false, onFiles });
