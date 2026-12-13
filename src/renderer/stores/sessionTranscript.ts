@@ -107,6 +107,15 @@ export interface UserEntry {
   continuesTurn?: boolean;
   /** 发送瞬间乐观插入、尚未确认的条目；pi 回 queued/handled 时按此精确撤回。 */
   optimistic?: true;
+  /** RPC 正文可能包含浏览器上下文；仅待确认回显参与本地消息匹配。 */
+  echoText?: string;
+  /** 已接收的 pi 用户消息时间戳，用于识别同一事件的重复投递。 */
+  rpcTimestamp?: number;
+  rpcText?: string;
+  /** message_start 已到达、等待 message_end 的用户消息。 */
+  rpcPending?: true;
+  /** 外部消息先于队列交付通知到达时，允许后者补回本地附件。 */
+  unclaimedRpc?: true;
 }
 
 export interface ToolAssistantBlock {
@@ -229,6 +238,7 @@ export type SessionAction =
   | { type: "clear" }
   | {
       type: "userMessage";
+      echoText?: string;
       text: string;
       items?: BrowserContextItem[];
       consoleErrors?: BrowserConsoleError[];
@@ -276,7 +286,29 @@ export function sessionEntriesReducer(
   switch (action.type) {
     case "clear":
       return [];
-    case "userMessage":
+    case "userMessage": {
+      const existing = action.optimistic
+        ? -1
+        : state.findLastIndex(
+            (entry) =>
+              entry.kind === "user" &&
+              entry.unclaimedRpc &&
+              entry.text === (action.echoText ?? action.text),
+          );
+      if (existing >= 0) {
+        const next = [...state];
+        const entry = state[existing] as UserEntry;
+        next[existing] = {
+          ...entry,
+          text: action.text,
+          items: action.items,
+          consoleErrors: action.consoleErrors,
+          images: action.images?.length ? action.images : entry.images,
+          continuesTurn: action.continuesTurn || entry.continuesTurn,
+          unclaimedRpc: undefined,
+        };
+        return next;
+      }
       return [
         ...state,
         {
@@ -287,9 +319,11 @@ export function sessionEntriesReducer(
           ...(action.consoleErrors ? { consoleErrors: action.consoleErrors } : {}),
           images: action.images,
           ...(action.continuesTurn ? { continuesTurn: true as const } : {}),
+          echoText: action.echoText ?? action.text,
           ...(action.optimistic ? { optimistic: true as const } : {}),
         },
       ];
+    }
     case "discardOptimisticUser": {
       for (let i = state.length - 1; i >= 0; i -= 1) {
         const entry = state[i];
@@ -341,6 +375,61 @@ export function sessionEntriesReducer(
 // 事件组装
 // ---------------------------------------------------------------------------
 
+/** 用户回显只认领尚未确认的本地消息，扩展输入直接进入所属会话。 */
+function receiveUserMessage(entries: SessionEntry[], message: PiChatMessage): SessionEntry[] {
+  const text = extractText(message.content) ?? "";
+  const images = imagesFromMessageContent(message.content);
+  if (!text.trim() && images.length === 0) return entries;
+  if (
+    message.timestamp !== undefined &&
+    entries.some(
+      (entry) =>
+        entry.kind === "user" &&
+        entry.rpcTimestamp === message.timestamp &&
+        (entry.rpcText ?? entry.text) === text,
+    )
+  )
+    return entries;
+  const candidates = entries.flatMap((entry, index) =>
+    entry.kind === "user" && entry.echoText !== undefined && entry.rpcTimestamp === undefined
+      ? [{ entry, index }]
+      : [],
+  );
+  const match = candidates.find(
+    ({ entry }) =>
+      entry.echoText === text &&
+      (entry.images ?? []).map((image) => image.src).join("\n") ===
+        images.map((image) => image.src).join("\n"),
+  );
+  if (match) {
+    const next = [...entries];
+    next[match.index] = {
+      ...match.entry,
+      echoText: undefined,
+      rpcTimestamp: message.timestamp,
+      rpcText: text,
+    };
+    return next;
+  }
+  const user: UserEntry = {
+    kind: "user",
+    id: uid(),
+    text,
+    images: images.length ? images : undefined,
+    rpcTimestamp: message.timestamp,
+    rpcText: text,
+    unclaimedRpc: true,
+  };
+  const last = entries.at(-1);
+  // agent_start 先于首条用户事件，保持气泡位于本轮 run 头之前。
+  if (last?.kind === "run" && last.status === "running") {
+    return [...entries.slice(0, -1), user, last];
+  }
+  const activeRun = entries.findLast((entry) => entry.kind === "run");
+  if (activeRun?.kind === "run" && activeRun.status === "running") user.continuesTurn = true;
+  return [...entries, user];
+}
+
 function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[] {
   switch (event.type) {
     case "agent_start":
@@ -367,7 +456,7 @@ function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[
         if (!notice) return entries;
         return [...entries, { kind: "custom", id: uid(), ...notice, at: Date.now() }];
       }
-      // 用户角色消息由渲染层发送时乐观插入，忽略 pi 的回显，避免重复
+      if (event.message.role === "user") return receiveUserMessage(entries, event.message);
       if (event.message.role !== "assistant") return entries;
       return [
         ...entries,

@@ -1596,6 +1596,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const items = context?.items ?? [];
       const images = context?.images ?? [];
       const displayImages = context?.displayImages ?? [];
+      const promptText =
+        items.length > 0
+          ? buildPageContext({ text: trimmed, items, consoleErrors: context?.consoleErrors ?? [] })
+          : trimmed;
       if (!trimmed && items.length === 0 && images.length === 0) return null;
       // 冷启动补发要的是「用户此刻选的档位」：start 内的 refreshModelState 可能在
       // 补发前就把 composer 同步成 pi 当前档位，必须提前快照
@@ -1647,6 +1651,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             let next = applyEntries(prev, sid, {
               type: "userMessage",
               id: request.id,
+              echoText: promptText,
               text: trimmed,
               items,
               consoleErrors: context?.consoleErrors,
@@ -1756,14 +1761,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
 
         // 会话与用户气泡已乐观呈现；pi 启动成功后再提交提示，失败时撤回临时会话并恢复草稿。
-        const promptText =
-          items.length > 0
-            ? buildPageContext({
-                text: trimmed,
-                items,
-                consoleErrors: context?.consoleErrors ?? [],
-              })
-            : trimmed;
         if (pendingSends.current.isCancelled(request)) {
           discardPendingSend(request);
           return null;
@@ -1796,6 +1793,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
               // 本地以为在跑、pi 实际已结束：补插用户气泡（response 先于 agent_start）
               let next = applyEntries(prev, sid, {
                 type: "userMessage",
+                echoText: promptText,
                 text: trimmed,
                 items,
                 consoleErrors: context?.consoleErrors,
