@@ -3,7 +3,7 @@ import { memo, type ReactNode } from "react";
 import type { ProjectFolder } from "../../../shared/projectFolders";
 import { useCollapseAnimation } from "../../hooks/useCollapseAnimation";
 import { useT } from "../../hooks/useT";
-import { ProjectFolderIcon } from "./ProjectFolderIcon";
+import { PROJECT_FOLDER_COLOR_VALUES, ProjectFolderIcon } from "./ProjectFolderIcon";
 import folderStyles from "./ProjectFolders.module.css";
 import { deleteItem, moveItem, RowMenu } from "./RowMenu";
 import styles from "./SideNav.module.css";
@@ -55,7 +55,12 @@ export const ProjectFolderRow = memo(function ProjectFolderRow({
         />
         <div className={styles.projectMain}>
           <ProjectFolderIcon icon={folder.icon} color={folder.color} />
-          <span className={styles.itemText}>{folder.name}</span>
+          <span
+            className={styles.itemText}
+            style={{ color: PROJECT_FOLDER_COLOR_VALUES[folder.color] }}
+          >
+            {folder.name}
+          </span>
         </div>
         <span
           className={folderStyles.count}

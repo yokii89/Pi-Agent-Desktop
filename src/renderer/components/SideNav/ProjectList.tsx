@@ -11,7 +11,6 @@ import { measureProjectDropTarget } from "../../utils/projectDropTargets";
 import type { ProjectSessionGroup } from "../../utils/sessionGroups";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ProjectFolderDialog } from "./ProjectFolderDialog";
-import { PROJECT_FOLDER_COLOR_VALUES } from "./ProjectFolderIcon";
 import { ProjectFolderRow } from "./ProjectFolderRow";
 import folderStyles from "./ProjectFolders.module.css";
 import { ProjectRow } from "./ProjectRow";
@@ -65,11 +64,6 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
     () => groups.filter((group) => !folderByProject.has(group.project.id)),
     [groups, folderByProject],
   );
-
-  const projectNameColor = (id: string) => {
-    const color = folderByProject.get(id)?.color;
-    return color && color !== "default" ? PROJECT_FOLDER_COLOR_VALUES[color] : undefined;
-  };
 
   const { drag, handlers, consumeDragClick } = useLongPressReorder({
     containerRef: collapse.innerRef,
@@ -145,7 +139,6 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
         index={index}
         total={items.length}
         folderId={folderByProject.get(project.id)?.id ?? null}
-        nameColor={projectNameColor(project.id)}
         folders={projectFolders}
         open={expandedIds.has(project.id)}
         active={currentProject?.id === project.id}
@@ -302,12 +295,7 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
             aria-hidden="true"
           >
             <Folder size={20} weight="regular" />
-            <span
-              className={[styles.itemText, styles.dragGhostLabel].join(" ")}
-              style={{ color: projectNameColor(drag.id) }}
-            >
-              {drag.label}
-            </span>
+            <span className={[styles.itemText, styles.dragGhostLabel].join(" ")}>{drag.label}</span>
           </div>,
           document.body,
         )}
