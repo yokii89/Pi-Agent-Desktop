@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionPushMessage } from "../../shared/ipc";
+import type { SessionPushMessage, SessionUiPush } from "../../shared/ipc";
 import { ControlError, type Grant, LIMITS, RELAY_FEATURES } from "../../shared/remote";
 import { publishProjectCatalogChange } from "../settings/projectCatalogEvents";
 import { loadRemoteCredential } from "../settings/remoteStore";
@@ -20,6 +20,7 @@ const fixture = vi.hoisted(() => ({
   }[],
   interactions: [] as { id: string; sessionId: string }[],
   eventListeners: new Set<(event: SessionPushMessage) => void>(),
+  uiListeners: new Set<(event: SessionUiPush) => void>(),
 }));
 
 vi.mock("./desktopAuth", () => ({
@@ -73,7 +74,10 @@ vi.mock("../session/sessionEvents", () => ({
     fixture.eventListeners.add(listener);
     return () => fixture.eventListeners.delete(listener);
   },
-  subscribeSessionUiEvents: () => () => {},
+  subscribeSessionUiEvents: (listener: (event: SessionUiPush) => void) => {
+    fixture.uiListeners.add(listener);
+    return () => fixture.uiListeners.delete(listener);
+  },
 }));
 vi.mock("./desktopSource", () => ({
   DesktopReadOnlySource: class {
@@ -134,6 +138,7 @@ beforeEach(() => {
   fixture.folderName = "Work";
   fixture.interactions = [];
   fixture.eventListeners.clear();
+  fixture.uiListeners.clear();
   const now = Date.now();
   fixture.grant = {
     relayInstanceId: "relay",
@@ -597,6 +602,20 @@ describe("desktop v2 service", () => {
     fixture.sessions[0].status = "running";
     publish("start");
     await dispatchNotifications();
+    const sentBeforeNotice = socket.send.mock.calls.length;
+    expect(fixture.uiListeners.size).toBe(1);
+    for (const listener of fixture.uiListeners) {
+      listener({
+        sessionId: "runtime-session-id",
+        id: "configuration",
+        type: "notice",
+        payload: { level: "warning", message: "Warning: No models available." },
+      });
+    }
+    await dispatchNotifications();
+    expect(
+      socket.send.mock.calls.slice(sentBeforeNotice).map(([raw]) => JSON.parse(raw).type),
+    ).not.toContain("task_notification");
     fixture.sessions[0].status = "idle";
     publish("finished");
     await dispatchNotifications();

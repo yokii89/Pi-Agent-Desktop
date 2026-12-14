@@ -2,6 +2,7 @@ import { DotsThreeVertical, Warning } from "@phosphor-icons/react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { TranslateFn } from "../../../shared/i18n";
 import type { McpExposure, McpServerEntry, McpServerReport } from "../../../shared/ipc";
+import { looksLikeMcpCommandLine } from "../../../shared/mcpCommand";
 import { useT } from "../../hooks/useT";
 import { type Gsap, loadGsap, prefersReducedMotion } from "../../utils/animation";
 import { NAV_MOTION } from "../../utils/motionTokens";
@@ -159,7 +160,7 @@ interface McpServerCardProps {
    * 但卡片仍属用户级配置，不带「项目级」徽标。
    */
   actionsDisabled?: boolean;
-  /** mcp.json 中的非对象条目：仅保留删除，引导用户重建或手动修复。 */
+  /** 无法安全填回表单的手写条目保留删除入口。 */
   invalid?: boolean;
   onEdit?: () => void;
   onRemove?: () => void;
@@ -224,6 +225,17 @@ export function McpServerCard({
   const transport =
     config.url ?? [config.command, ...(config.args ?? [])].filter(Boolean).join(" ");
   const enabled = config.enabled !== false;
+  // 项目级报告的 transport 是命令与参数拼接的展示串，无法据此推断原始字段边界。
+  const projectReport = report?.scope === "project";
+  const suspect =
+    !invalid && !projectReport && !config.url && looksLikeMcpCommandLine(config.command);
+  const failedStdio =
+    !invalid &&
+    !!report &&
+    (report.state === "failed" || !!report.error) &&
+    (projectReport
+      ? !!report.transport && !/^https?:\/\//i.test(report.transport)
+      : !!config.command && !config.url);
   // 工具计数只在已连接时有意义：needs-auth / failed 的「0 个工具」是没连上，不是没工具
   const toolsParts: string[] = [];
   if (report && report.state === "connected") {
@@ -317,7 +329,11 @@ export function McpServerCard({
         ) : null}
       </div>
 
-      {transport ? <div className={styles.transport}>{transport}</div> : null}
+      {transport ? (
+        <div className={styles.transport} data-selectable-text>
+          {transport}
+        </div>
+      ) : null}
       {config.description ? <div className={styles.description}>{config.description}</div> : null}
 
       {!invalid ? (
@@ -380,7 +396,7 @@ export function McpServerCard({
       {invalid ? (
         <div className={styles.errorLine}>
           <Warning size={16} weight="regular" />
-          <span>{t("mcp.card.invalidEntry")}</span>
+          <span data-selectable-text>{t("mcp.card.invalidEntry")}</span>
         </div>
       ) : report?.error ? (
         <div className={styles.errorLine}>
@@ -388,12 +404,10 @@ export function McpServerCard({
           <span data-selectable-text>{report.error}</span>
         </div>
       ) : null}
-      {!invalid &&
-      !config.url &&
-      config.command &&
-      (report?.state === "failed" || report?.error) ? (
+      {suspect || failedStdio ? (
         <div className={styles.hintLine} data-selectable-text>
-          {t("mcp.commandExample")}
+          {suspect ? <strong>{t("mcp.edit.commandWarning")} </strong> : null}
+          {failedStdio ? t("mcp.commandExample") : null}
         </div>
       ) : null}
     </div>

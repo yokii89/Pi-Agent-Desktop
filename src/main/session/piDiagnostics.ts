@@ -3,11 +3,18 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { t } from "../../shared/i18n";
+import { isModelEntry } from "./piModelOptions";
 
 const MAX_DIAGNOSTIC = 2000;
 const MAX_SEEN = 128;
 // stderr 没有记录分隔符。给同一次 console.error 的续行和独立管道上的 RPC 回包留出合并窗口。
 const WARNING_IDLE_MS = 50;
+
+// V8 的 Unexpected token 消息会原样引用多行 JSON，包括未缩进的行和配置值。
+const JSON_EXCERPT =
+  /^(Warning: (?:models\.json error: Failed to parse models\.json|Invalid settings file .+?|Invalid \w+ settings): Unexpected token .+?),\s*(?:\.\.\.)?"/i;
+const EXCERPT_END = /"(?:\.\.\.)? is not valid JSON$/i;
+const ERROR_PREFIX = /^(?:\w*Error(?: \[[\w_]+\])?|Fatal(?: error)?):/i;
 
 function extensionSummary(record: Record<string, unknown>): string | null {
   if (typeof record.error !== "string") return null;
@@ -33,6 +40,8 @@ export class PiDiagnostics {
   private warning = "";
   private timer?: ReturnType<typeof setTimeout>;
   private modelHint = "";
+  private previousModelHint = "";
+  private inJsonExcerpt = false;
 
   constructor(
     private readonly notice?: (message: string) => void,
@@ -65,19 +74,31 @@ export class PiDiagnostics {
     this.flush();
   }
 
-  /** 配置重载后重新收集首条提示，同一实例已展示的通知仍去重。 */
-  resetModelHint(): void {
+  /** pi 对同一进程已报告的诊断去重。重载后仍为空且没有新警告时沿用上一次提示。 */
+  beginReload(): void {
     this.flush();
+    if (this.modelHint) this.previousModelHint = this.modelHint;
     this.modelHint = "";
   }
 
-  /** 仅空结果等待可能晚到的 stderr；有可用模型时即使回退过也正常返回。 */
-  async checkModelList(data: unknown): Promise<unknown> {
+  /** 仅用户可选的模型为空时才等待 stderr，其他厂商和无效条目不能掩盖配置问题。 */
+  async checkModelList(data: unknown, activeProvider?: string): Promise<unknown> {
     const models = data && typeof data === "object" && "models" in data ? data.models : null;
-    if (Array.isArray(models) && models.length > 0) return data;
+    if (
+      Array.isArray(models) &&
+      models.some(
+        (item) => isModelEntry(item) && (!activeProvider || item.provider === activeProvider),
+      )
+    ) {
+      this.flush();
+      this.modelHint = "";
+      this.previousModelHint = "";
+      return data;
+    }
     await delay(WARNING_IDLE_MS);
     this.flush();
-    if (this.modelHint) throw new Error(this.modelHint);
+    const hint = this.modelHint || this.previousModelHint;
+    if (hint) throw new Error(hint);
     return data;
   }
 
@@ -88,11 +109,16 @@ export class PiDiagnostics {
     if (!line) return;
     if (/^Warning:/i.test(line)) {
       this.flush();
-      this.warning = line;
+      const excerpt = JSON_EXCERPT.exec(line);
+      this.warning = excerpt?.[1] ?? line;
+      this.inJsonExcerpt = !!excerpt && !EXCERPT_END.test(line);
+    } else if (this.inJsonExcerpt && !ERROR_PREFIX.test(line) && !/^File:/i.test(line)) {
+      this.inJsonExcerpt = !EXCERPT_END.test(line);
     } else if (
       this.warning &&
-      !/^(?:\w*Error|Fatal):/i.test(line) &&
+      !ERROR_PREFIX.test(line) &&
       (/^\s/.test(raw) ||
+        /^(?:[a-z]:[\\/]|\\\\|\/).*[/\\](?:providers|models)\.md$/i.test(line) ||
         /^(?:File:|Unknown schema error$|Provider "[^"]+":|Availability refresh:)/i.test(line))
     ) {
       this.warning = `${this.warning}\n${line}`.slice(0, MAX_DIAGNOSTIC);
@@ -107,8 +133,10 @@ export class PiDiagnostics {
     const message = this.warning;
     if (!message) return;
     this.warning = "";
+    this.inJsonExcerpt = false;
     if (
       !this.modelHint &&
+      !/^Warning: Could not restore model .+\. Using /i.test(message) &&
       /\b(?:models?|providers?|auth|credentials?|api key|settings\.json)\b/i.test(message)
     ) {
       const detail = message

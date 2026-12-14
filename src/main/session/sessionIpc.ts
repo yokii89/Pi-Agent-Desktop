@@ -485,16 +485,14 @@ export function registerSessionIpc(): void {
       envelopeAsync(async () => {
         const force = req?.force === true;
         const sessionId = typeof req?.sessionId === "string" ? req.sessionId : null;
-        if (force) {
-          // 先把 auth.json 钉回激活凭据，再清网关缓存；否则历史双键会让短连吐出 A+B 全量
-          reassertActiveCredential();
-          invalidateGatewayModelCache();
-        }
+        // 强制刷新来自按激活厂商过滤的选择器，短连收到其他厂商的目录也可能没有可选项。
+        const activeProvider = force ? reassertActiveCredential() : undefined;
+        if (force) invalidateGatewayModelCache();
         // force 时一律短连；非 force 仅当目标 sessionId 存活才走会话 RPC（钉死目标，防串会话）
         const useLive = !force && sessionId !== null && hasSession(sessionId);
         const data = useLive
           ? await fetchAvailableModels(sessionId as SessionId)
-          : await fetchAvailableModelsOnce();
+          : await fetchAvailableModelsOnce(undefined, activeProvider);
         return mapModels(data);
       }),
   );

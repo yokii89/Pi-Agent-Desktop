@@ -613,8 +613,9 @@ export function activateCredential(id: string): PiAuthSnapshot {
 /**
  * 在 set_model / 会话恢复之后，用注册表里的激活凭据再对齐一次 settings 与 auth.json。
  * 防止 pi 会话恢复或同名模型场景把 defaultProvider 悄悄写回旧厂商。
+ * 返回这次对齐的厂商，供短连判断用户可选的目录是否为空。
  */
-export function reassertActiveCredential(): void {
+export function reassertActiveCredential(): string | undefined {
   let registry: CredentialsFile;
   try {
     registry = migrateFromAuthJsonIfEmpty();
@@ -637,6 +638,7 @@ export function reassertActiveCredential(): void {
   } else if (currentProvider !== target.provider) {
     setDefaultProviderOnly(target.provider);
   }
+  return target.provider;
 }
 
 /**

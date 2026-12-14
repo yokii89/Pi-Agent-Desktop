@@ -135,9 +135,9 @@ export const mcpMessages = defineMessages({
   },
   "mcp.card.invalidEntry": {
     "zh-CN":
-      "该条目不是有效的配置对象（mcp.json 被手动改坏？）。可删除后重新添加，或手动编辑文件修复。",
+      "请在 mcp.json 中修复此条目。command 和 url 应为字符串，args 应为字符串数组。也可以删除后重新添加。",
     "en-US":
-      "This entry is not a valid config object (mcp.json edited by hand?). Delete and re-add it, or fix the file manually.",
+      "Fix this entry in mcp.json. Use strings for command and url, and an array of strings for args. You can also delete and re-add the entry.",
   },
 
   "mcp.state.connected": { "zh-CN": "已连接", "en-US": "Connected" },

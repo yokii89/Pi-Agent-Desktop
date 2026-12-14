@@ -26,6 +26,18 @@ export function mapModelInput(raw: unknown): PiModelOption["input"] {
   return out.length > 0 ? out : undefined;
 }
 
+/** 空目录提示与列表投影必须使用相同的条目判定。 */
+export function isModelEntry(item: unknown): item is { provider: string; id: string } {
+  return (
+    !!item &&
+    typeof item === "object" &&
+    "provider" in item &&
+    typeof item.provider === "string" &&
+    "id" in item &&
+    typeof item.id === "string"
+  );
+}
+
 /** 目录与 set_model 共用同一投影，保留原始顺序供客户端稳定排序。 */
 export function mapModels(data: unknown): PiModelOption[] {
   const raw =
@@ -34,10 +46,8 @@ export function mapModels(data: unknown): PiModelOption[] {
       : [];
   const out: PiModelOption[] = [];
   for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as {
-      provider?: unknown;
-      id?: unknown;
+    if (!isModelEntry(item)) continue;
+    const record = item as typeof item & {
       name?: unknown;
       label?: unknown;
       rank?: unknown;
@@ -47,7 +57,6 @@ export function mapModels(data: unknown): PiModelOption[] {
       reasoning?: unknown;
       thinkingLevelMap?: unknown;
     };
-    if (typeof record.provider !== "string" || typeof record.id !== "string") continue;
     const label =
       typeof record.name === "string" && record.name
         ? record.name

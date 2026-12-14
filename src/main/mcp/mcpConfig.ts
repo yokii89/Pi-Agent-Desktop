@@ -69,6 +69,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((arg) => typeof arg === "string");
+}
+
 function isStringRecord(value: unknown): value is Record<string, string> {
   return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string");
 }
@@ -157,10 +161,7 @@ export function validateServerEntry(name: string, raw: McpServerEntry): McpServe
   }
   if (typeof value.command === "string" && (type === undefined || type === "stdio")) {
     if (value.command.trim() === "") throw new Error(`server "${name}": command 不能为空`);
-    if (
-      value.args !== undefined &&
-      !(Array.isArray(value.args) && value.args.every((arg) => typeof arg === "string"))
-    ) {
+    if (value.args !== undefined && !isStringArray(value.args)) {
       throw new Error(`server "${name}": args 必须是字符串数组`);
     }
     if (value.env !== undefined && !isStringRecord(value.env)) {
@@ -247,7 +248,7 @@ function readEntries(raw: Record<string, unknown>): Record<string, unknown> {
   return entries;
 }
 
-/** 读取用户级配置快照（渲染层展示模型）；非对象条目带 invalid 标记透出（可见、可删、可重建）。 */
+/** 手写的启动字段不能安全填回表单时保留原件，只允许用户显式移除或在文件中修复。 */
 export function listUserMcpConfig(): McpConfigSnapshot {
   const raw = readRawConfig();
   const entries = readEntries(raw);
@@ -257,9 +258,12 @@ export function listUserMcpConfig(): McpConfigSnapshot {
     file: getUserMcpConfigPath(),
     autoEnableCodemode,
     entries: Object.entries(entries).map(([name, config]) =>
-      isRecord(config)
+      isRecord(config) &&
+      (config.command === undefined || typeof config.command === "string") &&
+      (config.url === undefined || typeof config.url === "string") &&
+      (config.args === undefined || isStringArray(config.args))
         ? { name, config: config as McpServerEntry }
-        : { name, config: {} as McpServerEntry, invalid: true },
+        : { name, config: {}, invalid: true },
     ),
   };
 }

@@ -942,6 +942,22 @@ export const sessionMessages = defineMessages({
     "zh-CN": "请检查 models.json 和已激活的凭据。{detail}",
     "en-US": "Check models.json and the active credential. {detail}",
   },
+  "session.diagnostic.reloadCancelled": {
+    "zh-CN": "扩展取消了会话重载，当前配置未变。",
+    "en-US": "An extension cancelled the session reload. The current configuration is unchanged.",
+  },
+  "session.diagnostic.probeFailed": {
+    "zh-CN": "无法读取可用模型列表。",
+    "en-US": "Could not load the available models.",
+  },
+  "session.diagnostic.probeTimeout": {
+    "zh-CN": "探测可用模型超时。",
+    "en-US": "The check for available models timed out.",
+  },
+  "session.diagnostic.probeExit": {
+    "zh-CN": "pi 模型探测进程提前退出（退出码 {code}）。",
+    "en-US": "The pi model check exited early (code {code}).",
+  },
   "session.diagnostic.extensionError": {
     "zh-CN": "扩展 {name}（{event}）出错：{summary}",
     "en-US": "Extension {name} ({event}) failed: {summary}",

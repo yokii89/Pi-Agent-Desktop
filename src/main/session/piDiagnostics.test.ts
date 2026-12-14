@@ -42,24 +42,70 @@ describe("pi 诊断分级", () => {
     await expect(diagnostics.checkModelList({ models: [] })).rejects.toThrow(/contextWindow/);
   });
 
+  it.each([
+    "models.json error: Failed to parse models.json",
+    "Invalid settings file C:\\Test Directory\\settings.json",
+  ])("合并 %s 中未缩进的 V8 多行 JSON 摘录，隐藏原文，保留下一条错误", async (prefix) => {
+    const { diagnostics, notices, errors } = collect();
+    const warning = [
+      `Warning: ${prefix}: Unexpected token '!', ..."secret":`,
+      ' !"sensitive"',
+      '}" is not valid JSON',
+      "",
+      ...(prefix.startsWith("models") ? ["File: C:\\Test Directory\\models.json"] : []),
+      "  TypeError [ERR_INVALID_ARG_TYPE]: bad input",
+      "unrelated stderr",
+      "",
+    ].join("\n");
+    diagnostics.write(Buffer.from(warning));
+    diagnostics.end();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("Unexpected token");
+    expect(notices[0]).not.toMatch(/secret|sensitive/);
+    expect(errors).toEqual(["TypeError [ERR_INVALID_ARG_TYPE]: bad input", "unrelated stderr"]);
+    await expect(diagnostics.checkModelList({ models: [] })).rejects.toThrow(/Unexpected token/);
+  });
+
+  it("空列表只使用当前可选模型范围的诊断，忽略无效目录项", async () => {
+    const { diagnostics } = collect();
+    diagnostics.write(Buffer.from(brokenConfig));
+    diagnostics.end();
+    const data = { models: [{ provider: "other", id: "available" }, { provider: "active" }] };
+    await expect(diagnostics.checkModelList(data, "active")).rejects.toThrow(/contextWindow/);
+    await expect(diagnostics.checkModelList(data, "other")).resolves.toBe(data);
+  });
+
   it("重载时刷新提示但不重复通知，实例间隔离，模型回退成功时仍返回模型", async () => {
     const first = collect();
     const second = collect();
     for (const item of [first, first, second]) {
-      item.diagnostics.resetModelHint();
+      item.diagnostics.beginReload();
       item.diagnostics.write(Buffer.from(noModels));
       item.diagnostics.end();
     }
     expect(first.notices).toHaveLength(1);
     expect(second.notices).toEqual(first.notices);
+    const warningWithoutIndent = noModels.replace(/^ {2}/gm, "");
+    const unindented = collect();
+    unindented.diagnostics.write(Buffer.from(warningWithoutIndent));
+    unindented.diagnostics.end();
+    expect(unindented.errors).toEqual([]);
+    expect(unindented.notices).toHaveLength(1);
+    await expect(unindented.diagnostics.checkModelList({ models: [] })).rejects.toThrow(/\/login/);
+
     await expect(first.diagnostics.checkModelList({ models: [] })).rejects.toThrow(/\/login/);
-    first.diagnostics.resetModelHint();
-    await expect(first.diagnostics.checkModelList({ models: [] })).resolves.toEqual({ models: [] });
+    // 同一进程的 pi 1.10 不会为新会话重发相同的 stderr。
+    first.diagnostics.beginReload();
+    await expect(first.diagnostics.checkModelList({ models: [] })).rejects.toThrow(/\/login/);
+    first.diagnostics.write(Buffer.from(brokenConfig));
+    await expect(first.diagnostics.checkModelList({ models: [] })).rejects.toThrow(/contextWindow/);
+    first.diagnostics.beginReload();
     first.diagnostics.write(Buffer.from("Warning: Could not restore model a/b. Using c/d\n"));
     const data = { models: [{ provider: "c", id: "d" }] };
     await expect(first.diagnostics.checkModelList(data)).resolves.toBe(data);
     first.diagnostics.end();
-    expect(first.notices[1]).toContain("Using c/d");
+    expect(first.notices[2]).toContain("Using c/d");
+    await expect(first.diagnostics.checkModelList({ models: [] })).resolves.toEqual({ models: [] });
     expect(first.errors).toEqual([]);
   });
 

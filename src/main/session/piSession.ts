@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { RUNTIME_READY_TIMEOUT_MS } from "../../shared/contribution";
+import { t } from "../../shared/i18n";
 import type {
   PiAgentEvent,
   PiImageContent,
@@ -276,8 +277,8 @@ function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStr
     if (!stale()) diagnostics.end();
   });
 
-  child.on("exit", (code) => {
-    // 仅当仍是当前实例的当前代次子进程才清理 pending / 推 exit
+  // exit 可能早于最后一块 stderr，启动失败也可能只收到 error + close。
+  child.once("close", (code) => {
     if (stale()) return;
     diagnostics.end();
     inst.child = null;
@@ -301,8 +302,11 @@ function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStr
     clearSessionCwd(inst.id);
     push(inst.id, { type: "exit", payload: code ?? -1 });
   });
+  child.stdin.on("error", (error) => {
+    if (!stale()) push(inst.id, { type: "error", payload: error.message });
+  });
   child.on("error", (error) => {
-    if (inst.child !== child || inst.generation !== generation) return;
+    if (stale()) return;
     push(inst.id, { type: "error", payload: `pi 进程异常：${error.message}` });
   });
 }
@@ -965,19 +969,16 @@ export async function reloadSessionConfig(sessionId: SessionId): Promise<{ switc
     state && typeof state === "object"
       ? (state as { sessionFile?: unknown }).sessionFile
       : undefined;
-  getLiveInstance(sessionId)?.diagnostics?.resetModelHint();
-  if (typeof file !== "string" || !file) {
-    // 尚未落盘（还没发过首条消息）：进程启动时的 session_start 已读过旧配置，
-    // 等下去只会带着旧工具集；直接开新会话触发 session_start 重读 mcp.json——
-    // 空对话没有内容可丢，对用户零影响。
-    await request(sessionId, "new_session", {}, 15_000);
-    return { switched: true };
-  }
-  const data = await request(sessionId, "switch_session", { sessionPath: file }, 15_000);
+  getLiveInstance(sessionId)?.diagnostics?.beginReload();
+  // 两条路径都会触发 session_before_switch，RPC success 仍可能携带 cancelled。
+  const data =
+    typeof file === "string" && file
+      ? await request(sessionId, "switch_session", { sessionPath: file }, 15_000)
+      : await request(sessionId, "new_session", {}, 15_000);
   const cancelled =
     data && typeof data === "object" && (data as { cancelled?: unknown }).cancelled === true;
   if (cancelled) {
-    throw new Error("会话重载被扩展取消");
+    throw new Error(t("session.diagnostic.reloadCancelled"));
   }
   return { switched: true };
 }

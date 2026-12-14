@@ -207,9 +207,10 @@ export function McpServerEditDialog({
     if (timeoutText.trim() !== "" && Number.isFinite(timeout) && timeout > 0)
       entry.timeout = timeout;
     if (transport === "stdio") {
-      entry.command = command.trim();
-      const args = mcpArgsFromLines(argsText, (initial ?? prefill)?.config.args);
-      if (args.length > 0) entry.args = args;
+      const original = (initial ?? prefill)?.config;
+      entry.command = command === original?.command ? command : command.trim();
+      const args = mcpArgsFromLines(argsText, original?.args);
+      if (args.length > 0 || args === original?.args) entry.args = args;
       const env = parseKeyValueLines(envText);
       if (Object.keys(env).length > 0) entry.env = env;
       const cwdTrimmed = cwd.trim();

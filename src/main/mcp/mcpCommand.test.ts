@@ -10,6 +10,8 @@ describe("Windows MCP command", () => {
     "npx",
     "C:\\Program Files\\my app.exe",
     "D:/My tools/service",
+    "D:/Tools.exe backup/My app.exe",
+    "C:\\Local Apps\\node runtime\\server.cmd",
     "\\\\server\\my apps\\srv.cmd",
     '"C:\\My tools\\node.exe"',
     "my app.exe",
@@ -24,6 +26,9 @@ describe("Windows MCP command", () => {
     '"C:\\My Tools\\node.exe" server.js',
     "C:\\My tools\\node.exe --stdio",
     "launcher --serve",
+    "C:\\Program Files\\tools\\npx -y example-server",
+    "./node server.js",
+    "D:/My tools/launcher --serve",
   ])("提示疑似粘贴整条命令 %s", (command) => {
     expect(looksLikeMcpCommandLine(command)).toBe(true);
   });
@@ -36,6 +41,34 @@ describe("Windows MCP command", () => {
     ]);
     const original = ["line\nbreak", "", "two words"];
     expect(mcpArgsFromLines(original.join("\n"), original)).toEqual(original);
+  });
+
+  it("以只读无效条目隔离手写的非字符串命令或非数组参数，不改盘也不影响其他服务", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pidesk-mcp-"));
+    vi.stubEnv("PI_CODING_AGENT_DIR", dir);
+    try {
+      const file = getUserMcpConfigPath();
+      const raw = JSON.stringify({
+        mcpServers: {
+          old: { command: "npx", args: "-y example-server" },
+          bad: { command: 42 },
+          mixed: { command: "tool", args: [null, 1] },
+          ok: { command: "node", args: ["my script.js"] },
+        },
+      });
+      fs.writeFileSync(file, raw);
+      const { entries } = listUserMcpConfig();
+      expect(entries.slice(0, 3)).toMatchObject([
+        { name: "old", invalid: true, config: {} },
+        { name: "bad", invalid: true, config: {} },
+        { name: "mixed", invalid: true, config: {} },
+      ]);
+      expect(entries[3].config.args).toEqual(["my script.js"]);
+      expect(fs.readFileSync(file, "utf8")).toBe(raw);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("手改旧配置只在用户修改后改变，重命名和重新读取保留其他字段与条目", () => {

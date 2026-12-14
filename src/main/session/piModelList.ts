@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { StringDecoder } from "node:string_decoder";
+import { t } from "../../shared/i18n";
 import { getSettings } from "../settings/settings";
 import { PiDiagnostics } from "./piDiagnostics";
 import { resolvePiCommand } from "./piLauncher";
@@ -10,7 +11,10 @@ import { resolvePiCommand } from "./piLauncher";
  * 短连 `pi --mode rpc --no-session`，发 get_available_models，拿到响应后关进程。
  * 设置页打开时常没有会话，不能因此空列表。
  */
-export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
+export function fetchAvailableModelsOnce(
+  timeoutMs = 15000,
+  activeProvider?: string,
+): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const { file, args } = resolvePiCommand(getSettings().piExecutablePath);
@@ -21,7 +25,11 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
       stdio: ["pipe", "pipe", "pipe"],
     });
 
-    const diagnostics = new PiDiagnostics();
+    let firstError = "";
+    let writeError = "";
+    const diagnostics = new PiDiagnostics(undefined, (line) => {
+      if (!firstError) firstError = line.slice(0, 500);
+    });
     child.stderr.on("data", (chunk: Buffer) => {
       if (!settled) diagnostics.write(chunk);
     });
@@ -31,6 +39,7 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(requestTimer);
       diagnostics.end();
       try {
         child.kill();
@@ -41,7 +50,7 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
     };
 
     const timer = setTimeout(() => {
-      finish(() => reject(new Error("探测可用模型超时")));
+      finish(() => reject(new Error(t("session.diagnostic.probeTimeout"))));
     }, timeoutMs);
 
     const decoder = new StringDecoder("utf8");
@@ -55,7 +64,9 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
       try {
         child.stdin.write(`${JSON.stringify({ id: 1, type: "get_available_models" })}\n`);
       } catch (err) {
-        finish(() => reject(err instanceof Error ? err : new Error("写入 pi RPC 失败")));
+        finish(() =>
+          reject(err instanceof Error ? err : new Error(t("session.diagnostic.probeFailed"))),
+        );
       }
     };
 
@@ -84,12 +95,13 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
       if (record.type === "response" && (record.id === 1 || record.id === "1")) {
         if (record.success === true) {
           receivedList = true;
-          void diagnostics.checkModelList(record.data ?? { models: [] }).then(
+          void diagnostics.checkModelList(record.data ?? { models: [] }, activeProvider).then(
             (data) => finish(() => resolve(data)),
             (error: unknown) => finish(() => reject(error)),
           );
         } else {
-          const message = typeof record.error === "string" ? record.error : "读取模型列表失败";
+          const message =
+            typeof record.error === "string" ? record.error : t("session.diagnostic.probeFailed");
           finish(() => reject(new Error(message)));
         }
       }
@@ -98,15 +110,22 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
     child.on("error", (err) => {
       finish(() => reject(err));
     });
-    child.on("exit", (code) => {
+    child.stdin.on("error", (error) => {
+      // stdin 断开可能早于进程的失败诊断，优先保留随后送达的 stderr。
+      writeError = error.message;
+    });
+    child.once("close", (code) => {
       // 等待 stderr 的短窗口内，收到有效回包后正常退出仍视为完成。
       if (receivedList && code === 0) return;
-      finish(() => reject(new Error("pi 探测进程提前退出")));
+      finish(() => {
+        const message = t("session.diagnostic.probeExit", { code: code ?? -1 });
+        reject(new Error([message, firstError || writeError].join(" ").trim()));
+      });
     });
 
     // 若进程已能读 stdin，立即发；否则等首行 stdout 再发（多数情况 stdout 先有事件/欢迎）
     child.stdout.once("data", () => sendRequest());
     // 兜底：200ms 后无论如何发一次，避免 stdout 无输出时卡死
-    setTimeout(sendRequest, 200);
+    const requestTimer = setTimeout(sendRequest, 200);
   });
 }

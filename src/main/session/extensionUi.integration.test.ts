@@ -54,6 +54,7 @@ vi.mock("./piLauncher", () => ({
 }));
 
 import { SESSION_IPC, SESSION_UI_IPC } from "../../shared/ipc";
+import { createSessionRunSignalTracker } from "../../shared/sessionRunSignals";
 import { fetchAvailableModelsOnce } from "./piModelList";
 import {
   disposeSession,
@@ -65,6 +66,7 @@ import {
   startSession,
 } from "./piSession";
 import { markRuntimeReady } from "./runtimeCoordinator";
+import { subscribeSessionEvents } from "./sessionEvents";
 
 /** 轮询等待（真定时器：子进程 IO 不受 fake timers 驱动）。 */
 async function waitFor<T>(read: () => T | null | undefined, timeoutMs = 8000): Promise<T> {
@@ -150,7 +152,8 @@ const diagnosticScript = String.raw`
       return;
     }
     if (type === 'new_session' || type === 'switch_session') {
-      warn();
+      // 同一实例首次重载不重发 stderr，切回已保存的会话时模拟旧版重复警告。
+      if (saved) warn();
       saved = true;
     }
     const data = type === 'get_available_models' ? { models: [] } : saved ? { sessionFile: 'saved.jsonl' } : {};
@@ -193,6 +196,84 @@ describe("pi RPC 诊断", () => {
       bag.script = original;
     }
   }, 15000);
+
+  it.each(["new_session", "switch_session"])("扩展取消 %s 时不报告重载成功", async (command) => {
+    const original = bag.script;
+    bag.script = `
+      const saved = process.argv.includes('--session');
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { type, id } = JSON.parse(line);
+        const data = type === 'get_state' ? (saved ? { sessionFile: 'saved.jsonl' } : {})
+          : { cancelled: type === (saved ? 'switch_session' : 'new_session') };
+        console.log(JSON.stringify({ type: 'response', id, success: true, data }));
+      });
+    `;
+    const sessionFile = command === "switch_session" ? path.join(dir, "saved.jsonl") : undefined;
+    const id = await startSession({ cwd: dir, sessionFile });
+    try {
+      markRuntimeReady(id);
+      await expect(reloadSessionConfig(id)).rejects.toThrow(/取消|cancelled/i);
+    } finally {
+      disposeSession(id);
+      bag.script = original;
+    }
+  });
+
+  it("任务中收到配置和扩展警告时，提示音和任务结算仍各完成一次", async () => {
+    const original = bag.script;
+    bag.script = `
+      const send = data => console.log(JSON.stringify(data));
+      process.stdin.once('data', () => {
+        send({ type: 'agent_start' });
+        console.error('Warning: Could not restore model a/b. Using c/d');
+        send({ type: 'extension_error', extensionPath: 'demo.ts', event: 'turn_start', error: 'oops' });
+        setTimeout(() => {
+          send({ type: 'agent_end' });
+          send({ type: 'agent_settled' });
+          send({ type: 'response', id: 1, success: true, data: {} });
+        }, 100);
+      });
+    `;
+    const id = await startSession({ cwd: dir });
+    const sounds: string[] = [];
+    const outcomes: string[] = [];
+    const sound = createSessionRunSignalTracker((_, signal) => sounds.push(signal.kind));
+    const outcome = createSessionRunSignalTracker(
+      (_, signal) => outcomes.push(signal.kind),
+      "agent_settled",
+    );
+    const unsubscribe = subscribeSessionEvents((message) => {
+      if (message.sessionId !== id) return;
+      sound(message);
+      outcome(message);
+    });
+    try {
+      await fetchSessionState(id);
+      await waitFor(() => uiPushes("notice").filter((item) => item.sessionId === id).length === 2);
+      expect(sounds).toEqual(["started", "completed"]);
+      expect(outcomes).toEqual(["started", "completed"]);
+    } finally {
+      unsubscribe();
+      disposeSession(id);
+      bag.script = original;
+    }
+  });
+
+  it("短连在 RPC 回包前退出时保留真实错误与退出码，忽略先到的警告", async () => {
+    const original = bag.script;
+    bag.script = `
+      console.error('Warning: No models available.');
+      process.stderr.write('Error: startup configuration failure');
+      process.exitCode = 23;
+    `;
+    try {
+      await expect(fetchAvailableModelsOnce()).rejects.toThrow(
+        /23.*Error: startup configuration failure/,
+      );
+    } finally {
+      bag.script = original;
+    }
+  });
 
   it("短连空列表等待迟到的 stderr 提示", async () => {
     const original = bag.script;

@@ -114,27 +114,6 @@ export function McpPage() {
     })();
   }, [refreshList]);
 
-  const runProbe = useCallback(async (): Promise<boolean> => {
-    const cwd = projectDir;
-    mcpStore.set({
-      probing: true,
-      probingStartedAt: Date.now(),
-      probeError: null,
-      probeCwd: cwd,
-    });
-    try {
-      // cwd 用当前项目目录：pi 才能读到项目级 .pi/mcp.json（未信任项目走 note 提示）
-      const result = await mcpService.probe(cwd);
-      mcpStore.set({ probe: result });
-      return true;
-    } catch (err) {
-      mcpStore.set({ probeError: err instanceof Error ? err.message : String(err) });
-      return false;
-    } finally {
-      mcpStore.set({ probing: false, probingStartedAt: null });
-    }
-  }, [projectDir]);
-
   const reportByName = useMemo(() => {
     const map = new Map<string, McpServerReport>();
     for (const report of probeForProject?.servers ?? []) map.set(report.name, report);
@@ -168,38 +147,18 @@ export function McpPage() {
     [projectOnlyReports],
   );
 
-  const markChanged = useCallback(async (): Promise<void> => {
-    mcpStore.set({ dirty: true });
-    const seq = ++listSeq.current;
-    setListError(null);
-    try {
-      const snapshot = await mcpService.list();
-      if (seq !== listSeq.current) return;
-      setEntries(snapshot.entries);
-      setConfigFile(snapshot.file);
-      // 修剪已不存在的配置项的过期探测报告（项目级报告保留，由下次探测刷新）
-      const prev = mcpStore.get().probe;
-      if (prev) {
-        mcpStore.set({
-          probe: {
-            ...prev,
-            servers: prev.servers.filter(
-              (report) =>
-                report.scope === "project" ||
-                snapshot.entries.some((entry) => entry.name === report.name),
-            ),
-          },
-        });
-      }
-    } catch (err) {
-      setListError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
+  const markChanged = useCallback(
+    async (...names: string[]): Promise<void> => {
+      mcpStore.configChanged(...names);
+      await refreshList();
+    },
+    [refreshList],
+  );
 
   const handleReloadAll = useCallback(async (): Promise<void> => {
     setReloading(true);
     try {
-      const result = await mcpService.reloadSessions();
+      const result = await mcpStore.reloadSessions();
       if (result.reloaded.length === 0 && result.failures.length === 0) {
         showToast(t("mcp.page.noLiveSessions"));
       } else {
@@ -213,7 +172,6 @@ export function McpPage() {
           }),
         );
       }
-      if (result.failures.length === 0) mcpStore.set({ dirty: false });
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -240,7 +198,7 @@ export function McpPage() {
         setEditOpen(false);
         setMarketPrefill(null);
         showSavedToast();
-        await markChanged();
+        await markChanged(req.name, req.previousName ?? req.name);
       } catch (err) {
         setSaveError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -258,7 +216,7 @@ export function McpPage() {
       await mcpService.remove(name);
       setRemoveTarget(null);
       showToast(t("mcp.toast.removed", { name }));
-      await markChanged();
+      await markChanged(name);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
       setRemoveTarget(null);
@@ -286,7 +244,7 @@ export function McpPage() {
       try {
         await mcpService.save({ previousName: name, name, config: { ...config, enabled } });
         showSavedToast();
-        await markChanged();
+        await markChanged(name);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
         // 写盘失败：按磁盘状态回滚乐观改动
@@ -302,7 +260,7 @@ export function McpPage() {
       try {
         await mcpService.save({ previousName: name, name, config: { ...config, exposure } });
         showSavedToast();
-        await markChanged();
+        await markChanged(name);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
         await refreshList();
@@ -403,7 +361,11 @@ export function McpPage() {
             loadingLabel={t("common.loading")}
             successLabel={t("common.done")}
             icon={<ArrowClockwise size={16} weight="regular" />}
-            onAction={runProbe}
+            onAction={() => {
+              // 用户可能在页面打开时手改 mcp.json，报告的 transport 无法还原分栏。
+              void refreshList();
+              return mcpStore.runProbe(projectDir);
+            }}
             onError={(err) => showToast(err instanceof Error ? err.message : String(err))}
           >
             {t("mcp.page.refreshStatus")}
@@ -465,7 +427,10 @@ export function McpPage() {
       {probeError && probeCwd === (projectDir ?? null) ? (
         <p className={styles.errorBanner} data-selectable-text>
           {t("mcp.page.probeError", { error: probeError })}
-          {entries.some(({ config }) => !config.url && looksLikeMcpCommandLine(config.command)) ? (
+          {entries.some(
+            ({ config }) =>
+              config.enabled !== false && !config.url && looksLikeMcpCommandLine(config.command),
+          ) ? (
             <> {t("mcp.commandExample")}</>
           ) : null}
         </p>
@@ -479,7 +444,7 @@ export function McpPage() {
         <p className={styles.probeCwd}>{t("mcp.page.probeCwd", { dir: probeCwd })}</p>
       ) : null}
       {probeForProject && probeForProject.errors.length > 0 ? (
-        <div className={styles.errorBanner}>
+        <div className={styles.errorBanner} data-selectable-text>
           <p className={styles.errorTitle}>
             {t("mcp.page.configErrors", { count: probeForProject.errors.length })}
           </p>
