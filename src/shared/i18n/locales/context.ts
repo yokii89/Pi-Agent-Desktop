@@ -91,6 +91,10 @@ export const contextMessages = defineMessages({
     "zh-CN": "前进到下一个文件",
     "en-US": "Forward to next file",
   },
+  "panels.files.returnToRoot": {
+    "zh-CN": "返回工作区根目录",
+    "en-US": "Return to workspace root",
+  },
   "panels.files.openInSystem": {
     "zh-CN": "用系统应用打开",
     "en-US": "Open with system app",

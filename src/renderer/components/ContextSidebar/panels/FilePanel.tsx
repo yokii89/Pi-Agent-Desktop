@@ -7,6 +7,7 @@ import {
   EyeSlash,
   FloppyDisk,
   Globe,
+  House,
   MagnifyingGlass,
   PencilSimple,
   SquareSplitHorizontal,
@@ -206,6 +207,8 @@ export function FilePanel({ active = true }: { active?: boolean }) {
   /** 目录独立滚动，切换预览和搜索结果时保留原位置。 */
   const fileListBodyRef = useRef<HTMLDivElement>(null);
   const fileTreeScrollRef = useRef({ root: rootDir, top: 0 });
+  // 回根目录时重置展开状态，避免重新挂载后重放上一次「在树中定位」。
+  const [treeReset, setTreeReset] = useState<{ key: number; revealTick?: number }>({ key: 0 });
   /** 预览区右键菜单（光标坐标 + 右键时已有的选区文本）。 */
   const [previewMenu, setPreviewMenu] = useState<{
     x: number;
@@ -708,6 +711,19 @@ export function FilePanel({ active = true }: { active?: boolean }) {
     dropEditing();
   }, [dropEditing]);
 
+  const returnToRoot = (): void => {
+    guardLeave(() => {
+      closePreview();
+      searchSeqRef.current += 1;
+      setQuery("");
+      setMatches(null);
+      setSelectedPath(null);
+      fileTreeScrollRef.current = { root: rootDir, top: 0 };
+      if (fileListBodyRef.current) fileListBodyRef.current.scrollTop = 0;
+      setTreeReset((prev) => ({ key: prev.key + 1, revealTick: fileRevealRequest?.tick }));
+    });
+  };
+
   // 消费命令 tick 后再改变预览；取消确认不会因组件重渲染重放同一次 Ctrl+P。
   useEffect(() => {
     if (!active || fileSearchTick === lastSearchTickRef.current) return;
@@ -759,12 +775,13 @@ export function FilePanel({ active = true }: { active?: boolean }) {
     const raw = openRequestRef.current?.path;
     if (!raw) return;
     let cancelled = false;
+    const seq = ++previewSeqRef.current;
     setPreviewLoading(true);
     setImageSize(null);
 
     resolveForPreview(raw, sessionWorkingDir, rootDir)
       .then((resolved) => {
-        if (cancelled) return;
+        if (cancelled || seq !== previewSeqRef.current) return;
         if (resolved.status === "ok") {
           const { line } = parseLineCol(raw);
           // 有未保存草稿时先问一次，读取结果先挂着（多读一次文件无害）
@@ -788,7 +805,7 @@ export function FilePanel({ active = true }: { active?: boolean }) {
         });
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && seq === previewSeqRef.current) {
           setPreviewLoading(false);
           showToast(t("panels.files.openFailed", { path: raw }));
         }
@@ -1019,11 +1036,14 @@ export function FilePanel({ active = true }: { active?: boolean }) {
       {rootDir && (
         <div hidden={!fileTreeVisible}>
           <FileTree
+            key={treeReset.key}
             rootDir={rootDir}
             selectedPath={selectedPath}
             onSelectFile={(path) => guardLeave(() => openPreview(path))}
             active={active && fileTreeVisible}
-            revealRequest={fileRevealRequest}
+            revealRequest={
+              fileRevealRequest?.tick === treeReset.revealTick ? null : fileRevealRequest
+            }
           />
         </div>
       )}
@@ -1079,6 +1099,13 @@ export function FilePanel({ active = true }: { active?: boolean }) {
                   onClick={() => guardLeave(() => navigateHistory(1))}
                 >
                   <ArrowRight size={16} weight="regular" />
+                </IconButton>
+                <IconButton
+                  title={t("panels.files.returnToRoot")}
+                  disabled={!rootDir}
+                  onClick={returnToRoot}
+                >
+                  <House size={16} weight="regular" />
                 </IconButton>
               </>
             )}
