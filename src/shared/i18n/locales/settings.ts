@@ -442,10 +442,41 @@ export const settingsMessages = defineMessages({
     "zh-CN": "旧版会话未记录工作目录，按会话目录归类：{dir}",
     "en-US": "Legacy session without recorded cwd; grouped by session folder: {dir}",
   },
-  "settings.usage.dataSource": {
-    "zh-CN": "数据来自 pi 会话记录（~/.pi/agent/sessions），仅统计 assistant 消息用量。",
+  "settings.usage.scopeLabel": { "zh-CN": "用量口径", "en-US": "Usage scope" },
+  "settings.usage.scope.assistant": { "zh-CN": "助手消息", "en-US": "Assistant messages" },
+  "settings.usage.scope.all": { "zh-CN": "全部来源", "en-US": "All sources" },
+  "settings.usage.bySource": { "zh-CN": "按来源明细", "en-US": "By source" },
+  "settings.usage.source": { "zh-CN": "来源", "en-US": "Source" },
+  "settings.usage.records": { "zh-CN": "记录数", "en-US": "Records" },
+  "settings.usage.assistantMessages": { "zh-CN": "助手消息", "en-US": "Assistant messages" },
+  "settings.usage.source.assistant": {
+    "zh-CN": "助手消息用量",
+    "en-US": "Assistant message usage",
+  },
+  "settings.usage.source.tool": { "zh-CN": "工具结果用量", "en-US": "Tool result usage" },
+  "settings.usage.source.cacheWarming": { "zh-CN": "缓存保温", "en-US": "Cache warming" },
+  "settings.usage.source.other": { "zh-CN": "其他独立用量", "en-US": "Other standalone usage" },
+  "settings.usage.source.compaction": { "zh-CN": "上下文压缩摘要", "en-US": "Compaction summary" },
+  "settings.usage.source.branchSummary": { "zh-CN": "分支摘要", "en-US": "Branch summary" },
+  "settings.usage.model.unknownSource": {
+    "zh-CN": "未知模型 / 未归属模型",
+    "en-US": "Unknown / unattributed model",
+  },
+  "settings.usage.heatmap.title": {
+    "zh-CN": "助手输出热力图",
+    "en-US": "Assistant output heatmap",
+  },
+  "settings.usage.accountingNote": {
+    "zh-CN":
+      "这是按本机 pi 会话 JSONL 中已保存的用量记录计算的汇总，不是供应商账单。若父子会话或分支文件重复保存同一笔用量，会被分别计入；记录没有可靠的跨文件来源 ID，无法自动去重。",
     "en-US":
-      "Derived from pi session logs (~/.pi/agent/sessions). Only assistant message usage is counted.",
+      "This totals usage records saved in local pi session JSONL files; it is not a provider invoice. If parent/child sessions or branch files persist the same usage more than once, each record is counted. No reliable cross-file source ID is available for automatic de-duplication.",
+  },
+  "settings.usage.dataSource": {
+    "zh-CN":
+      "数据来自 pi 会话记录（~/.pi/agent/sessions）；“全部来源”还包含工具结果、独立 usage、压缩摘要和分支摘要。",
+    "en-US":
+      "Data comes from pi session logs (~/.pi/agent/sessions). All sources also includes tool results, standalone usage, compaction summaries and branch summaries.",
   },
 
   "settings.general.group.general": { "zh-CN": "常规", "en-US": "General" },
@@ -1007,6 +1038,43 @@ export const settingsMessages = defineMessages({
     "zh-CN": "pi 运行时",
     "en-US": "pi runtime",
   },
+  "settings.piCache.title": {
+    "zh-CN": "缓存保温与 pi 终端提示",
+    "en-US": "Cache warming and pi terminal notices",
+  },
+  "settings.piCache.mode": { "zh-CN": "全局缓存保温", "en-US": "Global cache warming" },
+  "settings.piCache.description": {
+    "zh-CN":
+      "在支持的模型上保持提示词缓存，可能产生费用。空闲时最多持续 30 分钟。新启动的 pi 进程生效。",
+    "en-US":
+      "Keeps eligible prompt caches warm and may incur costs. Idle warming lasts up to 30 minutes. Applies to new pi processes.",
+  },
+  "settings.piCache.off": { "zh-CN": "关闭", "en-US": "Off" },
+  "settings.piCache.streaming": { "zh-CN": "仅运行时", "en-US": "While running" },
+  "settings.piCache.idle": { "zh-CN": "含空闲时", "en-US": "Include idle" },
+  "settings.piCache.noticeHint": {
+    "zh-CN": "以下四项仅控制 pi 1.6.1 及以上交互终端的提示，不影响缓存保温或桌面通知。",
+    "en-US":
+      "These four notices apply only to the interactive terminal in pi 1.6.1 or later. Cache warming and desktop notifications are unaffected.",
+  },
+  "settings.piCache.notice.cacheMisses": { "zh-CN": "缓存未命中提示", "en-US": "Cache misses" },
+  "settings.piCache.notice.cacheWarming": {
+    "zh-CN": "缓存保温费用提示",
+    "en-US": "Cache warming costs",
+  },
+  "settings.piCache.notice.compactionCosts": {
+    "zh-CN": "压缩与分支摘要费用提示",
+    "en-US": "Compaction and branch summary costs",
+  },
+  "settings.piCache.notice.reasoningDrops": {
+    "zh-CN": "推理内容被丢弃时提示",
+    "en-US": "Dropped reasoning",
+  },
+  "settings.piCache.failed": {
+    "zh-CN": "无法读取或保存缓存设置，请检查 pi 的全局设置文件及读写权限。",
+    "en-US":
+      "Could not read or save cache settings. Check the global pi settings file and its permissions.",
+  },
   "settings.config.piPath": {
     "zh-CN": "pi 可执行路径",
     "en-US": "pi executable path",
@@ -1063,6 +1131,32 @@ export const settingsMessages = defineMessages({
     "zh-CN": "Git Bash 默认位置",
     "en-US": "Default Git Bash location",
   },
+  "settings.config.shell.source.gitOnPath": {
+    "zh-CN": "PATH 中的 Git（GIT_SHELL_PATH）",
+    "en-US": "Git on PATH (GIT_SHELL_PATH)",
+  },
+  "settings.config.shell.fileMissing": {
+    "zh-CN": "找不到所选文件。",
+    "en-US": "The selected file could not be found.",
+  },
+  "settings.config.shell.invalidBash": {
+    "zh-CN": "所选文件未通过 bash --version 校验。",
+    "en-US": "The selected file failed the bash --version check.",
+  },
+  "settings.config.shell.resolved.invalid": {
+    "zh-CN": "无法访问 shellPath 指定的文件 {path}。pi 不会自动回退，请重新选择或清除配置。",
+    "en-US":
+      "Cannot access the configured shellPath ({path}). pi will not fall back automatically. Choose another file or clear the setting.",
+  },
+  "settings.config.shell.resolved.unverified": {
+    "zh-CN": "pi 找到的 {path} 未通过 bash --version 校验，请检查路径。",
+    "en-US": "pi found {path}, but it failed the bash --version check. Check this path.",
+  },
+  "settings.config.shell.resolved.wsl": {
+    "zh-CN": "pi 将使用 WSL 启动器 {path}。如需 Git Bash，请选择 Git 安装目录下的 bin\\bash.exe。",
+    "en-US":
+      "pi will use the WSL launcher at {path}. For Git Bash, choose bin\\bash.exe in your Git installation.",
+  },
   "settings.config.shell.source.path": { "zh-CN": "PATH", "en-US": "PATH" },
   "settings.config.shell.resolved.loading": {
     "zh-CN": "正在读取探测结果…",
@@ -1082,8 +1176,8 @@ export const settingsMessages = defineMessages({
     "en-US": "Terminal",
   },
   "settings.environment.terminalShell": {
-    "zh-CN": "终端 Shell",
-    "en-US": "Terminal shell",
+    "zh-CN": "PiDesk 独立终端 Shell",
+    "en-US": "PiDesk terminal shell",
   },
   "settings.environment.terminalShell.description": {
     "zh-CN": "对新开终端实例生效；未找到 Git Bash 时回退 PowerShell。",
@@ -1109,8 +1203,8 @@ export const settingsMessages = defineMessages({
       "Applies to new terminal instances. Cycle replaces the word with each candidate on Tab; List all shows every candidate at once (in PowerShell, press Enter once more to run the selected candidate).",
   },
   "settings.environment.piShell": {
-    "zh-CN": "pi Shell（bash）",
-    "en-US": "pi shell (bash)",
+    "zh-CN": "pi 工具 Shell（bash）",
+    "en-US": "Shell for pi tools (bash)",
   },
   "settings.environment.select": { "zh-CN": "选择…", "en-US": "Choose…" },
   "settings.environment.clear": { "zh-CN": "清除", "en-US": "Clear" },
@@ -1257,10 +1351,6 @@ export const settingsMessages = defineMessages({
     "zh-CN": "检查更新",
     "en-US": "Check for updates",
   },
-  "settings.about.checkUpdates.description": {
-    "zh-CN": "启动时会静默检查；也可在这里手动检查并安装。",
-    "en-US": "Checked silently on launch; you can also check and install here.",
-  },
   "settings.about.update.checking": {
     "zh-CN": "检查中…",
     "en-US": "Checking…",
@@ -1304,10 +1394,6 @@ export const settingsMessages = defineMessages({
   "settings.about.update.error": {
     "zh-CN": "更新检查失败：{message}",
     "en-US": "Update check failed: {message}",
-  },
-  "settings.about.update.devHint": {
-    "zh-CN": "当前为开发构建，无法安装更新",
-    "en-US": "Development build — cannot install updates",
   },
   "settings.about.update.badge": {
     "zh-CN": "有更新",
@@ -1610,8 +1696,8 @@ export const settingsMessages = defineMessages({
     "en-US": "Defaults come from the model catalog and may be wrong. Changes apply immediately.",
   },
   "settings.models.overrides.searchPlaceholder": {
-    "zh-CN": "搜索模型",
-    "en-US": "Search models",
+    "zh-CN": "搜索模型名称、ID 或来源",
+    "en-US": "Search by model name, ID or source",
   },
   "settings.models.overrides.filterLabel": {
     "zh-CN": "覆盖项筛选",

@@ -1,6 +1,13 @@
 import { ArrowClockwise } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { UsageDaySlice, UsageGranularity, UsageReport } from "../../../shared/usage";
+import type {
+  UsageDaySlice,
+  UsageGranularity,
+  UsageModelSlice,
+  UsageReport,
+  UsageScope,
+  UsageSource,
+} from "../../../shared/usage";
 import { usageBucketKey } from "../../../shared/usage";
 import { useT } from "../../hooks/useT";
 import { usageService } from "../../services/usageService";
@@ -28,6 +35,18 @@ const RANGE_KEYS: Record<UsageRange, string> = {
   "7d": "settings.usage.range.7d",
   "30d": "settings.usage.range.30d",
   all: "settings.usage.range.all",
+};
+const SCOPE_KEYS: Record<UsageScope, string> = {
+  assistant: "settings.usage.scope.assistant",
+  all: "settings.usage.scope.all",
+};
+const SOURCE_LABEL_KEYS: Record<UsageSource, string> = {
+  assistant: "settings.usage.source.assistant",
+  tool: "settings.usage.source.tool",
+  cache_warm: "settings.usage.source.cacheWarming",
+  other_usage: "settings.usage.source.other",
+  compaction: "settings.usage.source.compaction",
+  branch_summary: "settings.usage.source.branchSummary",
 };
 /** 项目筛选下拉的「全部项目」哨兵值（select 的 value 需要非空字符串）。 */
 const PROJECT_ALL = "__all__";
@@ -83,6 +102,7 @@ function emptySlice(key: string): UsageDaySlice {
     cacheWrite: 0,
     totalTokens: 0,
     cost: 0,
+    assistantOutput: 0,
     sessions: 0,
   };
 }
@@ -132,26 +152,30 @@ function tipAlignAttr(index: number, count: number): "start" | "center" | "end" 
   return "center";
 }
 
-function modelLabel(provider: string, modelId: string, unknownText: string): string {
-  const p = provider === "unknown" ? unknownText : provider;
-  const m = modelId === "unknown" ? unknownText : modelId;
-  return `${p} / ${m}`;
+function modelLabel(row: UsageModelSlice, unknownText: string): string {
+  return row.unknownModel ? unknownText : `${row.provider} / ${row.modelId}`;
 }
 
 /**
- * 模块级回显缓存：设置浮窗每次切分区都会重挂载本面板，先回显上次的报表与
- * 范围避免闪加载态，后台再静默刷新到最新。
+ * 模块级回显缓存：设置浮窗每次切分区都会重挂载本面板，按区间与统计口径分别回显报表，
+ * 避免切换口径时短暂把另一口径的数字当成当前结果。
  */
-let cachedReport: UsageReport | null = null;
 let cachedRange: UsageRange | null = null;
+let cachedScope: UsageScope | null = null;
+const cachedReports = new Map<string, UsageReport>();
 let cachedHeatProject: string | null = null;
 let cachedHeatReport: UsageReport | null = null;
 
 export function UsagePanel() {
   const t = useT();
   const [range, setRange] = useState<UsageRange>(cachedRange ?? "30d");
-  const [report, setReport] = useState<UsageReport | null>(cachedReport);
-  const [pending, setPending] = useState(cachedReport === null);
+  const [scope, setScope] = useState<UsageScope>(cachedScope ?? "assistant");
+  const [report, setReport] = useState<UsageReport | null>(
+    () => cachedReports.get(`${cachedRange ?? "30d"}:${cachedScope ?? "assistant"}`) ?? null,
+  );
+  const [pending, setPending] = useState(
+    !cachedReports.has(`${cachedRange ?? "30d"}:${cachedScope ?? "assistant"}`),
+  );
   const [failed, setFailed] = useState(false);
   // 热力图仅「全部」档渲染：独立查询（day 粒度 + 项目筛选），与主报表互不影响
   const [heatProject, setHeatProject] = useState<string | null>(cachedHeatProject);
@@ -161,10 +185,13 @@ export function UsagePanel() {
 
   const load = useCallback(() => {
     let cancelled = false;
+    const cacheKey = `${range}:${scope}`;
+    setReport(cachedReports.get(cacheKey) ?? null);
     setPending(true);
     void (async () => {
       const result = await usageService.query({
         since: rangeSince(range, Date.now()),
+        scope,
         // 今日档按小时分桶：day 粒度下当日只有一个桶，趋势图会整条占满
         granularity: range === "today" ? "hour" : null,
       });
@@ -173,14 +200,15 @@ export function UsagePanel() {
       setFailed(result === null);
       setPending(false);
       if (result !== null) {
-        cachedReport = result;
+        cachedReports.set(cacheKey, result);
         cachedRange = range;
+        cachedScope = scope;
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [range]);
+  }, [range, scope]);
 
   useEffect(() => load(), [load]);
 
@@ -193,6 +221,7 @@ export function UsagePanel() {
       const result = await usageService.query({
         since: null,
         project: heatProject,
+        scope: "assistant",
         granularity: "day",
       });
       if (cancelled) return;
@@ -220,7 +249,7 @@ export function UsagePanel() {
     () => Math.max(1, ...chartSlices.map((slice) => slice.totalTokens)),
     [chartSlices],
   );
-  const hasData = report !== null && report.totals.assistantMessages > 0;
+  const hasData = report !== null && report.totals.records > 0;
   // 只有「无任何旧内容可占位」时才显示加载/错误态；切档期间旧报表原地保留，
   // 新数据到达后整体原子替换，避免整块卸载重挂造成的闪烁。
   const showLoading = report === null && pending;
@@ -233,12 +262,32 @@ export function UsagePanel() {
       <h2 className={settingsStyles.panelTitle}>{t("settings.section.usage")}</h2>
 
       <div className={styles.toolbar}>
-        <Segmented
-          ariaLabel={t("settings.usage.rangeLabel")}
-          value={range}
-          items={RANGES.map((value) => ({ value, label: t(RANGE_KEYS[value]) }))}
-          onChange={(next) => setRange(next)}
-        />
+        <div className={styles.toolbarSegments}>
+          <Segmented
+            ariaLabel={t("settings.usage.rangeLabel")}
+            value={range}
+            items={RANGES.map((value) => ({
+              value,
+              label: t(RANGE_KEYS[value]),
+            }))}
+            onChange={(next) => {
+              cachedRange = next;
+              setRange(next);
+            }}
+          />
+          <Segmented
+            ariaLabel={t("settings.usage.scopeLabel")}
+            value={scope}
+            items={(["assistant", "all"] as const).map((value) => ({
+              value,
+              label: t(SCOPE_KEYS[value]),
+            }))}
+            onChange={(next) => {
+              cachedScope = next;
+              setScope(next);
+            }}
+          />
+        </div>
         <IconButton
           title={t("settings.usage.refresh")}
           onClick={() => {
@@ -277,7 +326,16 @@ export function UsagePanel() {
               <span className={styles.cardLabel}>{t("settings.usage.sessions")}</span>
               <span className={styles.cardValue}>{report.totals.sessions}</span>
               <span className={styles.cardSub}>
-                {t("settings.usage.messages")} {report.totals.assistantMessages}
+                {scope === "all" ? (
+                  <>
+                    {t("settings.usage.records")} {report.totals.records} ·{" "}
+                    {t("settings.usage.assistantMessages")} {report.totals.assistantMessages}
+                  </>
+                ) : (
+                  <>
+                    {t("settings.usage.messages")} {report.totals.assistantMessages}
+                  </>
+                )}
               </span>
             </div>
             <div className={styles.card}>
@@ -293,7 +351,7 @@ export function UsagePanel() {
           </div>
 
           {range === "all" ? (
-            <SettingsSection>
+            <SettingsSection title={t("settings.usage.heatmap.title")}>
               <div className={styles.heatmapToolbar}>
                 <Select
                   className={settingsStyles.selectLike}
@@ -393,6 +451,42 @@ export function UsagePanel() {
             </SettingsSection>
           )}
 
+          {scope === "all" && (
+            <SettingsSection title={t("settings.usage.bySource")}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>{t("settings.usage.source")}</th>
+                    <th className={styles.num}>{t("settings.usage.tokens")}</th>
+                    <th className={styles.num}>{t("settings.usage.input")}</th>
+                    <th className={styles.num}>{t("settings.usage.output")}</th>
+                    <th className={styles.num}>{t("settings.usage.cache")}</th>
+                    <th className={styles.num}>{t("settings.usage.cost")}</th>
+                    <th className={styles.num}>{t("settings.usage.records")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.bySource.map((row) => (
+                    <tr key={row.source}>
+                      <td className={styles.modelCell}>{t(SOURCE_LABEL_KEYS[row.source])}</td>
+                      <td className={styles.num}>{formatTokens(row.totalTokens)}</td>
+                      <td className={styles.num}>{formatTokens(row.input)}</td>
+                      <td className={styles.num}>{formatTokens(row.output)}</td>
+                      <td className={styles.num}>{formatTokens(row.cacheRead + row.cacheWrite)}</td>
+                      <td
+                        className={styles.num}
+                        title={row.cost > 0 ? undefined : t("settings.usage.costUnreported")}
+                      >
+                        {formatCost(row.cost)}
+                      </td>
+                      <td className={styles.num}>{row.records}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </SettingsSection>
+          )}
+
           <SettingsSection title={t("settings.usage.byProject")}>
             <table className={styles.table}>
               <thead>
@@ -454,9 +548,9 @@ export function UsagePanel() {
                 {report.byModel.map((row) => {
                   const cacheTotal = row.cacheRead + row.cacheWrite;
                   return (
-                    <tr key={`${row.provider}/${row.modelId}`}>
+                    <tr key={JSON.stringify([row.unknownModel, row.provider, row.modelId])}>
                       <td className={styles.modelCell}>
-                        {modelLabel(row.provider, row.modelId, t("settings.usage.model.unknown"))}
+                        {modelLabel(row, t("settings.usage.model.unknownSource"))}
                       </td>
                       <td className={styles.num}>{formatTokens(row.totalTokens)}</td>
                       <td className={styles.num}>{formatTokens(row.input)}</td>
@@ -482,6 +576,7 @@ export function UsagePanel() {
           </SettingsSection>
 
           <p className={styles.footnote}>{t("settings.usage.dataSource")}</p>
+          <p className={styles.footnote}>{t("settings.usage.accountingNote")}</p>
         </div>
       )}
     </div>

@@ -7,6 +7,7 @@ import type {
   McpServerEntry,
   McpServerReport,
 } from "../../../shared/ipc";
+import { looksLikeMcpCommandLine } from "../../../shared/mcpCommand";
 import { useT } from "../../hooks/useT";
 import { mcpService } from "../../services/mcpService";
 import { mcpStore, useMcpPageState } from "../../stores/mcpStore";
@@ -462,7 +463,12 @@ export function McpPage() {
       ) : null}
       {/* 错误归属上次探测的 cwd：换项目后旧错误不显示（probeCwd 在探测开始时写入） */}
       {probeError && probeCwd === (projectDir ?? null) ? (
-        <p className={styles.errorBanner}>{t("mcp.page.probeError", { error: probeError })}</p>
+        <p className={styles.errorBanner} data-selectable-text>
+          {t("mcp.page.probeError", { error: probeError })}
+          {entries.some(({ config }) => !config.url && looksLikeMcpCommandLine(config.command)) ? (
+            <> {t("mcp.commandExample")}</>
+          ) : null}
+        </p>
       ) : null}
       {probeForProject?.note ? (
         <p className={styles.probeNote}>

@@ -2,7 +2,7 @@ import type fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { UsageGranularity, UsageQuery, UsageReport } from "../../shared/usage";
+import type { UsageGranularity, UsageQuery, UsageReport, UsageScope } from "../../shared/usage";
 import { resolveUsageProject, sanitizePiUsage } from "../../shared/usage";
 import { collectSessionFiles } from "../session/sessionHistory";
 import {
@@ -13,7 +13,7 @@ import {
 } from "./usageAggregate";
 
 /**
- * 用量扫描（IO 层）：枚举 pi 会话 JSONL → 流式提取 assistant 消息 usage 与
+ * 用量扫描（IO 层）：枚举 pi 会话 JSONL → 流式提取带 usage 的原始记录与
  * 会话头部 cwd（项目归属）→ per-file 缓存 → 交给 usageAggregate 纯聚合。
  * 聚合口径见 shared/usage.ts。
  */
@@ -32,7 +32,7 @@ interface FileCacheEntry {
 
 const fileCache = new Map<string, FileCacheEntry>();
 
-/** 磁盘消息时间戳：ISO 字符串或 Unix ms 数字。 */
+/** JSONL 时间戳：ISO 字符串或 Unix 毫秒。 */
 function toUnixMs(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value !== "string" || value.length === 0) return null;
@@ -40,7 +40,52 @@ function toUnixMs(value: unknown): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
-/** 流式扫描单个会话 JSONL，提取 assistant 消息的用量与头部 cwd。 */
+/**
+ * Convert one persisted usage-bearing entry to one atomic record. Pi persists usage on assistant
+ * and tool-result messages, standalone usage entries, and optional summary usage.
+ */
+export function parseUsageRecord(raw: unknown, fallbackTs: number): UsageEntry | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  let source: UsageEntry["source"];
+  let rawUsage: unknown;
+  let timestamp: unknown = record.timestamp;
+  let provider: unknown;
+  let model: unknown;
+
+  if (record.type === "message" && typeof record.message === "object" && record.message !== null) {
+    const message = record.message as Record<string, unknown>;
+    if (message.role === "assistant") source = "assistant";
+    else if (message.role === "toolResult") source = "tool";
+    else return null;
+    rawUsage = message.usage;
+    timestamp = message.timestamp ?? timestamp;
+    provider = message.provider;
+    model = message.model;
+  } else if (record.type === "usage") {
+    source = record.kind === "cache_warm" ? "cache_warm" : "other_usage";
+    rawUsage = record.usage;
+    provider = record.provider;
+    model = record.model;
+  } else if (record.type === "compaction" || record.type === "branch_summary") {
+    source = record.type;
+    rawUsage = record.usage;
+  } else {
+    return null;
+  }
+
+  const usage = sanitizePiUsage(rawUsage);
+  if (!usage) return null;
+  return {
+    ts: toUnixMs(timestamp) ?? fallbackTs,
+    usage,
+    source,
+    provider: typeof provider === "string" && provider.length > 0 ? provider : null,
+    model: typeof model === "string" && model.length > 0 ? model : null,
+  };
+}
+
+/** 流式扫描单个会话 JSONL，提取所有支持来源的用量与头部 cwd。 */
 async function scanFile(file: string, fallbackTs: number): Promise<FileUsage> {
   const entries: UsageEntry[] = [];
   let cwd: string | null = null;
@@ -57,7 +102,7 @@ async function scanFile(file: string, fallbackTs: number): Promise<FileUsage> {
         continue;
       }
       if (typeof parsed !== "object" || parsed === null) continue;
-      const record = parsed as { type?: unknown; message?: unknown; cwd?: unknown };
+      const record = parsed as { type?: unknown; cwd?: unknown };
       if (record.type === "session") {
         // JSONL 头部携带会话工作目录（pi v3+）；只认首个，后续同名条目忽略
         if (cwd === null && typeof record.cwd === "string" && record.cwd.length > 0) {
@@ -65,24 +110,8 @@ async function scanFile(file: string, fallbackTs: number): Promise<FileUsage> {
         }
         continue;
       }
-      if (record.type !== "message") continue;
-      if (typeof record.message !== "object" || record.message === null) continue;
-      const message = record.message as {
-        role?: unknown;
-        usage?: unknown;
-        provider?: unknown;
-        model?: unknown;
-        timestamp?: unknown;
-      };
-      if (message.role !== "assistant") continue;
-      const usage = sanitizePiUsage(message.usage);
-      if (!usage) continue;
-      entries.push({
-        ts: toUnixMs(message.timestamp) ?? fallbackTs,
-        usage,
-        provider: typeof message.provider === "string" ? message.provider : null,
-        model: typeof message.model === "string" ? message.model : null,
-      });
+      const entry = parseUsageRecord(parsed, fallbackTs);
+      if (entry) entries.push(entry);
     }
   } finally {
     rl.close();
@@ -123,6 +152,7 @@ async function scanFileCached(file: string): Promise<FileUsage | null> {
  */
 export async function queryUsageReport(raw: unknown): Promise<UsageReport> {
   const query = (typeof raw === "object" && raw !== null ? raw : {}) as UsageQuery;
+  const scope: UsageScope = query.scope === "all" ? "all" : "assistant";
   const since = normalizeSince(query.since);
   const project =
     typeof query.project === "string" && query.project.length > 0 ? query.project : null;
@@ -154,7 +184,7 @@ export async function queryUsageReport(raw: unknown): Promise<UsageReport> {
   );
 
   const fileUsages = results.filter((item): item is FileUsage => item !== null);
-  const options: AggregateUsageOptions = { granularity, project };
+  const options: AggregateUsageOptions = { granularity, project, scope };
   return aggregateUsage(fileUsages, since, Date.now(), options);
 }
 

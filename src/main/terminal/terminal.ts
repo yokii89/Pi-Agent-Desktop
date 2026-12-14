@@ -56,7 +56,7 @@ interface ShellLaunch {
  * Tab 菜单式补全只改这里（docs/design/60）：命令串与 INPUTRC 由 completionInit 拼装，
  * cmd 自身没有补全设施，开关对它无意义。
  */
-function resolveShell(): ShellLaunch {
+async function resolveShell(): Promise<ShellLaunch> {
   const settings = getSettings();
   const tabCompletion = settings.terminalTabCompletion;
   const powershell = (fallbackNotice?: string): ShellLaunch => ({
@@ -69,7 +69,7 @@ function resolveShell(): ShellLaunch {
     return { file: "cmd.exe", args: ["/d", "/k", "chcp 65001 >nul"] };
   }
   if (settings.terminalShell === "gitbash") {
-    const bash = resolveBashForTerminal();
+    const bash = await resolveBashForTerminal();
     if (bash) {
       // --login 加载 Git Bash profile，得到彩色提示符；env 透传 process.env
       // 两档都要键表：cycle 靠 menu-complete 换掉出厂 complete，list 靠 show-all-if-ambiguous 提前铺清单
@@ -87,10 +87,10 @@ function resolveShell(): ShellLaunch {
 }
 
 /** 新建终端并返回实例 id 与 PTY 配置；cwd 不存在时回落到用户主目录。 */
-export function createTerminal(cwd?: string): TerminalCreateResult {
+export async function createTerminal(cwd?: string): Promise<TerminalCreateResult> {
   const id = `term-${++terminalSeq}`;
   const windowsPty = resolveTerminalWindowsPty(process.platform, os.release());
-  const shell = resolveShell();
+  const shell = await resolveShell();
   const workdir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
   // 回退提示要在 pty 数据之前送达，否则用户看不到开头的那行说明
   if (shell.fallbackNotice) {

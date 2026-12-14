@@ -14,9 +14,12 @@ import type {
   PiSlashCommand,
   PromptDisposition,
   QueueIntent,
+  RecoveredSession,
   SessionDisposeIdleResult,
   SessionId,
   SessionPushMessage,
+  SessionRecoveryRequest,
+  SessionRecoverySource,
   SessionRenameRequest,
   SessionStartRequest,
   SessionSummary,
@@ -177,6 +180,21 @@ export const sessionService = {
     return unwrap(api.session.listAll()).catch(() => []);
   },
 
+  /** 冷打开时核对文件头的原目录，无需启动 pi。 */
+  checkRecovery(file: string): Promise<SessionRecoverySource | null> {
+    const api = pideskApi();
+    return api ? unwrap(api.session.checkRecovery(file)) : Promise.resolve(null);
+  },
+
+  /** 用户确认的分支在主进程通过核验后才可用于导航。 */
+  async recover(request: SessionRecoveryRequest): Promise<RecoveredSession> {
+    const api = pideskApi();
+    if (!api) throw new Error("preload 未就绪");
+    const result = await unwrap(api.session.recover(request));
+    turnFileChangesService.register(result.runtimeId, result.cwd, result.file);
+    return result;
+  },
+
   /** Search saved original user/assistant bodies; errors remain visible to callers. */
   searchHistory(request: HistorySearchRequest): Promise<HistorySearchResult> {
     const api = pideskApi();
@@ -307,7 +325,7 @@ export const sessionService = {
         force: options?.force,
         sessionId: options?.sessionId ?? currentSessionId ?? undefined,
       }),
-    ).catch(() => []);
+    );
   },
 
   /** 仅写入 pi settings 默认模型。 */
@@ -317,7 +335,7 @@ export const sessionService = {
     return unwrap(api.session.setDefaultModel({ provider, modelId })).then(() => undefined);
   },
 
-  /** 读取会话用量统计（contextUsage；目标未启动返回 null）。 */
+  /** 读取会话用量统计（累计值与上下文，目标未启动返回 null）。 */
   getStats(sessionId?: SessionId): Promise<PiSessionStats | null> {
     const api = pideskApi();
     const id = sessionId ?? currentSessionId;

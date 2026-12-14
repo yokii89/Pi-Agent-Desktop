@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { getSettings } from "../settings/settings";
+import { PiDiagnostics } from "./piDiagnostics";
 import { resolvePiCommand } from "./piLauncher";
 
 /**
@@ -20,10 +21,17 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
       stdio: ["pipe", "pipe", "pipe"],
     });
 
+    const diagnostics = new PiDiagnostics();
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (!settled) diagnostics.write(chunk);
+    });
+    child.stderr.on("end", () => diagnostics.end());
+
     const finish = (fn: () => void): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      diagnostics.end();
       try {
         child.kill();
       } catch {
@@ -39,9 +47,10 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
     const decoder = new StringDecoder("utf8");
     let buffer = "";
     let requestIdSent = false;
+    let receivedList = false;
 
     const sendRequest = (): void => {
-      if (requestIdSent) return;
+      if (requestIdSent || settled) return;
       requestIdSent = true;
       try {
         child.stdin.write(`${JSON.stringify({ id: 1, type: "get_available_models" })}\n`);
@@ -62,7 +71,7 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
     });
 
     function handleLine(line: string): void {
-      if (!line.trim()) return;
+      if (settled || receivedList || !line.trim()) return;
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
@@ -74,7 +83,11 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
       // 响应：type=response 且 id 匹配；事件流忽略
       if (record.type === "response" && (record.id === 1 || record.id === "1")) {
         if (record.success === true) {
-          finish(() => resolve(record.data ?? { models: [] }));
+          receivedList = true;
+          void diagnostics.checkModelList(record.data ?? { models: [] }).then(
+            (data) => finish(() => resolve(data)),
+            (error: unknown) => finish(() => reject(error)),
+          );
         } else {
           const message = typeof record.error === "string" ? record.error : "读取模型列表失败";
           finish(() => reject(new Error(message)));
@@ -85,11 +98,12 @@ export function fetchAvailableModelsOnce(timeoutMs = 15000): Promise<unknown> {
     child.on("error", (err) => {
       finish(() => reject(err));
     });
-    child.on("exit", () => {
+    child.on("exit", (code) => {
+      // 等待 stderr 的短窗口内，收到有效回包后正常退出仍视为完成。
+      if (receivedList && code === 0) return;
       finish(() => reject(new Error("pi 探测进程提前退出")));
     });
 
-    // pi 启动后即可收命令；stderr 噪声忽略，stdout 就绪后写请求
     // 若进程已能读 stdin，立即发；否则等首行 stdout 再发（多数情况 stdout 先有事件/欢迎）
     child.stdout.once("data", () => sendRequest());
     // 兜底：200ms 后无论如何发一次，避免 stdout 无输出时卡死

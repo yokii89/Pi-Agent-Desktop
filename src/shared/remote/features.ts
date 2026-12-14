@@ -16,6 +16,7 @@ export const RELAY_FEATURES = [
   "session-reauth-v1",
   "completed-history-v1",
   "push-notifications-v1",
+  "mobile-app-state-v1",
 ] as const;
 export type RelayFeature = (typeof RELAY_FEATURES)[number];
 export const RELAY_FEATURE_VALUE = RELAY_FEATURES.join(",");

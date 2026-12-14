@@ -10,6 +10,7 @@ import {
   parseHistoryNotice,
   parseHistoryReply,
   READ_SCOPES,
+  type RemoteProjectFolder,
   type RoutingContext,
   type Scope,
 } from "../../shared/remote";
@@ -132,6 +133,26 @@ function fixture(
     historyReads: () => historyReads,
   };
 }
+
+describe("session outcome compatibility", () => {
+  it("only returns the flag in an opted-in authorized catalog", async () => {
+    const f = fixture(READ_SCOPES, {
+      sessions: async () =>
+        sessions.map((session) => ({ ...session, lastRunFailed: true as const })),
+    });
+    const query = { projectId: null, cursor: null, limit: 50 };
+    const read = async (extra: Record<string, unknown>) =>
+      f.bridge.request(f.context(), frame("sessions.list", { ...query, ...extra }));
+    const old = await read({});
+    expect(old).toMatchObject({ data: { sessions: [sessions[0]] } });
+    expect(JSON.stringify(old)).not.toContain("lastRunFailed");
+    await expect(read({ runOutcomeVersion: 1 })).resolves.toMatchObject({
+      data: { sessions: [{ ...sessions[0], lastRunFailed: true }] },
+    });
+    await expect(read({ runOutcomeVersion: 2 })).rejects.toThrow("VERSION_MISMATCH");
+    expect(f.historyReads()).toBe(0);
+  });
+});
 
 describe("remote image bridge", () => {
   const png =
@@ -1184,6 +1205,105 @@ describe("desktop read-only authority and project isolation", () => {
         frame("sessions.history", { sessionId: "private-session", cursor: null, limit: 50 }),
       ),
     ).resolves.toMatchObject({ data: { messages: [] } });
+  });
+  it("sends the complete group index just once, including later-page members and empty groups", async () => {
+    const catalog = Array.from({ length: 21 }, (_, i) => ({ ...projects[0], id: `p${i}` }));
+    const folder: RemoteProjectFolder = {
+      id: "work",
+      name: "Work",
+      icon: "book",
+      color: "green",
+      collapsed: true,
+      projectIds: ["p20", "p1"],
+    };
+    const groups = [folder, { ...folder, id: "empty", projectIds: [] }];
+    const projectFolders = vi.fn(() => groups);
+    const f = fixture(ALL_SCOPES, { projects: () => catalog, projectFolders }, "phone-1", "all");
+    const read = (cursor: string | null, version?: number) =>
+      f.bridge.request(
+        f.context(),
+        frame("projects.list", {
+          cursor,
+          ...(version === undefined ? {} : { projectFoldersVersion: version }),
+        }),
+      );
+    await expect(read(null, 2)).rejects.toThrow("VERSION_MISMATCH");
+    expect(await read(null)).not.toHaveProperty("data.projectFolders");
+    await f.bridge.tick(() => {});
+    expect(projectFolders).not.toHaveBeenCalled();
+    expect(await read(null, 1)).toMatchObject({
+      data: {
+        projects: catalog.slice(0, 20),
+        projectFolders: groups,
+        nextCursor: "20",
+      },
+    });
+    const last = await read("20", 1);
+    expect(last).toMatchObject({ data: { projects: [catalog[20]], nextCursor: null } });
+    expect(last).not.toHaveProperty("data.projectFolders");
+    expect(projectFolders).toHaveBeenCalledOnce();
+  });
+  it("filters folder metadata to authorized projects and suppresses folders with no authorized members", async () => {
+    const folder: RemoteProjectFolder = {
+      id: "folder-shared",
+      name: "Shared work",
+      icon: "briefcase",
+      color: "blue",
+      collapsed: false,
+      projectIds: ["allowed", "private"],
+    };
+    const f = fixture(READ_SCOPES, {
+      projectFolders: () => [
+        folder,
+        { ...folder, id: "folder-private", name: "Private work", projectIds: ["private"] },
+        { ...folder, id: "folder-empty", name: "Empty work", projectIds: [] },
+      ],
+    });
+    const result = await f.bridge.request(
+      f.context(),
+      frame("projects.list", { projectFoldersVersion: 1 }),
+    );
+    expect(result).toMatchObject({
+      data: {
+        projects: [projects[0]],
+        projectFolders: [{ ...folder, projectIds: ["allowed"] }],
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain("Private work");
+    expect(JSON.stringify(result)).not.toContain("Empty work");
+    await f.bridge.tick(() => {});
+    folder.projectIds = ["allowed"];
+    const send = vi.fn();
+    await f.bridge.tick(send);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("notifies phones when desktop folder metadata changes without changing projects", async () => {
+    const folder: RemoteProjectFolder = {
+      id: "folder-work",
+      name: "Research",
+      icon: "book",
+      color: "purple",
+      collapsed: false,
+      projectIds: ["allowed"],
+    };
+    let folders = [folder];
+    const f = fixture(READ_SCOPES, { projectFolders: () => folders });
+    await f.bridge.request(f.context(), frame("projects.list", { projectFoldersVersion: 1 }));
+    const emitted: unknown[] = [];
+    const send = (_context: RoutingContext, event: unknown) => emitted.push(event);
+    await f.bridge.tick(send);
+    emitted.length = 0;
+    folders = [{ ...folder, name: "Renamed folder", collapsed: true }];
+    await f.bridge.tick(send);
+    expect(emitted).toMatchObject([
+      {
+        sessionId: "overview",
+        payload: { kind: "status_changed", changes: ["projects", "sessions"] },
+      },
+    ]);
+    await f.bridge.tick(send);
+    expect(emitted).toHaveLength(1);
+    expect(f.historyReads()).toBe(0);
   });
   it("checks authentication and scope before touching application services", async () => {
     const f = fixture();

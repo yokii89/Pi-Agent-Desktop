@@ -65,6 +65,22 @@ async function patchSettings(patch: unknown): Promise<PideskSettings> {
 }
 
 describe("virtual project folders through settings IPC and disk", () => {
+  it("signals catalog edits only after the new settings are visible", async () => {
+    const { subscribeProjectCatalog } = await import("./settings/projectCatalogEvents");
+    const { getSettings } = await import("./settings/settings");
+    const changes = vi.fn(() => getSettings().projectFolders);
+    const unsubscribe = subscribeProjectCatalog(changes);
+    await patchSettings({ theme: "dark" });
+    expect(changes).not.toHaveBeenCalled();
+    await patchSettings({ projectFolders: [{ ...folder, collapsed: false }] });
+    expect(changes).toHaveReturnedWith([{ ...folder, collapsed: false }]);
+    await patchSettings({ projects: [projects[1]] });
+    expect(changes).toHaveLastReturnedWith([{ ...folder, collapsed: false, projectIds: [] }]);
+    unsubscribe();
+    await patchSettings({ projectFolders: [] });
+    expect(changes).toHaveBeenCalledTimes(2);
+  });
+
   it("restores presentation, order and collapse state after a fresh settings load", async () => {
     const next = { ...folder, projectIds: ["two", "one"] };
     const saved = await patchSettings({ projectFolders: [next] });

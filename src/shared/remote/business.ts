@@ -4,6 +4,49 @@ export const MAX_FRAME_BYTES = 64 * 1024;
 export const MAX_PROMPT_LENGTH = 16_000;
 export const MAX_REQUESTS = 64;
 export const PROJECT_PAGE_SIZE = 20;
+/** Opt-in version for read-only virtual project folders on the first projects.list page. */
+export const PROJECT_FOLDERS_VERSION = 1;
+export const MAX_PROJECT_FOLDERS = 100;
+export const PROJECT_FOLDER_NAME_MAX_LENGTH = 80;
+export const PROJECT_FOLDER_ICONS = [
+  "folder",
+  "briefcase",
+  "code",
+  "star",
+  "heart",
+  "book",
+  "rocket",
+  "flask",
+  "palette",
+  "globe",
+  "lightning",
+  "stack",
+] as const;
+export const PROJECT_FOLDER_COLORS = [
+  "default",
+  "blue",
+  "green",
+  "amber",
+  "purple",
+  "cyan",
+  "rose",
+] as const;
+export type ProjectFolderIcon = (typeof PROJECT_FOLDER_ICONS)[number];
+export type ProjectFolderColor = (typeof PROJECT_FOLDER_COLORS)[number];
+export interface RemoteProjectFolder {
+  id: string;
+  name: string;
+  icon: ProjectFolderIcon;
+  color: ProjectFolderColor;
+  collapsed: boolean;
+  projectIds: string[];
+}
+
+/** Opt-in version for the last run outcome in sessions.list. */
+export const RUN_OUTCOME_VERSION = 1;
+export interface RemoteRunOutcome {
+  lastRunFailed?: true;
+}
 
 export const REMOTE_THINKING_LEVELS = [
   "off",
@@ -241,10 +284,18 @@ export class RequestLedger {
     this.entries.set(frame.id, frame.status);
   }
 
+  /** Release a superseded read. Sent mutations must remain tracked through settlement. */
+  discardRead(id: string): void {
+    this.entries.delete(id);
+  }
+
+  markUncertain(id: string): void {
+    const status = this.entries.get(id);
+    if (status === "pending" || status === "accepted") this.entries.set(id, "uncertain");
+  }
+
   disconnect(): void {
-    for (const [id, status] of this.entries) {
-      if (status === "pending" || status === "accepted") this.entries.set(id, "uncertain");
-    }
+    for (const id of this.entries.keys()) this.markUncertain(id);
   }
 
   get(id: string) {

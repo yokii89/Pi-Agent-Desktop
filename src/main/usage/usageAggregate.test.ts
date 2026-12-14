@@ -19,6 +19,7 @@ function entry(partial: Partial<UsageEntry>): UsageEntry {
       totalTokens: 0,
       ...partial.usage,
     },
+    source: partial.source ?? "assistant",
     provider: partial.provider ?? null,
     model: partial.model ?? null,
   };
@@ -144,7 +145,11 @@ describe("aggregateUsage", () => {
     ];
     const report = aggregateUsage(files, null, now);
     expect(report.byModel).toHaveLength(2);
-    expect(report.byModel[0]).toMatchObject({ provider: "unknown", modelId: "unknown" });
+    expect(report.byModel[0]).toMatchObject({
+      provider: "unknown",
+      modelId: "unknown",
+      unknownModel: true,
+    });
     expect(report.byModel[0].totalTokens).toBe(100);
     expect(report.byModel[1].totalTokens).toBe(5);
   });

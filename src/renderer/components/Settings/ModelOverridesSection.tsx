@@ -9,6 +9,7 @@ import {
 import { useGlidePill } from "../../hooks/useGlidePill";
 import { useT } from "../../hooks/useT";
 import { THINKING_LABEL_KEY } from "../../stores/composerStore";
+import { modelDisplayLabel } from "../../utils/modelOptions";
 import type { ModelOverrideRow } from "../../utils/modelOverrides";
 import {
   filterModelOverrideRows,
@@ -173,6 +174,7 @@ const OverrideRow = memo(function OverrideRow({
   onSave: ModelOverridesSectionProps["onSave"];
   t: TranslateFn;
 }) {
+  const displayLabel = modelDisplayLabel(row, row.modelId);
   const windowOverridden = row.overrideWindow !== undefined;
   const maxTokensOverridden = row.overrideMaxTokens !== undefined;
   const inputOverridden = row.overrideInput !== undefined;
@@ -181,8 +183,8 @@ const OverrideRow = memo(function OverrideRow({
     <div className={[styles.ovRow, row.hasOverride ? styles.ovRowOv : ""].join(" ")}>
       <span className={styles.ovName}>
         <AiModelIcon provider={row.provider} modelId={row.modelId} size={16} />
-        <span className={styles.ovId} title={row.modelId}>
-          {row.modelId}
+        <span className={styles.ovId} title={displayLabel}>
+          {displayLabel}
         </span>
         {row.isDefault && (
           <span className={styles.ovCurrent}>{t("settings.models.overrides.currentBadge")}</span>

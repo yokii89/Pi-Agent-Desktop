@@ -3,6 +3,7 @@ import { ipcMain } from "electron";
 import type {
   IpcResult,
   PiAuthSnapshot,
+  PiCacheSettings,
   PiInfo,
   PiModelOption,
   PiModelState,
@@ -25,13 +26,7 @@ import type {
   SessionTranscriptPayload,
   ThinkingLevelId,
 } from "../../shared/ipc";
-import {
-  AUTH_IPC,
-  deriveAvailableThinkingLevels,
-  isThinkingLevelId,
-  PI_IPC,
-  SESSION_IPC,
-} from "../../shared/ipc";
+import { AUTH_IPC, isThinkingLevelId, PI_IPC, SESSION_IPC } from "../../shared/ipc";
 import { readPromptImages } from "../../shared/promptImages";
 import { envelope, envelopeAsync } from "../ipc/envelope";
 import { getSettings } from "../settings/settings";
@@ -51,6 +46,7 @@ import {
 } from "./piCredentials";
 import { getPiConfigInfo, getPiInfo } from "./piInfo";
 import { fetchAvailableModelsOnce } from "./piModelList";
+import { mapAvailableThinkingLevels, mapModelInput, mapModels } from "./piModelOptions";
 import {
   applyDefaultModelToSession,
   clearSessionQueue,
@@ -70,7 +66,12 @@ import {
   setSessionName,
   setThinkingLevel,
 } from "./piSession";
-import { readDefaultModel, setDefaultModel } from "./piSettings";
+import {
+  readDefaultModel,
+  readPiCacheSettings,
+  setDefaultModel,
+  updatePiCacheSettings,
+} from "./piSettings";
 import { getCachedPiShellProbe, setPiShellPath } from "./piShell";
 import {
   assertNoModeTransition,
@@ -81,6 +82,8 @@ import {
 import { listAllSessions, listSessions, removeSession, resolveSessionFile } from "./sessionHistory";
 import { normalizeSessionName } from "./sessionMeta";
 import { appendSessionName } from "./sessionName";
+import { registerSessionRecoveryIpc } from "./sessionRecoveryIpc";
+import { mapSessionStats } from "./sessionStats";
 import { readSessionTranscript } from "./sessionTranscriptRead";
 
 /** 拿不到 pi 档位时的回退：pi 的 DEFAULT_THINKING_LEVEL（medium）。 */
@@ -91,17 +94,6 @@ const QUEUE_INTENTS = new Set<string>(["steer", "followUp"]);
 function requireSessionId(raw: unknown): SessionId {
   if (typeof raw === "string" && raw.length > 0) return raw;
   throw new Error("缺少 sessionId");
-}
-
-/** `get_available_thinking_levels` 的 `{ levels }` → 已知档位（保持 pi 返回顺序）。 */
-function mapAvailableThinkingLevels(data: unknown): ThinkingLevelId[] {
-  const raw = data && typeof data === "object" ? (data as { levels?: unknown }).levels : undefined;
-  if (!Array.isArray(raw)) return [];
-  const out: ThinkingLevelId[] = [];
-  for (const item of raw) {
-    if (isThinkingLevelId(item) && !out.includes(item)) out.push(item);
-  }
-  return out;
 }
 
 /**
@@ -151,69 +143,6 @@ function mapSlashCommands(data: unknown): PiSlashCommand[] {
       description: typeof record.description === "string" ? record.description : undefined,
       source,
       ...(sourcePath ? { filePath: sourcePath } : {}),
-    });
-  }
-  return out;
-}
-
-function mapModelInput(raw: unknown): PiModelOption["input"] {
-  if (!Array.isArray(raw)) return undefined;
-  const out: NonNullable<PiModelOption["input"]> = [];
-  for (const item of raw) {
-    if (item === "text" || item === "image") out.push(item);
-  }
-  return out.length > 0 ? out : undefined;
-}
-
-function mapModels(data: unknown): PiModelOption[] {
-  const raw =
-    data && typeof data === "object" && Array.isArray((data as { models?: unknown }).models)
-      ? (data as { models: unknown[] }).models
-      : [];
-  const out: PiModelOption[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as {
-      provider?: unknown;
-      id?: unknown;
-      name?: unknown;
-      input?: unknown;
-      contextWindow?: unknown;
-      maxTokens?: unknown;
-      reasoning?: unknown;
-      thinkingLevelMap?: unknown;
-    };
-    if (typeof record.provider !== "string" || typeof record.id !== "string") continue;
-    const label =
-      typeof record.name === "string" && record.name
-        ? record.name
-        : `${record.provider}/${record.id}`;
-    const input = mapModelInput(record.input);
-    const contextWindow =
-      typeof record.contextWindow === "number" &&
-      Number.isFinite(record.contextWindow) &&
-      record.contextWindow > 0
-        ? record.contextWindow
-        : undefined;
-    const maxTokens =
-      typeof record.maxTokens === "number" &&
-      Number.isFinite(record.maxTokens) &&
-      record.maxTokens > 0
-        ? record.maxTokens
-        : undefined;
-    // 可用档位来自 pi 组合后的模型（含 modelOverrides）；缺 reasoning 表示旧版 pi，未知
-    const availableThinkingLevels =
-      typeof record.reasoning === "boolean"
-        ? deriveAvailableThinkingLevels(record.reasoning, record.thinkingLevelMap)
-        : undefined;
-    out.push({
-      provider: record.provider,
-      modelId: record.id,
-      label,
-      ...(input ? { input } : {}),
-      ...(contextWindow !== undefined ? { contextWindow } : {}),
-      ...(maxTokens !== undefined ? { maxTokens } : {}),
-      ...(availableThinkingLevels ? { availableThinkingLevels } : {}),
     });
   }
   return out;
@@ -270,25 +199,6 @@ function mapModelState(
   };
 }
 
-function mapSessionStats(data: unknown): PiSessionStats {
-  const record = data && typeof data === "object" ? (data as { contextUsage?: unknown }) : {};
-  const raw = record.contextUsage;
-  if (!raw || typeof raw !== "object") return {};
-  const usage = raw as {
-    tokens?: unknown;
-    contextWindow?: unknown;
-    percent?: unknown;
-  };
-  if (typeof usage.contextWindow !== "number" || usage.contextWindow <= 0) return {};
-  return {
-    contextUsage: {
-      tokens: typeof usage.tokens === "number" ? usage.tokens : null,
-      contextWindow: usage.contextWindow,
-      percent: typeof usage.percent === "number" ? usage.percent : null,
-    },
-  };
-}
-
 function extractSessionModelProvider(state: unknown): string | null {
   if (!state || typeof state !== "object") return null;
   const model = (state as { model?: { provider?: unknown } }).model;
@@ -306,6 +216,7 @@ function piInfoFallbackLabel(info: Pick<PiInfo, "provider" | "model">): string |
 /** 注册 pi RPC 会话 IPC（多实例：进程绑定 handler 必须带 sessionId）。 */
 export function registerSessionIpc(): void {
   registerHistorySearchIpc();
+  registerSessionRecoveryIpc();
   ipcMain.handle(
     SESSION_IPC.start,
     (_event, req: SessionStartRequest): Promise<IpcResult<SessionId>> =>
@@ -545,6 +456,7 @@ export function registerSessionIpc(): void {
         const sessionId = requireSessionId(req?.sessionId);
         if (!hasSession(sessionId)) throw new Error("会话未启动");
         const stats = mapSessionStats(await fetchSessionStats(sessionId));
+        if (!stats.contextUsage) return stats;
         // 分类明细：get_messages + get_commands 本地估算（相对占比）；失败则只返回总量
         try {
           const [messages, commandsRaw] = await Promise.all([
@@ -719,6 +631,13 @@ export function registerSessionIpc(): void {
       }),
   );
 
+  ipcMain.handle(PI_IPC.cacheGet, (): IpcResult<PiCacheSettings> => envelope(readPiCacheSettings));
+  ipcMain.handle(
+    PI_IPC.cacheSet,
+    (_event, change: unknown): IpcResult<PiCacheSettings> =>
+      envelope(() => updatePiCacheSettings(change)),
+  );
+
   ipcMain.handle(
     PI_IPC.info,
     (_event, req: { path?: unknown; refresh?: unknown }): Promise<IpcResult<PiInfo>> =>
@@ -732,19 +651,20 @@ export function registerSessionIpc(): void {
 
   ipcMain.handle(
     PI_IPC.shellGet,
-    (): IpcResult<PiShellProbe> => envelope(() => getCachedPiShellProbe()),
+    (): Promise<IpcResult<PiShellProbe>> =>
+      envelopeAsync(() => getCachedPiShellProbe(getSettings().piExecutablePath)),
   );
 
   ipcMain.handle(
     PI_IPC.shellSet,
-    (_event, req: { path?: string | null } | undefined): IpcResult<PiShellProbe> =>
-      envelope(() => {
+    (_event, req: { path?: string | null } | undefined): Promise<IpcResult<PiShellProbe>> =>
+      envelopeAsync(async () => {
         const value = req?.path;
         if (typeof value === "string") {
           if (value.trim().length === 0) throw new Error("shellPath 不能为空字符串");
-          return setPiShellPath(value);
+          return setPiShellPath(value, getSettings().piExecutablePath);
         }
-        if (value === null) return setPiShellPath(null);
+        if (value === null) return setPiShellPath(null, getSettings().piExecutablePath);
         throw new Error("shellPath 必须是非空字符串或 null");
       }),
   );

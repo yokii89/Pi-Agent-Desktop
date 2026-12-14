@@ -8,6 +8,9 @@ import {
   type UsageProjectDaySlice,
   type UsageProjectSlice,
   type UsageReport,
+  type UsageScope,
+  type UsageSource,
+  type UsageSourceSlice,
   type UsageTotals,
   usageBucketKey,
 } from "../../shared/usage";
@@ -17,11 +20,12 @@ import {
  * 项目/时间过滤 → 时间分桶 → 模型与项目分组。IO 与缓存见 usageScanner.ts。
  */
 
-/** 单条计入统计的 assistant 用量记录。 */
+/** 单条计入统计的原始用量记录。 */
 export interface UsageEntry {
-  /** 消息时间（Unix ms）；磁盘缺失时回退文件 mtime。 */
+  /** 记录时间（Unix ms）；磁盘缺失时回退文件 mtime。 */
   ts: number;
   usage: PiUsage;
+  source: UsageSource;
   provider: string | null;
   model: string | null;
 }
@@ -38,6 +42,7 @@ export interface FileUsage {
 export interface AggregateUsageOptions {
   granularity?: UsageGranularity | null;
   project?: string | null;
+  scope?: UsageScope;
 }
 
 interface BucketAcc {
@@ -47,6 +52,10 @@ interface BucketAcc {
   cacheWrite: number;
   totalTokens: number;
   cost: number;
+}
+
+interface DayBucket extends BucketAcc {
+  assistantOutput: number;
 }
 
 function emptyBucket(): BucketAcc {
@@ -60,6 +69,10 @@ function emptyBucket(): BucketAcc {
   };
 }
 
+function emptyDayBucket(): DayBucket {
+  return { ...emptyBucket(), assistantOutput: 0 };
+}
+
 function addEntry(bucket: BucketAcc, entry: UsageEntry): void {
   bucket.input += entry.usage.input;
   bucket.output += entry.usage.output;
@@ -69,13 +82,12 @@ function addEntry(bucket: BucketAcc, entry: UsageEntry): void {
   bucket.cost += entry.usage.cost?.total ?? 0;
 }
 
-/** 未知 provider/model 在明细表中的占位。 */
+/** 未知 provider/model 在明细表中的兼容占位。 */
 export const USAGE_UNKNOWN = "unknown";
 
 /**
- * 文件级用量 → 报表。项目过滤发生在文件级（整个会话归属一个项目）；
- * 分桶粒度在过滤后一次确定（options.granularity 优先，否则 ≤90 天按天、
- * 超过按月），保证所有条目同口径；「全部」档的跨度从最早数据点起算。
+ * 文件级用量 → 报表。项目过滤发生在文件级；时间过滤发生在记录级。
+ * assistant 范围只选 assistant message；all 范围按原始 JSONL 记录逐条计数。
  */
 export function aggregateUsage(
   files: FileUsage[],
@@ -83,14 +95,18 @@ export function aggregateUsage(
   nowMs: number,
   options: AggregateUsageOptions = {},
 ): UsageReport {
+  const scope: UsageScope = options.scope === "all" ? "all" : "assistant";
   const scoped =
     options.project == null ? files : files.filter((f) => f.project.key === options.project);
 
-  // 第一遍：按 since 过滤消息级条目，并求最早时间点以确定桶粒度
+  // 先按统计范围与 since 过滤，再确定所有桶共用的时间粒度。
   const filtered: FileUsage[] = [];
   let earliestTs = Number.POSITIVE_INFINITY;
   for (const file of scoped) {
-    const entries = since === null ? file.entries : file.entries.filter((e) => e.ts >= since);
+    const entries = file.entries.filter(
+      (entry) =>
+        (scope === "all" || entry.source === "assistant") && (since === null || entry.ts >= since),
+    );
     if (entries.length === 0) continue;
     for (const entry of entries) {
       if (entry.ts < earliestTs) earliestTs = entry.ts;
@@ -115,16 +131,19 @@ export function aggregateUsage(
     totalTokens: 0,
     cost: 0,
     sessions: 0,
+    records: 0,
     assistantMessages: 0,
   };
-  const dayBuckets = new Map<string, BucketAcc>();
+  const dayBuckets = new Map<string, DayBucket>();
   const dayFileSets = new Map<string, Set<string>>();
   interface ModelBucket extends BucketAcc {
     provider: string;
     modelId: string;
+    unknownModel: boolean;
     sessions: number;
   }
   const modelBuckets = new Map<string, ModelBucket>();
+  const sourceBuckets = new Map<UsageSource, UsageSourceSlice>();
   interface ProjectBucket extends BucketAcc {
     project: UsageProject;
     sessions: number;
@@ -132,9 +151,19 @@ export function aggregateUsage(
   const projectBuckets = new Map<string, ProjectBucket>();
   const projectDayBuckets = new Map<string, Map<string, BucketAcc>>();
 
+  const SOURCE_ORDER: readonly UsageSource[] = [
+    "assistant",
+    "tool",
+    "cache_warm",
+    "other_usage",
+    "compaction",
+    "branch_summary",
+  ];
+
   for (const file of filtered) {
     totals.sessions += 1;
-    totals.assistantMessages += file.entries.length;
+    totals.records += file.entries.length;
+    totals.assistantMessages += file.entries.filter((entry) => entry.source === "assistant").length;
     let projectBucket = projectBuckets.get(file.project.key);
     if (!projectBucket) {
       projectBucket = { ...emptyBucket(), project: file.project, sessions: 0 };
@@ -147,8 +176,9 @@ export function aggregateUsage(
       addEntry(projectBucket, entry);
 
       const dayKey = usageBucketKey(entry.ts, granularity);
-      const dayBucket = dayBuckets.get(dayKey) ?? emptyBucket();
+      const dayBucket = dayBuckets.get(dayKey) ?? emptyDayBucket();
       addEntry(dayBucket, entry);
+      if (entry.source === "assistant") dayBucket.assistantOutput += entry.usage.output;
       dayBuckets.set(dayKey, dayBucket);
       let dayFiles = dayFileSets.get(dayKey);
       if (!dayFiles) {
@@ -166,12 +196,26 @@ export function aggregateUsage(
       addEntry(projectDayBucket, entry);
       perProject.set(file.project.key, projectDayBucket);
 
-      const provider = entry.provider || USAGE_UNKNOWN;
-      const modelId = entry.model || USAGE_UNKNOWN;
-      const modelKey = `${provider}/${modelId}`;
+      const sourceBucket =
+        sourceBuckets.get(entry.source) ??
+        ({ source: entry.source, ...emptyBucket(), records: 0 } satisfies UsageSourceSlice);
+      addEntry(sourceBucket, entry);
+      sourceBucket.records += 1;
+      sourceBuckets.set(entry.source, sourceBucket);
+
+      const hasModel = Boolean(entry.provider?.trim() && entry.model?.trim());
+      const provider = hasModel ? (entry.provider as string) : USAGE_UNKNOWN;
+      const modelId = hasModel ? (entry.model as string) : USAGE_UNKNOWN;
+      const modelKey = JSON.stringify([hasModel, provider, modelId]);
       let modelBucket = modelBuckets.get(modelKey);
       if (!modelBucket) {
-        modelBucket = { ...emptyBucket(), provider, modelId, sessions: 0 };
+        modelBucket = {
+          ...emptyBucket(),
+          provider,
+          modelId,
+          unknownModel: !hasModel,
+          sessions: 0,
+        };
         modelBuckets.set(modelKey, modelBucket);
       }
       addEntry(modelBucket, entry);
@@ -185,7 +229,13 @@ export function aggregateUsage(
   const byDay: UsageDaySlice[] = [...dayBuckets.entries()]
     .map(([key, bucket]) => ({
       key,
-      ...bucket,
+      input: bucket.input,
+      output: bucket.output,
+      cacheRead: bucket.cacheRead,
+      cacheWrite: bucket.cacheWrite,
+      totalTokens: bucket.totalTokens,
+      cost: bucket.cost,
+      assistantOutput: bucket.assistantOutput,
       sessions: dayFileSets.get(key)?.size ?? 0,
     }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -214,6 +264,7 @@ export function aggregateUsage(
     .map((bucket) => ({
       provider: bucket.provider,
       modelId: bucket.modelId,
+      unknownModel: bucket.unknownModel,
       input: bucket.input,
       output: bucket.output,
       cacheRead: bucket.cacheRead,
@@ -224,8 +275,14 @@ export function aggregateUsage(
     }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
 
+  const bySource: UsageSourceSlice[] = SOURCE_ORDER.flatMap((source) => {
+    const bucket = sourceBuckets.get(source);
+    return bucket ? [bucket] : [];
+  });
+
   return {
     generatedAt: nowMs,
+    scope,
     since,
     granularity,
     totals,
@@ -233,5 +290,6 @@ export function aggregateUsage(
     byProject,
     byProjectDay,
     byModel,
+    bySource,
   };
 }

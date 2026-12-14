@@ -1,43 +1,21 @@
-/** 图标与颜色是虚拟分组的展示偏好，不对应磁盘目录。 */
-export const PROJECT_FOLDER_ICONS = [
-  "folder",
-  "briefcase",
-  "code",
-  "star",
-  "heart",
-  "book",
-  "rocket",
-  "flask",
-  "palette",
-  "globe",
-  "lightning",
-  "stack",
-] as const;
+import {
+  MAX_PROJECT_FOLDERS,
+  PROJECT_FOLDER_COLORS,
+  PROJECT_FOLDER_ICONS,
+  PROJECT_FOLDER_NAME_MAX_LENGTH,
+  type RemoteProjectFolder,
+} from "./remote/business";
 
-export const PROJECT_FOLDER_COLORS = [
-  "default",
-  "blue",
-  "green",
-  "amber",
-  "purple",
-  "cyan",
-  "rose",
-] as const;
-
-export type ProjectFolderIcon = (typeof PROJECT_FOLDER_ICONS)[number];
-export type ProjectFolderColor = (typeof PROJECT_FOLDER_COLORS)[number];
+export {
+  PROJECT_FOLDER_COLORS,
+  PROJECT_FOLDER_ICONS,
+  PROJECT_FOLDER_NAME_MAX_LENGTH,
+  type ProjectFolderColor,
+  type ProjectFolderIcon,
+} from "./remote/business";
 
 /** 仅组织现有本机项目的平面虚拟分组。 */
-export interface ProjectFolder {
-  id: string;
-  name: string;
-  icon: ProjectFolderIcon;
-  color: ProjectFolderColor;
-  collapsed: boolean;
-  projectIds: string[];
-}
-
-export const PROJECT_FOLDER_NAME_MAX_LENGTH = 80;
+export type ProjectFolder = RemoteProjectFolder;
 
 /** 读取和写入共用归一化：保留首个分组与项目归属，不修改项目或输入。 */
 export function normalizeProjectFolders(
@@ -54,7 +32,7 @@ export function normalizeProjectFolders(
   const claimedProjects = new Set<string>();
   const folders: ProjectFolder[] = [];
   for (const raw of value) {
-    if (folders.length >= 100) break;
+    if (folders.length >= MAX_PROJECT_FOLDERS) break;
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
     const item = raw as Record<string, unknown>;
     if (typeof item.id !== "string" || !item.id.trim() || folderIds.has(item.id)) continue;

@@ -5,6 +5,7 @@ import type {
   McpSaveServerRequest,
   McpServerEntry,
 } from "../../../shared/ipc";
+import { looksLikeMcpCommandLine, mcpArgsFromLines } from "../../../shared/mcpCommand";
 import { useT } from "../../hooks/useT";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -43,7 +44,7 @@ const EXPOSURES: readonly McpExposure[] = ["codemode", "deferred", "direct", "hi
 
 const TRANSPORTS: readonly ("stdio" | "http")[] = ["stdio", "http"];
 
-/** 非空行列表（args 用）。 */
+/** 环境变量与请求头忽略空行及首尾空白。 */
 function parseLines(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -90,6 +91,7 @@ export function McpServerEditDialog({
   const [nameTouched, setNameTouched] = useState(false);
   const [transport, setTransport] = useState<"stdio" | "http">("stdio");
   const [command, setCommand] = useState("");
+  const [confirmCommand, setConfirmCommand] = useState(false);
   const [argsText, setArgsText] = useState("");
   const [envText, setEnvText] = useState("");
   const [cwd, setCwd] = useState("");
@@ -116,6 +118,7 @@ export function McpServerEditDialog({
     setNameTouched(false);
     setTransport(config?.url ? "http" : "stdio");
     setCommand(config?.command ?? "");
+    setConfirmCommand(false);
     setArgsText((config?.args ?? []).join("\n"));
     setEnvText(
       Object.entries(config?.env ?? {})
@@ -143,6 +146,7 @@ export function McpServerEditDialog({
     setPendingTransport(null);
   }, [open, initial, prefill]);
 
+  const suspectCommand = transport === "stdio" && looksLikeMcpCommandLine(command);
   const nameValid = NAME_PATTERN.test(name.trim());
   const primaryFilled =
     transport === "stdio"
@@ -204,7 +208,7 @@ export function McpServerEditDialog({
       entry.timeout = timeout;
     if (transport === "stdio") {
       entry.command = command.trim();
-      const args = parseLines(argsText);
+      const args = mcpArgsFromLines(argsText, (initial ?? prefill)?.config.args);
       if (args.length > 0) entry.args = args;
       const env = parseKeyValueLines(envText);
       if (Object.keys(env).length > 0) entry.env = env;
@@ -242,7 +246,7 @@ export function McpServerEditDialog({
       <Modal
         open={open}
         // 传输切换确认弹在前面时挡住本对话框的 Escape / 遮罩关闭，避免连关两层
-        onClose={busy || pendingTransport !== null ? () => {} : onClose}
+        onClose={busy || confirmCommand || pendingTransport !== null ? () => {} : onClose}
         ariaLabel={initial ? t("mcp.edit.editTitle") : t("mcp.edit.addTitle")}
         panelClassName={styles.panel}
       >
@@ -296,12 +300,17 @@ export function McpServerEditDialog({
                 </label>
                 <input
                   id="mcp-command"
+                  aria-describedby="mcp-command-hint"
                   className={styles.input}
                   value={command}
                   disabled={busy}
                   placeholder={t("mcp.edit.commandPlaceholder")}
                   onChange={(event) => setCommand(event.target.value)}
                 />
+                <p id="mcp-command-hint" data-selectable-text className={styles.hint}>
+                  {suspectCommand ? <strong>{t("mcp.edit.commandWarning")} </strong> : null}
+                  {t("mcp.commandExample")}
+                </p>
               </div>
               <div className={styles.field}>
                 <label className={styles.label} htmlFor="mcp-args">
@@ -527,13 +536,30 @@ export function McpServerEditDialog({
             <Button disabled={busy} onClick={onClose}>
               {t("common.cancel")}
             </Button>
-            <Button variant="primary" disabled={!canSubmit} onClick={submit}>
+            <Button
+              variant="primary"
+              disabled={!canSubmit}
+              onClick={() => (suspectCommand ? setConfirmCommand(true) : submit())}
+            >
               {t("common.save")}
             </Button>
           </div>
         </div>
       </Modal>
 
+      <ConfirmDialog
+        nested
+        open={open && confirmCommand}
+        title={t("mcp.edit.commandWarning")}
+        message={<span data-selectable-text>{t("mcp.commandExample")}</span>}
+        confirmLabel={t("mcp.edit.keepCommand")}
+        cancelLabel={t("mcp.edit.reviewCommand")}
+        onConfirm={() => {
+          setConfirmCommand(false);
+          submit();
+        }}
+        onCancel={() => setConfirmCommand(false)}
+      />
       <ConfirmDialog
         open={pendingTransport !== null}
         title={t("mcp.edit.switchTransport.title")}

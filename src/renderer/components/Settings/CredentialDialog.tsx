@@ -7,11 +7,15 @@ import type {
   PiModelOption,
 } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
+import { modelDisplayLabel, modelIdentity } from "../../utils/modelOptions";
 import { AiProviderLogo } from "../AiIcons/AiProviderLogo";
+import { ModelPicker } from "../ModelPicker/ModelPicker";
 import { Button } from "../ui/Button";
+import { GlideChevron } from "../ui/GlideChevron";
 import { IconButton } from "../ui/IconButton";
 import { Modal } from "../ui/Modal";
-import { Select, type SelectOption } from "../ui/Select";
+import { Popover } from "../ui/Popover";
+import { Select } from "../ui/Select";
 import styles from "./CredentialDialog.module.css";
 
 interface CredentialDialogProps {
@@ -140,19 +144,23 @@ export function CredentialDialog({
 
   /** 可做偏好的模型：只有表单厂商 = 激活厂商时才有列表。 */
   const modelChoices = useMemo(
-    () => (provider === activeProviderId ? activeModels : NO_MODELS),
+    () =>
+      provider === activeProviderId
+        ? activeModels.filter((model) => model.provider === provider)
+        : NO_MODELS,
     [provider, activeProviderId, activeModels],
   );
   const useModelPicker = modelChoices.length > 0 && !manualModel;
 
-  const modelOptions = useMemo<SelectOption[]>(() => {
-    const rows = modelChoices.map((model) => ({ value: model.modelId, label: model.label }));
-    const current = preferredModel.trim();
-    if (current && !rows.some((row) => row.value === current)) {
-      rows.unshift({ value: current, label: current });
-    }
-    return [{ value: "", label: t("settings.models.credential.modelNone") }, ...rows];
-  }, [modelChoices, preferredModel, t]);
+  const preferred = preferredModel.trim();
+  const current = modelChoices.find((model) => model.modelId === preferred);
+  const modelOptions = useMemo(
+    () =>
+      preferred && !current
+        ? [{ provider, modelId: preferred, label: preferred }, ...modelChoices]
+        : modelChoices,
+    [current, modelChoices, preferred, provider],
+  );
 
   const submit = (): void => {
     const nextErrors: FieldErrors = {};
@@ -320,17 +328,45 @@ export function CredentialDialog({
         <Field label={t("settings.models.credential.modelLabel")} htmlFor="credential-model">
           {useModelPicker ? (
             <div className={styles.modelRow}>
-              <Select
-                id="credential-model"
-                className={[styles.select, styles.grow].join(" ")}
-                value={preferredModel}
-                ariaLabel={t("settings.models.credential.modelLabel")}
+              <Popover
+                rootClassName={styles.grow}
                 matchTriggerWidth
-                disabled={busy}
-                options={modelOptions}
-                placeholder={t("settings.models.credential.modelNone")}
-                onChange={setPreferredModel}
-              />
+                trigger={({ onClick, open }) => (
+                  <button
+                    type="button"
+                    id="credential-model"
+                    className={styles.select}
+                    aria-label={t("settings.models.credential.modelLabel")}
+                    aria-expanded={open}
+                    aria-haspopup="listbox"
+                    disabled={busy}
+                    onClick={onClick}
+                    onKeyDown={(event) => {
+                      if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+                        event.preventDefault();
+                        onClick();
+                      }
+                    }}
+                  >
+                    <span className={styles.modelLabel}>
+                      {current
+                        ? modelDisplayLabel(current)
+                        : preferred || t("settings.models.credential.modelNone")}
+                    </span>
+                    <GlideChevron />
+                  </button>
+                )}
+              >
+                {(close) => (
+                  <ModelPicker
+                    models={modelOptions}
+                    selectedIdentity={modelIdentity(provider, preferred)}
+                    close={close}
+                    onSelect={(model) => setPreferredModel(model.modelId)}
+                    onClear={() => setPreferredModel("")}
+                  />
+                )}
+              </Popover>
               <button type="button" className={styles.linkBtn} onClick={() => setManualModel(true)}>
                 {t("settings.models.credential.modelManual")}
               </button>

@@ -96,6 +96,8 @@ import type {
   McpSessionCommandRequest,
   PiApiKeyProviderOption,
   PiAuthSnapshot,
+  PiCacheChange,
+  PiCacheSettings,
   PiChatMessage,
   PideskSettings,
   PiInfo,
@@ -122,12 +124,15 @@ import type {
   ProcStopAllResult,
   ProcStopResult,
   PromptDisposition,
+  RecoveredSession,
   SessionDisposeIdleResult,
   SessionExportRequest,
   SessionGetModelsRequest,
   SessionId,
   SessionPromptRequest,
   SessionPushMessage,
+  SessionRecoveryRequest,
+  SessionRecoverySource,
   SessionRenameRequest,
   SessionRenameResult,
   SessionSetModelRequest,
@@ -346,6 +351,13 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 读取 pi 版本与默认模型配置；path 用于设置页校验候选路径，refresh 绕过版本缓存。 */
     info: (path?: string | null, options?: { refresh?: boolean }): Promise<IpcResult<PiInfo>> =>
       ipcRenderer.invoke(PI_IPC.info, { path: path ?? null, refresh: options?.refresh === true }),
+    cache: {
+      /** 读取 pi 的全局缓存与终端提示。 */
+      get: (): Promise<IpcResult<PiCacheSettings>> => ipcRenderer.invoke(PI_IPC.cacheGet),
+      /** 仅提交此次修改的字段。 */
+      set: (change: PiCacheChange): Promise<IpcResult<PiCacheSettings>> =>
+        ipcRenderer.invoke(PI_IPC.cacheSet, change),
+    },
     shell: {
       /** 探测 pi 将使用的 bash（按 pi 查找顺序）。 */
       get: (): Promise<IpcResult<PiShellProbe>> => ipcRenderer.invoke(PI_IPC.shellGet),
@@ -443,6 +455,12 @@ contextBridge.exposeInMainWorld("pidesk", {
       ipcRenderer.invoke(SESSION_IPC.list, { cwd }),
     /** 读取全部 pi 会话历史（含各会话工作目录）。 */
     listAll: (): Promise<IpcResult<SessionSummary[]>> => ipcRenderer.invoke(SESSION_IPC.listAll),
+    /** 查询历史的原工作目录是否已丢失。 */
+    checkRecovery: (file: string): Promise<IpcResult<SessionRecoverySource | null>> =>
+      ipcRenderer.invoke(SESSION_IPC.checkRecovery, file),
+    /** 在用户所选的本机项目中创建会话分支。 */
+    recover: (request: SessionRecoveryRequest): Promise<IpcResult<RecoveredSession>> =>
+      ipcRenderer.invoke(SESSION_IPC.recover, request),
     /** Search saved original bodies; returns snippets rather than model context. */
     searchHistory: (request: HistorySearchRequest): Promise<IpcResult<HistorySearchResult>> =>
       ipcRenderer.invoke(SESSION_IPC.searchHistory, request),

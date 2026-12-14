@@ -162,6 +162,10 @@ export const contextMessages = defineMessages({
   },
   "panels.review.filterLabel": { "zh-CN": "变更筛选", "en-US": "Change filter" },
   "panels.review.layer.untracked": { "zh-CN": "未跟踪", "en-US": "Untracked" },
+  "panels.review.openInFiles": {
+    "zh-CN": "在工作区文件中预览此文件",
+    "en-US": "Preview this file in Workspace files",
+  },
   "panels.review.layer.staged": { "zh-CN": "已暂存", "en-US": "Staged" },
   "panels.review.layer.unstaged": { "zh-CN": "未暂存", "en-US": "Unstaged" },
   "panels.review.detailEmpty": {

@@ -1,8 +1,9 @@
+import { ChartBar } from "@phosphor-icons/react";
 import type { CSSProperties } from "react";
 import type { PiContextBucket, PiContextUsage } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
 import { useSessionMeta } from "../../stores/sessionStore";
-import { formatTokens } from "../../utils/formatTokens";
+import { formatCost, formatTokens } from "../../utils/formatTokens";
 import { Popover } from "../ui/Popover";
 import styles from "./ContextUsageChip.module.css";
 
@@ -48,27 +49,33 @@ function resolveWindow(usage: PiContextUsage | null, contextWindow: number | nul
  */
 export function ContextUsageChip() {
   const t = useT();
-  const {
-    processAlive,
-    contextUsage,
-    contextBreakdown,
-    contextWindow,
-    autoCompactionEnabled,
-    refreshContextUsage,
-  } = useSessionMeta();
+  const { processAlive, sessionStats, contextWindow, autoCompactionEnabled, refreshContextUsage } =
+    useSessionMeta();
 
+  const contextUsage = sessionStats?.contextUsage ?? null;
+  const contextBreakdown = sessionStats?.breakdown;
   const window_ = resolveWindow(contextUsage, contextWindow);
-  // 无 model / 会话未启动 / 窗口未知 → 不渲染（不是 0%）
-  if (!processAlive || window_ === null) return null;
+  const tokens = sessionStats?.tokens;
+  const cost = sessionStats?.cost;
+  const totals = [
+    tokens ? t("session.usage.totalTokens", { count: tokens.total.toLocaleString() }) : null,
+    cost !== undefined ? [t("settings.usage.cost"), formatCost(cost)].join(" ") : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (!processAlive || (window_ === null && !totals)) return null;
 
   const percent = contextUsage?.percent ?? null;
   const usedTokens = contextUsage?.tokens ?? null;
   const remaining = percent != null ? 100 - percent : null;
   const remainingPercent = remaining != null ? Math.min(100, Math.max(0, remaining)) : 0;
 
-  const title = autoCompactionEnabled
-    ? `${t("session.context.tooltip")} ${t("session.context.auto")}`
-    : t("session.context.tooltip");
+  const title =
+    window_ === null
+      ? t("session.usage.totals")
+      : autoCompactionEnabled
+        ? `${t("session.context.tooltip")} ${t("session.context.auto")}`
+        : t("session.context.tooltip");
   const main =
     percent != null && remaining != null
       ? t("session.context.usedPct", {
@@ -76,13 +83,19 @@ export function ContextUsageChip() {
           remaining: remaining.toFixed(1),
         })
       : t("session.context.unknown");
-  const detail = t("session.context.usedTokens", {
-    used: usedTokens != null ? formatTokens(usedTokens) : "?",
-    total: formatTokens(window_),
-  });
-  const aria = t("session.context.aria", {
-    value: usedTokens != null ? `${formatTokens(usedTokens)}/${formatTokens(window_)}` : "?",
-  });
+  const detail =
+    window_ === null
+      ? null
+      : t("session.context.usedTokens", {
+          used: usedTokens != null ? formatTokens(usedTokens) : "?",
+          total: formatTokens(window_),
+        });
+  const aria =
+    window_ === null
+      ? title
+      : t("session.context.aria", {
+          value: usedTokens != null ? `${formatTokens(usedTokens)}/${formatTokens(window_)}` : "?",
+        });
 
   return (
     <Popover
@@ -93,34 +106,61 @@ export function ContextUsageChip() {
           type="button"
           className={`${styles.chip} ${toneClass(percent)} ${open ? styles.chipOpen : ""}`}
           title={title}
-          aria-label={aria}
+          aria-label={[aria, totals].filter(Boolean).join(" · ")}
           aria-expanded={open}
           onClick={() => {
             void refreshContextUsage();
             onClick();
           }}
         >
-          <span
-            className={styles.ring}
-            style={
-              {
-                "--remaining-pct": `${remainingPercent}%`,
-              } as CSSProperties
-            }
-          />
+          {window_ === null ? (
+            <ChartBar size={16} weight="regular" />
+          ) : (
+            <span
+              className={styles.ring}
+              style={
+                {
+                  "--remaining-pct": `${remainingPercent}%`,
+                } as CSSProperties
+              }
+            />
+          )}
           <span role="tooltip" className={styles.tooltip}>
             <span className={styles.tooltipTitle}>{title}</span>
-            <span className={styles.tooltipMain}>{main}</span>
-            <span className={styles.tooltipDetail}>{detail}</span>
+            <span className={styles.tooltipMain}>{window_ === null ? totals : main}</span>
+            {detail && <span className={styles.tooltipDetail}>{detail}</span>}
           </span>
         </button>
       )}
     >
-      <div className={styles.panel}>
-        <div className={styles.panelTitle}>{title}</div>
-        <div className={styles.panelMain}>{main}</div>
-        <div className={styles.panelDetail}>{detail}</div>
-        {contextBreakdown && contextBreakdown.length > 0 && (
+      <div className={styles.panel} data-selectable-text>
+        {totals && (
+          <>
+            <div className={styles.panelTitle}>{t("session.usage.totals")}</div>
+            <div className={styles.panelMain}>{totals}</div>
+            {tokens && (
+              <ul className={styles.legend}>
+                {(["input", "output", "cacheRead", "cacheWrite"] as const).map(
+                  (key) =>
+                    tokens[key] !== undefined && (
+                      <li className={styles.legendRow} key={key}>
+                        <span className={styles.legendName}>{t(`settings.usage.${key}`)}</span>
+                        <span className={styles.legendPct}>{tokens[key].toLocaleString()}</span>
+                      </li>
+                    ),
+                )}
+              </ul>
+            )}
+          </>
+        )}
+        {window_ !== null && (
+          <>
+            <div className={styles.panelTitle}>{title}</div>
+            <div className={styles.panelMain}>{main}</div>
+            <div className={styles.panelDetail}>{detail}</div>
+          </>
+        )}
+        {window_ !== null && contextBreakdown && contextBreakdown.length > 0 && (
           <>
             <div className={styles.bar} role="img" aria-label={t("session.context.breakdownAria")}>
               {contextBreakdown.map((slice) => (

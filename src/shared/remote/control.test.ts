@@ -105,6 +105,29 @@ describe("shared v2 WebSocket control protocol", () => {
     expect(() => client(frame, "desktop", false)).toThrow();
   });
 
+  it("accepts app visibility only from authenticated mobile sockets", () => {
+    const frame = { controlVersion: 2, type: "app_state", active: false };
+    expect(client(frame, "mobile")).toEqual(frame);
+    expect(() => client(frame, null, false)).toThrow();
+    const resume = { ...frame, active: true, resumeId: "resume-1" };
+    expect(client(resume, "mobile")).toEqual(resume);
+    expect(() => client({ ...frame, active: true }, "mobile")).toThrow();
+    expect(() => client({ ...frame, resumeId: "resume-1" }, "mobile")).toThrow();
+    const status = {
+      controlVersion: 2,
+      type: "desktop_status",
+      online: false,
+      deliverySequence: 1,
+      resumeId: "resume-1",
+    };
+    expect(relay(status, "mobile")).toEqual(status);
+    expect(() => relay(status, "desktop")).toThrow("FORBIDDEN");
+    expect(() => relay({ ...status, resumeId: "" }, "mobile")).toThrow();
+    expect(() => client(frame, "desktop")).toThrow("FORBIDDEN");
+    expect(() => client({ ...frame, active: "false" }, "mobile")).toThrow("INVALID_FRAME");
+    expect(() => client({ ...frame, extra: true }, "mobile")).toThrow("INVALID_FRAME");
+  });
+
   it("parses relay handshake, pairing/status events and routed business frames", () => {
     expect(
       relay(

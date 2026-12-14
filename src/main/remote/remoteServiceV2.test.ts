@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionPushMessage } from "../../shared/ipc";
 import { ControlError, type Grant, LIMITS, RELAY_FEATURES } from "../../shared/remote";
+import { publishProjectCatalogChange } from "../settings/projectCatalogEvents";
 import { loadRemoteCredential } from "../settings/remoteStore";
 
 const fixture = vi.hoisted(() => ({
   owner: `account-v1-${"a".repeat(64)}`,
   desktop: "00000000-0000-4000-8000-000000000001",
   grant: null as Grant | null,
+  folderName: "Work",
   sessions: [] as {
     id: string;
     projectId: string;
@@ -78,6 +80,16 @@ vi.mock("./desktopSource", () => ({
     projects = () => [
       { id: "project", name: "Project", description: { "zh-CN": "", "en-US": "" } },
     ];
+    projectFolders = () => [
+      {
+        id: "folder",
+        name: fixture.folderName,
+        color: "blue",
+        icon: "code",
+        collapsed: false,
+        projectIds: ["project"],
+      },
+    ];
     observe = () => true;
     sessions = async () => fixture.sessions;
     interactions = async () => fixture.interactions;
@@ -119,6 +131,7 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", { OPEN: 1 });
   FakeSocket.instances = [];
   fixture.sessions = [];
+  fixture.folderName = "Work";
   fixture.interactions = [];
   fixture.eventListeners.clear();
   const now = Date.now();
@@ -492,6 +505,31 @@ describe("desktop v2 service", () => {
       context: { accountId: fixture.owner },
       frame: { status: "completed", data: { projects: [{ id: "project" }] } },
     });
+  });
+  it("coalesces committed group edits into an overview event before periodic reconciliation", async () => {
+    vi.useFakeTimers();
+    const socket = await connected();
+    const request = route();
+    request.frame.payload = { projectFoldersVersion: 1 };
+    socket.receive(request);
+    await vi.advanceTimersByTimeAsync(500);
+    const events = () =>
+      socket.send.mock.calls
+        .map(([raw]) => JSON.parse(raw).frame)
+        .filter((frame) => frame?.type === "event");
+    expect(events()).toHaveLength(1);
+    fixture.folderName = "Renamed";
+    publishProjectCatalogChange();
+    publishProjectCatalogChange();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(events()).toHaveLength(2);
+    expect(events()[1]).toMatchObject({
+      sessionId: "overview",
+      payload: { kind: "status_changed", changes: ["projects", "sessions"] },
+    });
+    publishProjectCatalogChange();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(events()).toHaveLength(2);
   });
   it("syncs a locally revoked grant during the online reconciliation tick", async () => {
     await connected();

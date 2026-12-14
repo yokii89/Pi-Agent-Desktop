@@ -29,6 +29,7 @@ import { normalizeUiZoom } from "../../shared/uiZoom";
 import { clampWallpaperDim, normalizeWallpaperPath } from "../../shared/wallpaper";
 import { isCloseAction } from "../../shared/windowClose";
 import { readProfileObject, writeProfileObject } from "./profileFile";
+import { publishProjectCatalogChange } from "./projectCatalogEvents";
 import { revokeRemoteForProjectChanges } from "./remoteStore";
 import {
   clampSessionStreamFontPx,
@@ -255,5 +256,7 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   // 写盘失败时保留已生效的设置，媒体协议不能读到尚未保存的新壁纸路径。
   cache = next;
   setI18nLocale(resolveLocale(next.locale, app.getLocale()));
+  if (patch.projects !== undefined || patch.projectFolders !== undefined)
+    publishProjectCatalogChange();
   return next;
 }

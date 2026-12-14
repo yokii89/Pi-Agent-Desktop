@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { PI_NOTICE_KEYS, type PiCacheSettings, type PiCacheWarming } from "../../shared/ipc";
 import { getPiAgentDir } from "./piInfo";
 
 /**
@@ -58,6 +59,58 @@ export function writePiSettings(next: Record<string, unknown>): void {
   const file = piSettingsFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(next, null, 2), "utf8");
+}
+
+function isWarmingMode(value: unknown): value is PiCacheWarming {
+  return value === "off" || value === "streaming" || value === "idle";
+}
+
+function noticeFields(raw: Record<string, unknown>): Record<string, unknown> {
+  if (raw.notices === undefined) return {};
+  if (!raw.notices || typeof raw.notices !== "object" || Array.isArray(raw.notices)) {
+    throw new Error("Invalid pi notices settings");
+  }
+  return raw.notices as Record<string, unknown>;
+}
+
+function cacheSettings(raw: Record<string, unknown>): PiCacheSettings {
+  const fields = noticeFields(raw);
+  // 与 pi 1.6.1 的迁移顺序一致，逐项值优先。保留旧键供旧版 pi 使用。
+  const flag = (key: keyof PiCacheSettings["notices"]) =>
+    typeof fields[key] === "boolean" ? fields[key] : raw.showCacheMissNotices === true;
+  return {
+    cacheWarming: isWarmingMode(raw.cacheWarming) ? raw.cacheWarming : "idle",
+    notices: {
+      cacheMisses: flag("cacheMisses"),
+      cacheWarming: flag("cacheWarming"),
+      compactionCosts: flag("compactionCosts"),
+      reasoningDrops: flag("reasoningDrops"),
+    },
+  };
+}
+
+/** 只读取全局配置，不影响项目设置或运行中的会话。 */
+export function readPiCacheSettings(): PiCacheSettings {
+  return cacheSettings(readPiSettingsStrict());
+}
+
+/** 严格读改写，避免覆盖外部刚写入的字段、未知提示或损坏的配置。 */
+export function updatePiCacheSettings(change: unknown): PiCacheSettings {
+  if (!change || typeof change !== "object" || Array.isArray(change))
+    throw new Error("Invalid pi settings change");
+  const patch = change as Record<string, unknown>;
+  const raw = readPiSettingsStrict();
+  const key = PI_NOTICE_KEYS.find((value) => value === patch.notice);
+  if (isWarmingMode(patch.cacheWarming) && Object.keys(patch).length === 1) {
+    raw.cacheWarming = patch.cacheWarming;
+  } else if (key && typeof patch.enabled === "boolean" && Object.keys(patch).length === 2) {
+    raw.notices = { ...noticeFields(raw), [key]: patch.enabled };
+  } else {
+    throw new Error("Invalid pi settings change");
+  }
+  const settings = cacheSettings(raw);
+  writePiSettings(raw);
+  return settings;
 }
 
 /** 读取 pi 启动默认模型（settings.json 的 defaultProvider / defaultModel）。 */

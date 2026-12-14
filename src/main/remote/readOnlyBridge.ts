@@ -12,19 +12,19 @@ import {
   type HistoryTail,
   id,
   type PromptImage,
+  type RemoteInteraction as PublicInteraction,
   parseHistoryProjection,
   parseHistoryQuery,
   parseImageReferences,
   parseQuestionnaireReply,
-  QUESTIONNAIRE_VERSION,
-  type RemoteInteraction as PublicInteraction,
-  type RemoteInteractionAnswer,
   parseRemoteImageReadPayload,
   parseRemoteImageReadResult,
+  QUESTIONNAIRE_VERSION,
   RELAY_TIMING,
   REMOTE_IMAGE_CAPABILITIES,
   type RemoteImage,
   type RemoteImageReadResult,
+  type RemoteInteractionAnswer,
   type RemoteToolKind,
   type RoutingContext,
   record,
@@ -33,9 +33,13 @@ import {
   COMMANDS,
   MAX_FRAME_BYTES,
   MAX_PROMPT_LENGTH,
+  PROJECT_FOLDERS_VERSION,
   PROJECT_PAGE_SIZE,
+  type RemoteProjectFolder,
+  type RemoteRunOutcome,
   type RemoteSessionConfiguration,
   type RequestFrame,
+  RUN_OUTCOME_VERSION,
 } from "../../shared/remote/business";
 import { type HistoryView, historyPage, historyRevision, projectHistory } from "./historySync";
 import { RemoteImageUploads } from "./imageUploads";
@@ -46,7 +50,7 @@ export interface RemoteProject {
   name: string;
   description: { "zh-CN": string; "en-US": string };
 }
-export interface RemoteSession extends RemoteSessionConfiguration {
+export interface RemoteSession extends RemoteSessionConfiguration, RemoteRunOutcome {
   id: string;
   projectId: string;
   title: string;
@@ -69,6 +73,7 @@ export interface RemoteInteraction extends PublicInteraction {
 }
 export interface ReadOnlySource {
   projects(): RemoteProject[];
+  projectFolders?(): RemoteProjectFolder[];
   sessions(projects: string[]): Promise<RemoteSession[]>;
   messages(session: RemoteSession): Promise<RemoteMessage[]>;
   /** Metadata-only visible conversation revision; never exposed on the wire DTO. */
@@ -101,6 +106,7 @@ interface DeviceWatch {
   expires: number;
   previous: string;
   projects: string;
+  includeFolders: boolean;
   summary: string;
   summaryAt: number;
   conversationRevisions: Map<string, string>;
@@ -231,6 +237,7 @@ export class ReadOnlyBridge {
       ),
       previous: changed ? "" : (previous?.previous ?? ""),
       projects: previous?.projects ?? "",
+      includeFolders: previous?.includeFolders ?? false,
       summary: changed ? "" : (previous?.summary ?? ""),
       summaryAt: changed ? 0 : (previous?.summaryAt ?? 0),
       conversationRevisions: changed ? new Map() : (previous?.conversationRevisions ?? new Map()),
@@ -245,6 +252,18 @@ export class ReadOnlyBridge {
   }
   private allowedProjects(): string[] {
     return this.visibleProjects().map((project) => project.id);
+  }
+  private visibleProjectFolders(projects: RemoteProject[]): RemoteProjectFolder[] {
+    const grant = this.grant();
+    if (!grant?.scopes.includes("projects.read") || !this.source.projectFolders) return [];
+    const visible = new Set(projects.map((project) => project.id));
+    return this.source
+      .projectFolders()
+      .map((folder) => ({
+        ...folder,
+        projectIds: folder.projectIds.filter((projectId) => visible.has(projectId)),
+      }))
+      .filter((folder) => grant.projectIds === "all" || folder.projectIds.length > 0);
   }
   private async session(
     context: RoutingContext,
@@ -307,25 +326,37 @@ export class ReadOnlyBridge {
       });
     }
     if (command === "projects.list") {
-      if (this.grant()?.projectIds !== "all") {
-        exact(r.payload, []);
-        return requestFrame(requestId, { projects: this.visibleProjects() });
-      }
-      const p = exact(r.payload, ["cursor"]);
+      const all = this.grant()?.projectIds === "all";
+      const includeFolders = Object.hasOwn(record(r.payload), "projectFoldersVersion");
+      const payload = exact(r.payload, [
+        ...(all ? ["cursor"] : []),
+        ...(includeFolders ? ["projectFoldersVersion"] : []),
+      ]);
+      if (includeFolders && payload.projectFoldersVersion !== PROJECT_FOLDERS_VERSION)
+        fail("VERSION_MISMATCH");
       const projects = this.visibleProjects();
-      const start = offset(p.cursor);
+      const start = all ? offset(payload.cursor) : 0;
       const end = start + PROJECT_PAGE_SIZE;
+      const watch = this.devices.get(context.deviceId);
+      // Keep the first page's opt-in across subsequent pages and session lease renewals.
+      if (watch && start === 0) watch.includeFolders = includeFolders;
       return requestFrame(requestId, {
-        projects: projects.slice(start, end),
-        nextCursor: end < projects.length ? String(end) : null,
+        projects: all ? projects.slice(start, end) : projects,
+        ...(all ? { nextCursor: end < projects.length ? String(end) : null } : {}),
+        ...(includeFolders && start === 0
+          ? { projectFolders: this.visibleProjectFolders(projects) }
+          : {}),
       });
     }
     if (command === "sessions.list") {
+      const includeOutcome = Object.hasOwn(record(r.payload), "runOutcomeVersion");
       const { payload: p, projection } = projectionPayload(r.payload, [
         "projectId",
         "cursor",
         "limit",
+        ...(includeOutcome ? ["runOutcomeVersion"] : []),
       ]);
+      if (includeOutcome && p.runOutcomeVersion !== RUN_OUTCOME_VERSION) fail("VERSION_MISMATCH");
       this.observe(context, projection);
       const projectId = p.projectId === null ? null : id(p.projectId);
       if (projectId) this.check(context, command, projectId);
@@ -340,7 +371,13 @@ export class ReadOnlyBridge {
       const end = start + limit(p.limit);
       this.check(context, command);
       return requestFrame(requestId, {
-        sessions: sessions.slice(start, end),
+        sessions: sessions
+          .slice(start, end)
+          .map(({ lastRunFailed, ...session }) =>
+            includeOutcome && lastRunFailed && session.status === "idle"
+              ? { ...session, lastRunFailed }
+              : session,
+          ),
         ...projection,
         nextCursor: end < sessions.length ? String(end) : null,
       });
@@ -446,21 +483,29 @@ export class ReadOnlyBridge {
       const payload = record(r.payload);
       const extended = Object.hasOwn(payload, "questionnaireVersion");
       exact(payload, extended ? ["questionnaireVersion"] : []);
-      if (extended && payload.questionnaireVersion !== QUESTIONNAIRE_VERSION) fail("VERSION_MISMATCH");
+      if (extended && payload.questionnaireVersion !== QUESTIONNAIRE_VERSION)
+        fail("VERSION_MISMATCH");
       const interactions = await this.source.interactions(this.allowedProjects());
       const allowed = new Set(this.allowedProjects());
       const visible: PublicInteraction[] = [];
       // Reserve room for every remaining desktop-only reminder and the transport envelope.
       let remaining = MAX_FRAME_BYTES - 2048;
       const authorized = interactions.filter((item) => allowed.has(item.projectId)).slice(0, 100);
-      for (const [index, {projectId: _projectId, ...interaction}] of authorized.entries()) {
-        if (!extended && (interaction.kind === "questionnaire" || interaction.kind === "desktop")) continue;
+      for (const [index, { projectId: _projectId, ...interaction }] of authorized.entries()) {
+        if (!extended && (interaction.kind === "questionnaire" || interaction.kind === "desktop"))
+          continue;
         const size = byteLength(JSON.stringify(interaction)) + 1;
         if (size <= remaining - (extended ? 384 * (authorized.length - index - 1) : 0)) {
           visible.push(interaction);
           remaining -= size;
         } else if (extended) {
-          const reminder = { id: interaction.id, sessionId: interaction.sessionId, kind: "desktop" as const, title: "", description: "" };
+          const reminder = {
+            id: interaction.id,
+            sessionId: interaction.sessionId,
+            kind: "desktop" as const,
+            title: "",
+            description: "",
+          };
           visible.push(reminder);
           remaining -= byteLength(JSON.stringify(reminder)) + 1;
         }
@@ -558,7 +603,10 @@ export class ReadOnlyBridge {
       const target = await this.session(context, command, p.sessionId);
       projectId = target.projectId;
       const interactionId = id(p.interactionId);
-      const value = typeof p.value === "string" || typeof p.value === "boolean" ? p.value : parseQuestionnaireReply(p.value);
+      const value =
+        typeof p.value === "string" || typeof p.value === "boolean"
+          ? p.value
+          : parseQuestionnaireReply(p.value);
       action = async () => {
         this.check(context, command, target.projectId);
         const result = await this.source.answer(target, interactionId, value);
@@ -632,7 +680,11 @@ export class ReadOnlyBridge {
         if (generation !== this.generation) return;
         if (this.devices.get(deviceId) !== watch) continue;
         watch.conversationRevisions = revisions;
-        const projectFingerprint = JSON.stringify(this.visibleProjects());
+        const visibleProjects = this.visibleProjects();
+        const projectFingerprint = JSON.stringify([
+          visibleProjects,
+          watch.includeFolders ? this.visibleProjectFolders(visibleProjects) : [],
+        ]);
         const visibleSessions = sessions.map(({ updatedAt: _updatedAt, ...session }) => session);
         if (simple) visibleSessions.sort((a, b) => a.id.localeCompare(b.id));
         const fingerprint = JSON.stringify([

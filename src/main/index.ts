@@ -20,7 +20,7 @@ import { disposeTaskScheduler, initTaskScheduler } from "./scheduler/taskSchedul
 import { disposeIdleReclaim, initIdleReclaim } from "./session/idleReclaim";
 import { detectPiExecutablePath } from "./session/piLauncher";
 import { disposeAllSessions } from "./session/piSession";
-import { warmPiShellCache } from "./session/piShell";
+import { getCachedPiShellProbe } from "./session/piShell";
 import { migrateLegacySessionTitles } from "./session/sessionNameMigration";
 import { getSettings, retrySettingsLoad, updateSettings } from "./settings/settings";
 import { registerTerminalLifecycle } from "./terminal/terminal";
@@ -84,12 +84,8 @@ function bootstrapEnvironmentProbe(): void {
   } catch {
     // 探测失败不阻塞启动；设置页仍可手动浏览
   }
-  // 预热放在探测之后：shellPath 可能刚被外部改过，且不依赖 pi 路径
-  try {
-    warmPiShellCache();
-  } catch {
-    // 缓存未热时 shellGet 会回退同步探测
-  }
+  // 查找顺序取决于 pi 版本。异步预热失败时，环境页仍可重新探测。
+  void getCachedPiShellProbe(getSettings().piExecutablePath).catch(() => {});
 }
 
 app.whenReady().then(async () => {

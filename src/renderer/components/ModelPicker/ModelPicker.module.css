@@ -1,0 +1,38 @@
+.picker {
+  width: min(28rem, 85vw);
+}
+
+.search {
+  composes: field from "../ui/Select.module.css";
+  width: 100%;
+  cursor: text;
+  user-select: text;
+  margin-bottom: var(--spacing-xs);
+}
+
+.list {
+  composes: list from "../ui/Menu.module.css";
+}
+
+.list svg {
+  flex-shrink: 0;
+}
+
+.name {
+  composes: label from "../ui/Select.module.css";
+}
+
+.source {
+  composes: hint from "../ui/Menu.module.css";
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empty {
+  padding: var(--spacing-sm);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

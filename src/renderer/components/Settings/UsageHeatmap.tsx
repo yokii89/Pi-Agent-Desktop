@@ -71,8 +71,9 @@ export function UsageHeatmap({ report }: { report: UsageReport }) {
       if (date.getTime() > today.getTime()) break;
       const key = usageBucketKey(date.getTime(), "day");
       const slice = byKey.get(key);
-      if (slice && slice.output > 0) outputs.push(slice.output);
-      list.push({ key, output: slice?.output ?? 0, slice, level: 0 });
+      const assistantOutput = slice?.assistantOutput ?? 0;
+      if (assistantOutput > 0) outputs.push(assistantOutput);
+      list.push({ key, output: assistantOutput, slice, level: 0 });
     }
     const scale = computeUsageHeatScale(outputs);
     for (const cell of list) {
@@ -110,7 +111,7 @@ export function UsageHeatmap({ report }: { report: UsageReport }) {
     }
     return t("settings.usage.heatmap.tooltip", {
       date,
-      output: formatTokens(cell.slice.output),
+      output: formatTokens(cell.slice.assistantOutput),
       input: formatTokens(cell.slice.input),
       cache: formatTokens(cell.slice.cacheRead + cell.slice.cacheWrite),
       sessions: String(cell.slice.sessions),

@@ -1,25 +1,26 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionPushMessage } from "../../shared/ipc";
-import type { RemoteSessionConfiguration } from "../../shared/remote/business";
+import type { RemoteProjectFolder, RemoteSessionConfiguration } from "../../shared/remote/business";
 
 const f = vi.hoisted(() => ({
-  projects: [
-    { id: "allowed", name: "Allowed", dir: "C:/projects/allowed" },
-    { id: "private", name: "Private", dir: "C:/projects/private" },
-  ],
+  projects: [] as { id: string; name: string; dir: string }[],
+  projectFolders: [] as RemoteProjectFolder[],
   list: vi.fn(),
   guard: vi.fn(),
   history: vi.fn(),
   fetch: vi.fn(),
   liveId: vi.fn(),
+  liveFile: vi.fn(),
   hasSession: vi.fn(),
   meta: vi.fn(),
   state: vi.fn(),
   ensure: vi.fn(),
   prompt: vi.fn(),
 }));
-vi.mock("../settings/settings", () => ({ getSettings: () => ({ projects: f.projects }) }));
+vi.mock("../settings/settings", () => ({
+  getSettings: () => ({ projects: f.projects, projectFolders: f.projectFolders }),
+}));
 vi.mock("../session/piInfo", () => ({ getPiAgentDir: () => "C:/pi" }));
 vi.mock("../session/sessionHistory", () => ({
   encodeCwdToSessionDir: (cwd: string) =>
@@ -35,6 +36,7 @@ vi.mock("../session/runtimeCoordinator", () => ({
 vi.mock("../session/extensionUi", () => ({ pendingUiRequests: () => [] }));
 vi.mock("../session/piSession", () => ({
   liveSessionIdForFile: f.liveId,
+  getLiveSessionFile: f.liveFile,
   hasSession: f.hasSession,
   fetchSessionMessages: f.fetch,
   abortSession: vi.fn(),
@@ -79,6 +81,7 @@ beforeEach(() => {
     { id: "allowed", name: "Allowed", dir: "C:/projects/allowed" },
     { id: "private", name: "Private", dir: "C:/projects/private" },
   ];
+  f.projectFolders = [];
   f.list.mockResolvedValue([summary()]);
   f.guard.mockImplementation(async (file: string) => file);
   f.liveId.mockReturnValue(null);
@@ -89,6 +92,86 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("desktop remote catalog integration", () => {
+  it("exposes normalized, bounded folder metadata without dropping empty folders", () => {
+    f.projectFolders = [
+      {
+        id: "folder-work",
+        name: "  Research  ",
+        icon: "book",
+        color: "purple",
+        collapsed: true,
+        projectIds: ["allowed", "missing", "private"],
+      },
+      {
+        id: "folder-empty",
+        name: "Empty",
+        icon: "folder",
+        color: "default",
+        collapsed: false,
+        projectIds: [],
+      },
+    ];
+    const source = new DesktopReadOnlySource();
+    expect(source.projectFolders()).toEqual([
+      {
+        id: "folder-work",
+        name: "Research",
+        icon: "book",
+        color: "purple",
+        collapsed: true,
+        projectIds: ["allowed", "private"],
+      },
+      {
+        id: "folder-empty",
+        name: "Empty",
+        icon: "folder",
+        color: "default",
+        collapsed: false,
+        projectIds: [],
+      },
+    ]);
+  });
+
+  it("only marks a settled run failure and clears it on a fresh attempt", async () => {
+    const source = new DesktopReadOnlySource();
+    const sessionId = "live-1";
+    f.liveFile.mockReturnValue(summary().file);
+    const outcome = async () => (await source.sessions(["allowed"]))[0].lastRunFailed;
+    const start = { type: "agent_start" } as const;
+    const error = {
+      type: "message_end" as const,
+      message: { role: "assistant" as const, content: [], stopReason: "error" },
+    };
+    const settled = { type: "agent_settled" } as const;
+    source.observe({
+      sessionId,
+      type: "eventBatch",
+      payload: [start, error, { type: "agent_end", willRetry: true }],
+    });
+    expect(await outcome()).toBeUndefined();
+    source.observe({ sessionId, type: "eventBatch", payload: [start, settled] });
+    expect(await outcome()).toBeUndefined();
+    source.observe({
+      sessionId,
+      type: "eventBatch",
+      payload: [start, error, { ...settled, aborted: true }],
+    });
+    expect(await outcome()).toBeUndefined();
+    source.observe({ sessionId, type: "eventBatch", payload: [start, error, settled] });
+    expect(await outcome()).toBe(true);
+    source.observe({ sessionId, type: "event", payload: start });
+    expect(await outcome()).toBeUndefined();
+    source.observe({ sessionId, type: "error", payload: "stderr" });
+    source.observe({ sessionId, type: "exit", payload: 0 });
+    expect(await outcome()).toBeUndefined();
+    source.observe({ sessionId, type: "event", payload: start });
+    f.liveFile.mockReturnValue(null);
+    source.observe({ sessionId, type: "exit", payload: 1 });
+    expect(await outcome()).toBe(true);
+    expect(f.history).not.toHaveBeenCalled();
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
   it("passes remote image and text together to the existing pi prompt path", async () => {
     const source = new DesktopReadOnlySource();
     const [session] = await source.sessions(["allowed"]);

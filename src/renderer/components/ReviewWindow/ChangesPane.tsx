@@ -1,5 +1,6 @@
 import {
   CircleNotch,
+  FileMagnifyingGlass,
   GitDiff,
   GitPullRequest,
   Warning,
@@ -12,11 +13,13 @@ import { useT } from "../../hooks/useT";
 import { reviewCommitDrafts } from "../../stores/reviewCommitDrafts";
 import { type ReviewFilterMode, useReviewStore } from "../../stores/reviewStore";
 import { useUiStore } from "../../stores/uiStore";
+import { resolvePath } from "../../utils/fileOpen";
 import { ReviewDiffCache } from "../../utils/reviewDiffCache";
 import { ROLLBACK_BLOCK_REASON_TEXT } from "../../utils/rollbackLastRound";
 import { FileDiffInline } from "../Review/FileDiffInline";
 import { ReviewCommentsPanel } from "../Review/ReviewCommentsPanel";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { IconButton } from "../ui/IconButton";
 import { Segmented } from "../ui/Segmented";
 import { ChangeList } from "./ChangeList";
 import styles from "./ChangesPane.module.css";
@@ -97,7 +100,7 @@ function StateView({
  */
 function ChangesPaneImpl() {
   const t = useT();
-  const { showToast } = useUiStore();
+  const { showToast, dispatch } = useUiStore();
   const {
     repoRoot,
     phase,
@@ -382,6 +385,17 @@ function ChangesPaneImpl() {
                     ? `${selectedChange.oldPath} → ${selectedChange.path}`
                     : selectedChange.path}
                 </span>
+                <IconButton
+                  title={t("panels.review.openInFiles")}
+                  onClick={() =>
+                    dispatch({
+                      type: "openFileInPanel",
+                      path: resolvePath(selectedChange.path, repoRoot),
+                    })
+                  }
+                >
+                  <FileMagnifyingGlass size={16} weight="regular" />
+                </IconButton>
                 <span className={[styles.layerChip, LAYER_CLASS[selectedChange.layer]].join(" ")}>
                   {t(LAYER_LABEL_KEYS[selectedChange.layer])}
                 </span>

@@ -1,6 +1,36 @@
 import { defineMessages } from "../types";
 
 export const sessionMessages = defineMessages({
+  "session.recovery.missing": {
+    "zh-CN": "原工作目录已失效，当前会话只读",
+    "en-US": "Original folder missing. This session is read-only.",
+  },
+  "session.recovery.choose": { "zh-CN": "选择目标项目", "en-US": "Choose a project" },
+  "session.recovery.fork": { "zh-CN": "分支到所选项目", "en-US": "Fork to selected project" },
+  "session.recovery.progress": { "zh-CN": "正在创建分支…", "en-US": "Creating fork…" },
+  "session.recovery.explain": {
+    "zh-CN":
+      "原会话和文件将保留。新会话会复制完整历史，并沿用目标项目的访问权限。获准访问该项目的已配对设备也能读取这份历史。",
+    "en-US":
+      "The original session and its file will be kept. The fork copies the full history and uses the destination project's permissions. Paired devices with access to that project can also read this history.",
+  },
+  "session.recovery.noProjects": {
+    "zh-CN": "请先在侧栏添加一个有效项目，再打开这条历史。",
+    "en-US": "Add an available project in the sidebar, then reopen this session.",
+  },
+  "session.recovery.invalidProject": {
+    "zh-CN": "目标项目已更改或目录不可用，请重新选择。",
+    "en-US": "The destination changed or is unavailable. Choose another project.",
+  },
+  "session.recovery.invalidSource": {
+    "zh-CN": "原会话状态已变化或正在使用，请重新打开历史。",
+    "en-US": "The source changed or is in use. Reopen it from history.",
+  },
+  "session.recovery.failed": {
+    "zh-CN": "无法确认分支。请检查 pi 配置和存活会话数量，重试前先查看目标项目的历史。",
+    "en-US":
+      "Could not verify the fork. Check pi settings, the live session limit and the destination history before retrying.",
+  },
   "session.restoring": {
     "zh-CN": "正在恢复会话…",
     "en-US": "Restoring session…",
@@ -167,6 +197,11 @@ export const sessionMessages = defineMessages({
     "zh-CN": "思考等级",
     "en-US": "Thinking level",
   },
+  "session.usage.totals": {
+    "zh-CN": "会话累计（全部来源）",
+    "en-US": "Session totals (all sources)",
+  },
+  "session.usage.totalTokens": { "zh-CN": "{count} 个 token", "en-US": "{count} tokens" },
   "session.context.tooltip": {
     "zh-CN": "上下文用量",
     "en-US": "Context usage",
@@ -902,6 +937,14 @@ export const sessionMessages = defineMessages({
   "session.model.loading": {
     "zh-CN": "正在探测可用模型…",
     "en-US": "Detecting available models…",
+  },
+  "session.diagnostic.models": {
+    "zh-CN": "请检查 models.json 和已激活的凭据。{detail}",
+    "en-US": "Check models.json and the active credential. {detail}",
+  },
+  "session.diagnostic.extensionError": {
+    "zh-CN": "扩展 {name}（{event}）出错：{summary}",
+    "en-US": "Extension {name} ({event}) failed: {summary}",
   },
   "session.model.empty": {
     "zh-CN": "暂无可用模型，请检查激活凭据",

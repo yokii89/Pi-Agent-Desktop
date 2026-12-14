@@ -1,7 +1,7 @@
 /**
  * 设置 →「模型能力」的纯逻辑（docs/design/49 起，docs/design/50 改版）：
  * 行模型、排序、过滤、窗口格式化。UI 只做渲染。
- * 行顺序 = 已修改 → 当前默认 → 清单原序（稳定）。
+ * 行顺序 = 已修改 → 当前默认 → 目录权重 → 清单原序（稳定）。
  */
 import type {
   PiModelInputModality,
@@ -9,11 +9,14 @@ import type {
   PiModelOverridesSnapshot,
   ThinkingLevelId,
 } from "../../shared/ipc";
+import { searchModels } from "./modelOptions";
 
 export interface ModelOverrideRow {
   provider: string;
   modelId: string;
   label: string;
+  sourceLabel?: string;
+  rank?: number;
   /** 当前生效（含覆盖）的输入模态；undefined = 未知。 */
   effectiveInput?: PiModelInputModality[];
   /** 当前生效（含覆盖）的窗口；undefined = 未知。 */
@@ -50,6 +53,8 @@ function sameRow(a: ModelOverrideRow, b: ModelOverrideRow): boolean {
     a.provider === b.provider &&
     a.modelId === b.modelId &&
     a.label === b.label &&
+    a.sourceLabel === b.sourceLabel &&
+    a.rank === b.rank &&
     a.effectiveWindow === b.effectiveWindow &&
     a.effectiveMaxTokens === b.effectiveMaxTokens &&
     a.overrideWindow === b.overrideWindow &&
@@ -95,6 +100,8 @@ export function buildModelOverrideRows(
         provider: model.provider,
         modelId: model.modelId,
         label: model.label,
+        sourceLabel: model.sourceLabel,
+        rank: model.rank,
         effectiveInput: model.input,
         effectiveWindow: model.contextWindow,
         effectiveMaxTokens: model.maxTokens,
@@ -132,13 +139,12 @@ export function filterModelOverrideRows(
   query: string,
   mode: OverrideFilterMode,
 ): ModelOverrideRow[] {
-  const needle = query.trim().toLowerCase();
-  return rows.filter((row) => {
-    if (mode === "modified" && !row.hasOverride) return false;
-    if (mode === "review" && !isReviewRow(row)) return false;
-    if (!needle) return true;
-    return row.modelId.toLowerCase().includes(needle) || row.label.toLowerCase().includes(needle);
+  const filtered = rows.filter((row) => {
+    if (mode === "modified") return row.hasOverride;
+    if (mode === "review") return isReviewRow(row);
+    return true;
   });
+  return query.trim() ? searchModels(filtered, query, false) : filtered;
 }
 
 /** 窗口展示：≥1M 用 M，其余 k；未知给占位符。 */

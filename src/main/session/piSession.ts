@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { RUNTIME_READY_TIMEOUT_MS } from "../../shared/contribution";
 import type {
   PiAgentEvent,
   PiImageContent,
@@ -31,6 +32,7 @@ import {
   type SessionUiAnswer,
   type SessionUiSink,
 } from "./extensionUi";
+import { PiDiagnostics } from "./piDiagnostics";
 import { resolvePiCommand } from "./piLauncher";
 import { readDefaultModel } from "./piSettings";
 import { QueuedImages } from "./queuedImages";
@@ -39,6 +41,7 @@ import {
   getRuntimeState,
   markRuntimeActivity,
   markRuntimeExit,
+  markRuntimeReady,
   markRuntimeUsedByUser,
   noteRuntimeSessionFile,
   noteSessionSpawned,
@@ -100,6 +103,7 @@ interface SessionInstance extends SessionInstanceSnapshot {
   nextRequestId: number;
   pendingRequests: Map<number, PendingRequest>;
   queuedImages: QueuedImages;
+  diagnostics?: PiDiagnostics;
   eventBatch: PiAgentEvent[];
   eventBatchTimer: ReturnType<typeof setTimeout> | null;
   cwd: string;
@@ -252,23 +256,30 @@ function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStr
     handleProtocolLine(inst, lineBuffer.replace(/\r$/, ""));
   });
 
-  const stderrDecoder = new StringDecoder("utf8");
-  let stderrBuffer = "";
+  const diagnostics = new PiDiagnostics(
+    (message) => {
+      if (stale()) return;
+      sessionUiSink.push({
+        sessionId: inst.id,
+        type: "notice",
+        id: randomUUID(),
+        payload: { level: "warning", message },
+      });
+    },
+    (payload) => push(inst.id, { type: "error", payload }),
+  );
+  inst.diagnostics = diagnostics;
   child.stderr.on("data", (chunk: Buffer) => {
-    if (stale()) return;
-    stderrBuffer += stderrDecoder.write(chunk);
-    let newlineAt = stderrBuffer.indexOf("\n");
-    while (newlineAt !== -1) {
-      const line = stderrBuffer.slice(0, newlineAt).trim();
-      if (line) push(inst.id, { type: "error", payload: line.slice(0, 2000) });
-      stderrBuffer = stderrBuffer.slice(newlineAt + 1);
-      newlineAt = stderrBuffer.indexOf("\n");
-    }
+    if (!stale()) diagnostics.write(chunk);
+  });
+  child.stderr.on("end", () => {
+    if (!stale()) diagnostics.end();
   });
 
   child.on("exit", (code) => {
     // 仅当仍是当前实例的当前代次子进程才清理 pending / 推 exit
     if (stale()) return;
+    diagnostics.end();
     inst.child = null;
     inst.shuttingDown = false;
     inst.childAlive = false;
@@ -296,15 +307,26 @@ function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStr
   });
 }
 
+// 仅在主进程完成来源和项目核验后传入，不接受通用 start IPC 附带分支参数。
+interface ForkLaunch {
+  sourceFile: string;
+  newId: string;
+  cwd: string;
+  beforeSpawn: () => Promise<void>;
+}
+
 async function spawnInstance(
   sessionId: SessionId,
   req: SessionStartRequest,
+  fork?: ForkLaunch,
 ): Promise<SessionInstance> {
-  const cwd = req.cwd && fs.existsSync(req.cwd) ? req.cwd : os.homedir();
+  const cwd = fork?.cwd ?? (req.cwd && fs.existsSync(req.cwd) ? req.cwd : os.homedir());
   const sessionFile = req.sessionFile ?? null;
   const { file, args } = resolvePiCommand(getSettings().piExecutablePath);
   args.push("--mode", "rpc");
-  if (sessionFile) {
+  if (fork) {
+    args.push("--fork", fork.sourceFile, "--session-id", fork.newId);
+  } else if (sessionFile) {
     args.push("--session", sessionFile);
   }
 
@@ -358,6 +380,7 @@ async function spawnInstance(
     // Catalog 扫描失败不阻塞会话
   }
 
+  if (fork) await fork.beforeSpawn();
   const existing = instances.get(sessionId);
   // 并发同 id start 的兜底（TOCTOU 防护只覆盖带 sessionFile 的请求）：
   // 两次 start 都过了 decideStart 后，第二个 spawnInstance 会 generation++ 把
@@ -463,11 +486,13 @@ export function startSession(req: SessionStartRequest): Promise<SessionId> {
   return pending;
 }
 
-async function startSessionOnce(req: SessionStartRequest): Promise<SessionId> {
+async function startSessionOnce(req: SessionStartRequest, fork?: ForkLaunch): Promise<SessionId> {
   const max = maxParallelSessions();
   const sessionFile = req.sessionFile;
 
-  // TOCTOU：同 file 在途 start 直接挂同一 Promise
+  if (sessionFile && isSessionFileReservedForRecovery(sessionFile)) {
+    return Promise.reject(new Error("RECOVERY_IN_PROGRESS"));
+  }
   if (sessionFile) {
     const inflight = registry.fileStartInflight(sessionFile);
     if (inflight) return inflight;
@@ -497,7 +522,7 @@ async function startSessionOnce(req: SessionStartRequest): Promise<SessionId> {
       childAlive: false,
       shuttingDown: false,
     });
-    return spawnInstance(sessionId, req)
+    return spawnInstance(sessionId, req, fork)
       .then((inst) => {
         // 清理主进程 Map 中已不存在的孤儿会话视图，保证 Host 视图 sessionId ⊆ 存活实例
         retainSessionViews(new Set(listLiveSessions()));
@@ -513,6 +538,78 @@ async function startSessionOnce(req: SessionStartRequest): Promise<SessionId> {
     return registry.beginFileStart(sessionFile, runStart);
   }
   return runStart();
+}
+
+const reservedRecoveryFiles = new Set<string>();
+
+function sessionFileKey(file: string): string {
+  const resolved = path.resolve(file);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isSessionFileReservedForRecovery(file: string): boolean {
+  return reservedRecoveryFiles.has(sessionFileKey(file));
+}
+
+function isSessionFileLive(file: string): boolean {
+  const key = sessionFileKey(file);
+  return registry.listIds().some((id) => {
+    const registered = registry.get(id)?.sessionFile;
+    return !!registered && sessionFileKey(registered) === key;
+  });
+}
+
+/** 准备原会话分支期间，普通历史启动不得抢先打开同一来源。 */
+export function sessionFileInUse(file: string): boolean {
+  return isSessionFileReservedForRecovery(file) || isSessionFileLive(file);
+}
+
+/** 单独预留运行时名额。核验 get_state 之前不能用来源或未确认的路径认领索引。 */
+export async function startRecoveredSession(
+  fork: ForkLaunch,
+  verifyFile: (file: string) => Promise<void>,
+): Promise<{ runtimeId: SessionId; file: string }> {
+  const sourceKey = sessionFileKey(fork.sourceFile);
+  if (reservedRecoveryFiles.has(sourceKey) || isSessionFileLive(fork.sourceFile)) {
+    throw new Error("RECOVERY_INVALID_SOURCE");
+  }
+  reservedRecoveryFiles.add(sourceKey);
+  let runtimeId: SessionId | null = null;
+  try {
+    runtimeId = await startSessionOnce({ cwd: fork.cwd, reason: "manual" }, fork);
+    const inst = getLiveInstance(runtimeId);
+    const state = await request(runtimeId, "get_state", {}, RUNTIME_READY_TIMEOUT_MS);
+    if (
+      !state ||
+      typeof state !== "object" ||
+      !("sessionId" in state) ||
+      state.sessionId !== fork.newId ||
+      !("sessionFile" in state) ||
+      typeof state.sessionFile !== "string" ||
+      !path.isAbsolute(state.sessionFile)
+    ) {
+      throw new Error("RECOVERY_INVALID_BRANCH");
+    }
+    const file = path.resolve(state.sessionFile);
+    await verifyFile(file);
+    if (!inst || getLiveInstance(runtimeId) !== inst || isSessionFileLive(file)) {
+      throw new Error("RECOVERY_INVALID_BRANCH");
+    }
+    inst.sessionFile = file;
+    registry.patch(runtimeId, { sessionFile: file });
+    procService.noteSessionFile(runtimeId, file);
+    noteRuntimeSessionFile(runtimeId, file);
+    markRuntimeReady(runtimeId);
+    return { runtimeId, file };
+  } catch (error) {
+    if (runtimeId) {
+      const inst = getLiveInstance(runtimeId);
+      if (inst) disposeSession(runtimeId);
+    }
+    throw error;
+  } finally {
+    reservedRecoveryFiles.delete(sourceKey);
+  }
 }
 
 /** 处理一行 pi 协议输出：事件（白名单转发）或请求响应（按 id 关联）。 */
@@ -545,6 +642,11 @@ function handleProtocolLine(inst: SessionInstance, line: string): void {
   // 放在白名单判定之前：它不是会话事件，不该被当成未知事件丢弃。
   if (record.type === "extension_ui_request") {
     sessionUi().handleRecord(inst.id, parsed);
+    return;
+  }
+
+  if (record.type === "extension_error") {
+    inst.diagnostics?.extensionError(parsed as Record<string, unknown>);
     return;
   }
 
@@ -841,8 +943,10 @@ export function setSessionModel(
 }
 
 /** 读取可用模型列表（RPC get_available_models）。 */
-export function fetchAvailableModels(sessionId: SessionId): Promise<unknown> {
-  return request(sessionId, "get_available_models");
+export async function fetchAvailableModels(sessionId: SessionId): Promise<unknown> {
+  const diagnostics = getLiveInstance(sessionId)?.diagnostics;
+  const data = await request(sessionId, "get_available_models");
+  return diagnostics ? diagnostics.checkModelList(data) : data;
 }
 
 /**
@@ -861,6 +965,7 @@ export async function reloadSessionConfig(sessionId: SessionId): Promise<{ switc
     state && typeof state === "object"
       ? (state as { sessionFile?: unknown }).sessionFile
       : undefined;
+  getLiveInstance(sessionId)?.diagnostics?.resetModelHint();
   if (typeof file !== "string" || !file) {
     // 尚未落盘（还没发过首条消息）：进程启动时的 session_start 已读过旧配置，
     // 等下去只会带着旧工具集；直接开新会话触发 session_start 重读 mcp.json——

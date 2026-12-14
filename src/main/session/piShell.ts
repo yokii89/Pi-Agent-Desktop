@@ -1,202 +1,205 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
-import path from "node:path";
+import { win32 } from "node:path";
+import { promisify } from "node:util";
+import { t } from "../../shared/i18n";
 import type { PiShellCandidate, PiShellKind, PiShellProbe, PiShellSource } from "../../shared/ipc";
+import { isVersionAtLeast, parsePiVersion } from "../mcp/piVersion";
+import { getPiInfo } from "./piInfo";
 import { readPiSettingsLenient, readPiSettingsStrict, writePiSettings } from "./piSettings";
 
-/** Git for Windows 的默认安装位置（pi 查找顺序的第二位）。 */
-const GIT_BASH_DEFAULT = path.join("C:\\Program Files\\Git", "bin", "bash.exe");
-
-/** where.exe 单次探测的候选上限，避免 PATH 异常长时逐个跑 --version 拖慢探测。 */
+const exec = promisify(execFile);
 const PATH_CANDIDATE_LIMIT = 8;
 
-/** 候选 bash 种类判定：对路径做不区分大小写的包含 / 前缀匹配。 */
-function detectKind(candidatePath: string): PiShellKind {
-  const lower = candidatePath.toLowerCase();
-  if (lower === "c:\\windows\\system32\\bash.exe" || lower.includes("\\windows\\system32\\")) {
-    return "wsl";
+/** 探测失败只影响当前候选。Git 2.47 之前可能返回 /bin/sh 或非零退出码。 */
+async function run(file: string, args: string[]): Promise<string> {
+  try {
+    const { stdout } = await exec(file, args, {
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+      maxBuffer: 64 * 1024,
+    });
+    return stdout.trim();
+  } catch {
+    return "";
   }
+}
+
+function accessible(file: string): boolean {
+  try {
+    // 与 pi 一样使用 access，existsSync 会误判可运行的 Windows 应用别名。
+    fs.accessSync(file, fs.constants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface ShellEnvironment {
+  env: NodeJS.ProcessEnv;
+  run: typeof run;
+  accessible: typeof accessible;
+}
+
+const system: ShellEnvironment = { env: process.env, run, accessible };
+
+function detectKind(file: string, env: NodeJS.ProcessEnv): PiShellKind {
+  const lower = win32.normalize(file).toLowerCase();
+  const root = env.SystemRoot ?? env.SYSTEMROOT;
+  if (
+    lower.includes("\\windowsapps\\") ||
+    (root
+      ? ["System32", "Sysnative"].some(
+          (dir) => lower === win32.join(root, dir, "bash.exe").toLowerCase(),
+        )
+      : /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(lower))
+  )
+    return "wsl";
   if (lower.includes("\\git\\")) return "git-bash";
   if (lower.includes("cygwin")) return "cygwin";
   if (lower.includes("msys")) return "msys2";
   return "unknown";
 }
 
-/** 读取 pi settings.json 的 shellPath 原始值；空串 / 非字符串按 null 处理。 */
-function readShellPath(): string | null {
-  const raw = readPiSettingsLenient().shellPath;
-  return typeof raw === "string" && raw.trim().length > 0 ? raw : null;
+function gitDefaults({ env, accessible }: ShellEnvironment): string[] {
+  const folders = [
+    env.ProgramFiles ?? env.PROGRAMFILES,
+    env["ProgramFiles(x86)"] ?? env["PROGRAMFILES(X86)"],
+  ];
+  return folders.flatMap((dir) => {
+    if (!dir) return [];
+    const file = win32.join(dir, "Git", "bin", "bash.exe");
+    return accessible(file) ? [file] : [];
+  });
 }
 
-/** `where.exe bash` 列出 PATH 上的全部 bash（保留顺序，上限 8 条）。 */
-function locateBashOnPath(): string[] {
-  if (process.platform !== "win32") return [];
-  try {
-    const out = execFileSync("where.exe", ["bash"], {
-      encoding: "utf8",
-      timeout: 5000,
-      windowsHide: true,
-      stdio: "pipe",
-    });
-    return out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0)
-      .slice(0, PATH_CANDIDATE_LIMIT);
-  } catch {
-    return [];
-  }
+async function locate(
+  executable: "git.exe" | "bash.exe",
+  host: ShellEnvironment,
+): Promise<string[]> {
+  const output = await host.run("where.exe", [executable]);
+  return output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, PATH_CANDIDATE_LIMIT);
 }
 
-/** 运行 `bash --version` 取首行；失败返回 null。 */
-function readBashVersion(candidatePath: string): string | null {
-  try {
-    const out = execFileSync(candidatePath, ["--version"], {
-      encoding: "utf8",
-      timeout: 5000,
-      windowsHide: true,
-      // 可选候选探测失败由 version: null 表达，避免 WSL 的 UTF-16 stderr 泄漏到启动日志。
-      stdio: "pipe",
-    });
-    return out.trim().split(/\r?\n/)[0] || null;
-  } catch {
-    return null;
-  }
+async function gitBashOnPath(host: ShellEnvironment): Promise<string | null> {
+  const [git] = await locate("git.exe", host);
+  if (!git || !host.accessible(git)) return null;
+  const output = await host.run(git, ["var", "GIT_SHELL_PATH"]);
+  if (!win32.isAbsolute(output) || /[\r\n]/.test(output)) return null;
+  const shell = win32.normalize(output);
+  const suffix = "\\usr\\bin\\sh.exe";
+  if (!shell.toLowerCase().endsWith(suffix)) return null;
+  // 只有安装根目录下的启动器会初始化 MSYSTEM 和 PATH。
+  const launcher = win32.join(win32.dirname(shell), "..", "..", "bin", "bash.exe");
+  return host.accessible(launcher) ? launcher : null;
 }
 
-function makeCandidate(
-  candidatePath: string,
-  source: PiShellSource,
-  firstOnPath: boolean,
-): PiShellCandidate {
-  return {
-    path: candidatePath,
-    source,
-    kind: detectKind(candidatePath),
-    version: readBashVersion(candidatePath),
-    firstOnPath,
-  };
-}
-
-/**
- * 启动时探测一次的结果缓存。
- * 设置页每次挂载都全量 `where bash` + `--version` 太重；改为应用启动预热一次，
- * `shellGet` 读缓存；`setPiShellPath` 写入后立即刷新。
- */
-let cachedProbe: PiShellProbe | null = null;
-
-/** 读取缓存；未预热时同步探测一次。 */
-export function getCachedPiShellProbe(): PiShellProbe {
-  if (!cachedProbe) cachedProbe = probePiShell();
-  return cachedProbe;
-}
-
-/** 启动预热：填充缓存，供后续 shellGet 零成本读取。 */
-export function warmPiShellCache(): void {
-  cachedProbe = probePiShell();
-}
-
-/** 探测 pi 将使用的 bash：候选列表按 pi 查找顺序组装，并推算出 resolved。 */
-export function probePiShell(): PiShellProbe {
-  const shellPath = readShellPath();
-
-  // 按 pi 查找顺序组装候选；按路径去重（不区分大小写），保留更高优先级来源
+/** 候选供人工选择。显式路径失效时 pi 会直接报错，不能把后续候选当成解析结果。 */
+export async function probePiShell(
+  version: string | null,
+  shellPath: string | null,
+  host: ShellEnvironment = system,
+): Promise<PiShellProbe> {
   const candidates: PiShellCandidate[] = [];
   const seen = new Set<string>();
-  const addCandidate = (candidate: PiShellCandidate): void => {
-    const key = path.normalize(candidate.path).toLowerCase();
+  const add = (file: string, source: PiShellSource, firstOnPath = false): void => {
+    const key = win32.normalize(file).toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    candidates.push(candidate);
+    const kind = source === "git-on-path" ? "git-bash" : detectKind(file, host.env);
+    candidates.push({ path: file, source, kind, version: null, firstOnPath });
   };
-
-  const settingsCandidate = shellPath ? makeCandidate(shellPath, "settings", false) : null;
-  if (settingsCandidate) addCandidate(settingsCandidate);
-
-  const gitDefaultCandidate = fs.existsSync(GIT_BASH_DEFAULT)
-    ? makeCandidate(GIT_BASH_DEFAULT, "git-bash-default", false)
-    : null;
-  if (gitDefaultCandidate) addCandidate(gitDefaultCandidate);
-
-  const pathLines = locateBashOnPath();
-  pathLines.forEach((line, index) => {
-    addCandidate(makeCandidate(line, "path", index === 0));
+  if (shellPath && host.accessible(shellPath)) add(shellPath, "settings");
+  const defaults = gitDefaults(host);
+  for (const file of defaults) add(file, "git-bash-default");
+  const parsed = version && parsePiVersion(version);
+  if (
+    defaults.length === 0 &&
+    parsed &&
+    isVersionAtLeast(parsed, { major: 1, minor: 6, patch: 1 })
+  ) {
+    const gitBash = await gitBashOnPath(host);
+    if (gitBash) add(gitBash, "git-on-path");
+  }
+  const lines = await locate("bash.exe", host);
+  lines.forEach((file, index) => {
+    if (host.accessible(file)) add(file, "path", index === 0);
   });
+  await Promise.all(
+    candidates.map(async (candidate) => {
+      // 不为填充下拉提示启动 WSL。
+      if (candidate.kind === "wsl") return;
+      const out = await host.run(candidate.path, ["--version"]);
+      candidate.version = out.split(/\r?\n/)[0] || null;
+    }),
+  );
 
-  // resolved：shellPath（无论文件是否存在）→ Git 默认位置 → PATH 第一位 → 无
-  let resolved: PiShellCandidate | null = null;
-  if (shellPath) {
-    resolved = candidates.find((c) => c.source === "settings") ?? null;
-  } else if (gitDefaultCandidate) {
-    resolved = candidates.find((c) => c.source === "git-bash-default") ?? null;
-  } else if (pathLines.length > 0) {
-    resolved = candidates.find((c) => c.source === "path" && c.firstOnPath) ?? null;
+  const first = candidates[0];
+  const warnings: PiShellProbe["warnings"] = [];
+  let resolved = first && (first.source !== "path" || first.firstOnPath) ? first : null;
+  if (shellPath && first?.source !== "settings") {
+    resolved = null;
+    warnings.push("missing-setting");
+  } else if (resolved?.kind === "wsl") {
+    warnings.push("wsl");
+  } else if (resolved && !/bash/i.test(resolved.version ?? "")) {
+    warnings.push("unverified");
   }
-
-  const warnings: string[] = [];
-  // pi 对无效 shellPath 的行为未知，故不静默回退，只提示
-  if (shellPath && !fs.existsSync(shellPath)) {
-    warnings.push(`shellPath 指向的文件不存在：${shellPath}`);
-  }
-  const pathFirst = pathLines[0];
-  if (pathFirst && detectKind(pathFirst) === "wsl") {
-    warnings.push("PATH 中第一位的 bash 是 WSL（System32），pi 可能拿到不符合预期的 bash");
-  }
-
   return { shellPath, candidates, resolved, warnings };
 }
 
-/** 校验一个路径能否作为 bash 运行；通过时返回版本首行，否则抛中文错误。 */
-export function validateBash(candidatePath: string): string {
-  const trimmed = candidatePath.trim();
-  if (!trimmed || !fs.existsSync(trimmed)) {
-    throw new Error("文件不存在");
-  }
-  let out: string;
-  try {
-    out = execFileSync(trimmed, ["--version"], {
-      encoding: "utf8",
-      timeout: 8000,
-      windowsHide: true,
-      stdio: "pipe",
-    });
-  } catch {
-    throw new Error("无法作为 bash 运行（--version 校验未通过）");
-  }
-  if (!/bash/i.test(out)) {
-    throw new Error("无法作为 bash 运行（--version 校验未通过）");
-  }
-  return out.trim().split(/\r?\n/)[0] ?? "";
+let cached: { key: string; at: number; result: Promise<PiShellProbe> } | null = null;
+
+/** 复用 pi 自身的异步版本探测缓存。换版本、手改 shellPath 或选项失效时重新推算。 */
+export async function getCachedPiShellProbe(piPath: string | null): Promise<PiShellProbe> {
+  const { version, executablePath } = await getPiInfo(piPath);
+  const raw = readPiSettingsLenient().shellPath;
+  const shellPath = typeof raw === "string" && raw.length ? raw : null;
+  const key = JSON.stringify([
+    executablePath,
+    version,
+    shellPath,
+    shellPath && accessible(shellPath),
+  ]);
+  if (cached?.key === key && Date.now() - cached.at < 30_000) return cached.result;
+  const result = probePiShell(version, shellPath);
+  cached = { key, at: Date.now(), result };
+  return result;
 }
 
-/**
- * 写入 / 清除 pi 的 shellPath：读-改-写保留其余字段，只增删改 shellPath。
- * 文件不存在时创建（只含 shellPath）；文件损坏时抛错，绝不覆盖写。
- */
-export function setPiShellPath(value: string | null): PiShellProbe {
+/** 校验候选路径后读改写，仅设置或清除 pi 的 shellPath。 */
+export async function setPiShellPath(
+  value: string | null,
+  piPath: string | null,
+): Promise<PiShellProbe> {
   if (value !== null) {
-    validateBash(value);
+    value = value.trim();
+    if (!value || !accessible(value)) throw new Error(t("settings.config.shell.fileMissing"));
+    if (!/bash/i.test(await run(value, ["--version"]))) {
+      throw new Error(t("settings.config.shell.invalidBash"));
+    }
   }
   const next = readPiSettingsStrict();
-  if (value === null) {
-    delete next.shellPath;
-  } else {
-    next.shellPath = value;
-  }
+  if (value === null) delete next.shellPath;
+  else next.shellPath = value;
   writePiSettings(next);
-  const probe = probePiShell();
-  cachedProbe = probe;
-  return probe;
+  cached = null;
+  return getCachedPiShellProbe(piPath);
 }
 
-/**
- * 供底部终端面板使用的轻量 bash 解析：只做「shellPath 文件存在 → Git 默认位置
- * → where.exe 第一位 .exe」，不跑 --version，避免每开一个终端就做全量版本探测。
- */
-export function resolveBashForTerminal(): string | null {
-  const shellPath = readShellPath();
-  if (shellPath && fs.existsSync(shellPath)) return shellPath;
-  if (fs.existsSync(GIT_BASH_DEFAULT)) return GIT_BASH_DEFAULT;
-  const located = locateBashOnPath().find((p) => /\.exe$/i.test(p) && fs.existsSync(p));
-  return located ?? null;
+/** PiDesk 独立终端选 Git Bash 时不读取 pi 的 shellPath，也不启动 WSL 代替 Git Bash。 */
+export async function resolveBashForTerminal(
+  host: ShellEnvironment = system,
+): Promise<string | null> {
+  const git = gitDefaults(host)[0] ?? (await gitBashOnPath(host));
+  if (git) return git;
+  const paths = await locate("bash.exe", host);
+  return (
+    paths.find((file) => detectKind(file, host.env) === "git-bash" && host.accessible(file)) ?? null
+  );
 }

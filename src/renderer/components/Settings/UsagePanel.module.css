@@ -8,6 +8,13 @@
   margin-bottom: var(--spacing-md);
 }
 
+.toolbarSegments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
 .stateText {
   margin: var(--spacing-md) 0;
   color: var(--color-text-muted);

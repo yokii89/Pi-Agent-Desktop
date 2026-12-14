@@ -350,7 +350,29 @@ export interface PiInfo {
   executablePath: string | null;
 }
 
+/** 全局缓存保温与 pi 交互终端提示各自独立。 */
+export type PiCacheWarming = "off" | "streaming" | "idle";
+export const PI_NOTICE_KEYS = [
+  "cacheMisses",
+  "cacheWarming",
+  "compactionCosts",
+  "reasoningDrops",
+] as const;
+export interface PiCacheSettings {
+  cacheWarming: PiCacheWarming;
+  notices: Record<(typeof PI_NOTICE_KEYS)[number], boolean>;
+}
+
+/** 每次仅修改一个字段，保留 pi 及其他工具写入的设置。 */
+export type PiCacheChange =
+  | { cacheWarming: PiCacheWarming }
+  | { notice: keyof PiCacheSettings["notices"]; enabled: boolean };
+
 export const PI_IPC = {
+  /** 读取全局缓存保温和终端提示。 */
+  cacheGet: "pidesk:pi:cacheGet",
+  /** 修改一项缓存或终端提示设置。 */
+  cacheSet: "pidesk:pi:cacheSet",
   /** 读取 pi 版本与默认模型配置；参数为可选的 pi 路径（设置页校验用）。 */
   info: "pidesk:pi:info",
   /** 探测 pi 将使用的 bash（按 pi 查找顺序），返回候选与推算结果。 */
@@ -364,7 +386,7 @@ export const PI_IPC = {
 // ---------------------------------------------------------------------------
 
 /** 候选 bash 来源。 */
-export type PiShellSource = "settings" | "git-bash-default" | "path";
+export type PiShellSource = "settings" | "git-bash-default" | "git-on-path" | "path";
 
 /** 候选 bash 的种类判定。 */
 export type PiShellKind = "git-bash" | "wsl" | "cygwin" | "msys2" | "unknown";
@@ -387,8 +409,8 @@ export interface PiShellProbe {
   candidates: PiShellCandidate[];
   /** 按 pi 查找顺序推算出的「pi 将使用的 bash」。 */
   resolved: PiShellCandidate | null;
-  /** 人类可读的警告（中文）。 */
-  warnings: string[];
+  /** 由环境页按当前语言显示。 */
+  warnings: ("missing-setting" | "wsl" | "unverified")[];
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +422,29 @@ export interface PiShellProbe {
  * 每个存活 `pi --mode rpc` 子进程对应一个 SessionId。
  */
 export type SessionId = string;
+
+/** 原工作目录缺失的历史会话，仅用磁盘身份确认，不能作为启动参数直接使用。 */
+export interface SessionRecoverySource {
+  file: string;
+  id: string;
+  cwd: string;
+}
+
+/** 选择项目用稳定 ID，目录仅作确认时的旧值保护。 */
+export interface SessionRecoveryRequest {
+  source: SessionRecoverySource;
+  projectId: string;
+  projectDir: string;
+}
+
+/** 通过 get_state 和新 JSONL 头双重确认的分支，id 为 pi 会话 ID。 */
+export interface RecoveredSession {
+  file: string;
+  id: string;
+  cwd: string;
+  projectId: string;
+  runtimeId: SessionId;
+}
 
 export const SESSION_IPC = {
   /** 启动 pi RPC 子进程（`--mode rpc`）；同 sessionFile 存活实例复用，否则新建实例。 */
@@ -416,6 +461,10 @@ export const SESSION_IPC = {
   disposeIdle: "pidesk:session:disposeIdle",
   /** 读取指定目录的 pi 会话历史（JSONL）。 */
   list: "pidesk:session:list",
+  /** 从磁盘核对已保存会话的原目录，缺失时返回用于确认的来源身份。 */
+  checkRecovery: "pidesk:session:checkRecovery",
+  /** 仅桌面用户明确选择已配置的项目后，分支原目录已丢失的会话。 */
+  recover: "pidesk:session:recover",
   /** 读取全部 pi 会话历史（含各会话的工作目录，供侧边栏按项目分组）。 */
   listAll: "pidesk:session:listAll",
   /** Search saved original user/assistant bodies, including alternate branches. */
@@ -452,7 +501,7 @@ export const SESSION_IPC = {
   exportMarkdown: "pidesk:session:exportMarkdown",
   /** 导出会话记录为 HTML 文件（pi 原生导出：存活实例走 RPC，冷会话走 CLI）。 */
   exportHtml: "pidesk:session:exportHtml",
-  /** 读取会话用量统计（RPC `get_session_stats`，上下文占用）。 */
+  /** 读取会话累计用量与当前上下文占用（RPC `get_session_stats`）。 */
   getStats: "pidesk:session:getStats",
 } as const;
 
@@ -627,7 +676,7 @@ export interface PiModelState {
   thinkingLevel: ThinkingLevelId;
   /**
    * 该模型实际支持的档位（pi `get_available_thinking_levels`，原样顺序）。
-   * 空数组 = 未知（无存活会话 / 旧版 pi 不认该命令），渲染层回退设计稿五档。
+   * 空数组 = 未知（无存活会话 / 旧版 pi 不认该命令），渲染层优先复用目录能力。
    */
   availableThinkingLevels: ThinkingLevelId[];
   /** 当前模型输入模态（`Model.input`）；null/缺失 = 未知，不拦附图。 */
@@ -665,7 +714,17 @@ export interface PiContextBreakdownSlice {
 
 /** 会话用量统计（RPC `get_session_stats` + 本地分类估算）。 */
 export interface PiSessionStats {
-  /** 无 model / 未选定窗口时整体缺失。 */
+  /** RPC 会话累计值，与上下文窗口和本地文件汇总分别展示。 */
+  tokens?: {
+    total: number;
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+  };
+  /** pi 报告的累计美元费用。 */
+  cost?: number;
+  /** 无 model / 未选定窗口时仅缺失此项。 */
   contextUsage?: PiContextUsage;
   /** 消息侧分类占比（估算相对值）；残差在 other。 */
   breakdown?: PiContextBreakdownSlice[];
@@ -680,6 +739,10 @@ export interface PiModelOption {
   provider: string;
   modelId: string;
   label: string;
+  /** pi 模型目录的 label（来源说明）；主展示名仍取 name。 */
+  sourceLabel?: string;
+  /** 同等匹配时较小的值优先，未提供按 0 排序。 */
+  rank?: number;
   /** 模型接受的输入模态；缺失表示未知（不拦附图）。 */
   input?: PiModelInputModality[];
   /** 模型上下文窗口（tokens）；含 modelOverrides 生效后的值，未知时缺失。 */

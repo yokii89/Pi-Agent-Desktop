@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   Sparkle,
 } from "@phosphor-icons/react";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import type { AccessModeIconName } from "../../../shared/contribution";
 import { isThinkingLevelId, type PiModelOption, type ThinkingLevelId } from "../../../shared/ipc";
 import { ACCESS_MODE_ACTIONS } from "../../../shared/view";
@@ -21,9 +21,11 @@ import { THINKING_LABEL_KEY, useComposerStore } from "../../stores/composerStore
 import { useExtensionViewStore } from "../../stores/extensionViewStore";
 import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
+import { modelDisplayLabel, modelIdentity } from "../../utils/modelOptions";
 import { AiModelIcon } from "../AiIcons/AiModelIcon";
+import { ModelPicker } from "../ModelPicker/ModelPicker";
 import { GlideChevron } from "../ui/GlideChevron";
-import { Menu, type MenuItem } from "../ui/Menu";
+import { Menu } from "../ui/Menu";
 import { OptionList, type OptionRow } from "../ui/OptionList";
 import { Popover } from "../ui/Popover";
 import { ThinkingLevelSlider } from "../ui/ThinkingLevelSlider";
@@ -133,7 +135,7 @@ export function TaskInputToolbar({
         level={thinkingLevel}
         levels={thinkingLevels}
         onChange={setThinkingLevel}
-        onOpen={() => void refreshModelState()}
+        onOpen={() => void refreshModelState({ probe: true })}
         alive={processAlive}
       />
 
@@ -404,14 +406,6 @@ function displayModelLabel(label: string): string {
   return colon >= 0 && isThinkingLevelId(name.slice(colon + 1)) ? name.slice(0, colon) : name;
 }
 
-/** 当前 modelLabel 与列表项是否同一模型（label 可能是展示名或 provider/id，可能带 :thinking 后缀）。 */
-function isSameModel(label: string, model: PiModelOption): boolean {
-  if (!label || label === "pi") return false;
-  const key = `${model.provider}/${model.modelId}`;
-  const base = label.split(":")[0]?.trim() ?? label;
-  return base === key || base === model.label || label === key || label === model.label;
-}
-
 /** 输入栏模型下拉：打开时拉取凭据可用模型，选中即切换（无会话则写默认模型）。 */
 const ModelMenu = memo(function ModelMenu({
   label,
@@ -423,71 +417,60 @@ const ModelMenu = memo(function ModelMenu({
   modelId: string | null;
 }) {
   const t = useT();
-  const { refreshModelState, refreshContextUsage } = useSessionMeta();
+  const { processAlive, refreshModelState, refreshContextUsage } = useSessionMeta();
   const { showToast } = useUiStore();
   const [models, setModels] = useState<PiModelOption[]>([]);
+  const [modelHint, setModelHint] = useState("");
   const [loading, setLoading] = useState(false);
 
+  const catalogSeq = useRef(0);
   const refreshModels = useCallback(() => {
+    const seq = ++catalogSeq.current;
     setLoading(true);
     // force：切换凭据后绕过会话快照/网关缓存；严格按激活 provider 过滤，禁止回退全量
     Promise.all([sessionService.getModels({ force: true }), authService.list()])
       .then(([list, auth]) => {
-        const active = auth?.activeProvider ?? null;
-        setModels(active ? list.filter((m) => m.provider === active) : list);
+        if (seq !== catalogSeq.current || !auth) return;
+        setModelHint("");
+        const active = auth.activeProvider;
+        const filtered = active ? list.filter((m) => m.provider === active) : list;
+        setModels(filtered);
+        if (!processAlive) void refreshModelState({ catalog: filtered });
       })
-      .catch(() => setModels([]))
-      .finally(() => setLoading(false));
-  }, []);
+      .catch((error: unknown) => {
+        if (seq !== catalogSeq.current) return;
+        setModels([]);
+        setModelHint(error instanceof Error ? error.message : "");
+      })
+      .finally(() => {
+        if (seq === catalogSeq.current) setLoading(false);
+      });
+  }, [processAlive, refreshModelState]);
 
   const applyModel = useCallback(
     async (model: PiModelOption) => {
       try {
         const next = await sessionService.setModel(model.provider, model.modelId);
-        await refreshModelState();
+        await refreshModelState({ catalog: models });
         void refreshContextUsage();
         if (next.sessionApplied === false) {
-          showToast(t("session.model.savedDefault", { label: next.label }));
+          showToast(t("session.model.savedDefault", { label: modelDisplayLabel(model) }));
         } else {
-          showToast(t("session.model.switched", { label: next.label }));
+          showToast(t("session.model.switched", { label: modelDisplayLabel(model) }));
         }
       } catch (err) {
         showToast(err instanceof Error ? err.message : t("session.model.switchFailed"));
       }
     },
-    [refreshModelState, refreshContextUsage, showToast, t],
+    [models, refreshModelState, refreshContextUsage, showToast, t],
   );
 
-  // 列表已有模型时，后台刷新（loading 翻转）不该重建上百个条目与图标
-  const menuState: "ready" | "loading" | "empty" =
-    models.length > 0 ? "ready" : loading ? "loading" : "empty";
-
-  const items: MenuItem[] = useMemo(() => {
-    if (menuState !== "ready") {
-      const isLoading = menuState === "loading";
-      return [
-        {
-          key: isLoading ? "__loading" : "__empty",
-          label: t(isLoading ? "session.model.loading" : "session.model.empty"),
-          disabled: true,
-        },
-      ];
-    }
-    return models.map((model) => {
-      const key = `${model.provider}/${model.modelId}`;
-      return {
-        key,
-        label: model.label,
-        icon: <AiModelIcon provider={model.provider} modelId={model.modelId} size={16} />,
-        selected: isSameModel(label, model),
-        hint: isSameModel(label, model) ? t("session.model.current") : undefined,
-        onSelect: () => void applyModel(model),
-      };
-    });
-  }, [menuState, models, label, applyModel, t]);
+  const currentModel = models.find(
+    (model) => model.provider === provider && model.modelId === modelId,
+  );
 
   return (
-    <Menu
+    <Popover
       direction="top"
       align="right"
       trigger={({ onClick, open }) => (
@@ -504,12 +487,23 @@ const ModelMenu = memo(function ModelMenu({
             <AiModelIcon provider={provider} modelId={modelId} size={16} />
           ) : null}
           <span className={styles.modelLabel}>
-            {displayModelLabel(label) || t("session.model.select")}
+            {currentModel
+              ? modelDisplayLabel(currentModel, displayModelLabel(label))
+              : displayModelLabel(label) || t("session.model.select")}
           </span>
           <GlideChevron size={14} />
         </button>
       )}
-      items={items}
-    />
+    >
+      {(close) => (
+        <ModelPicker
+          models={models}
+          selectedIdentity={modelIdentity(provider, modelId)}
+          close={close}
+          empty={loading ? t("session.model.loading") : modelHint || t("session.model.empty")}
+          onSelect={applyModel}
+        />
+      )}
+    </Popover>
   );
 });

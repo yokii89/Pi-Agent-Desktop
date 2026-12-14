@@ -10,7 +10,8 @@ import {
   searchHistory,
 } from "./historySearch";
 
-function assertSender(event: IpcMainInvokeEvent): void {
+/** 历史查询与恢复都只允许桌面主窗口的顶层文档。 */
+export function assertHistorySender(event: IpcMainInvokeEvent): void {
   const window = getMainWindow();
   if (
     !window ||
@@ -33,7 +34,7 @@ export function registerHistorySearchIpc(): void {
     SESSION_IPC.searchHistory,
     (event, raw: unknown): Promise<IpcResult<HistorySearchResult>> =>
       envelopeAsync(async () => {
-        assertSender(event);
+        assertHistorySender(event);
         const request = requireHistorySearchRequest(raw);
         searches.get(event.sender)?.abort();
         const controller = new AbortController();
@@ -55,7 +56,7 @@ export function registerHistorySearchIpc(): void {
     SESSION_IPC.locateHistoryMessage,
     (event, raw: unknown): Promise<IpcResult<HistoryMessageLocation | null>> =>
       envelopeAsync(async () => {
-        assertSender(event);
+        assertHistorySender(event);
         lookups.get(event.sender)?.abort();
         const controller = new AbortController();
         lookups.set(event.sender, controller);
@@ -73,7 +74,7 @@ export function registerHistorySearchIpc(): void {
     SESSION_IPC.cancelHistorySearch,
     (event): Promise<IpcResult<null>> =>
       envelopeAsync(async () => {
-        assertSender(event);
+        assertHistorySender(event);
         cancel(searches, event.sender);
         return null;
       }),
@@ -82,7 +83,7 @@ export function registerHistorySearchIpc(): void {
     SESSION_IPC.cancelHistoryLocate,
     (event): Promise<IpcResult<null>> =>
       envelopeAsync(async () => {
-        assertSender(event);
+        assertHistorySender(event);
         cancel(lookups, event.sender);
         return null;
       }),

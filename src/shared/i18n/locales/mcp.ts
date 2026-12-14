@@ -197,6 +197,18 @@ export const mcpMessages = defineMessages({
     "zh-CN": "streamable HTTP（远程）",
     "en-US": "streamable HTTP (remote)",
   },
+  "mcp.commandExample": {
+    "zh-CN":
+      'Windows 上，pi 1.8 起会将整个命令字段视为可执行文件路径。路径可以含空格。示例："command": "npx", "args": ["-y", "example-server"]。参数栏每行填一个参数。',
+    "en-US":
+      'On Windows, pi 1.8+ treats the entire command field as an executable path. Spaces in paths are fine. Example: "command": "npx", "args": ["-y", "example-server"]. Enter one argument per line.',
+  },
+  "mcp.edit.commandWarning": {
+    "zh-CN": "命令中可能包含参数，请检查。",
+    "en-US": "Check for arguments in the command field.",
+  },
+  "mcp.edit.keepCommand": { "zh-CN": "按原样保存", "en-US": "Save as entered" },
+  "mcp.edit.reviewCommand": { "zh-CN": "返回修改", "en-US": "Back to edit" },
   "mcp.edit.command": { "zh-CN": "命令", "en-US": "Command" },
   "mcp.edit.commandPlaceholder": { "zh-CN": "如 npx", "en-US": "e.g. npx" },
   "mcp.edit.args": { "zh-CN": "参数", "en-US": "Arguments" },

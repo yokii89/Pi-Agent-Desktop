@@ -10,6 +10,8 @@ export interface SessionHeader {
   type: "session";
   id: string;
   timestamp: string;
+  /** pi --fork 生成的新头指向原会话。 */
+  parentSession?: string;
   /** 会话工作目录；pi v3 起 JSONL 头部携带，旧文件可能缺失。 */
   cwd?: string;
 }

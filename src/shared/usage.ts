@@ -1,14 +1,22 @@
 /**
  * 用量统计共享契约（设置页「用量统计」面板）。
- * 数据源是 pi 原生会话 JSONL 的 assistant 消息 usage（PiDesk 不自建会话存储），
- * 主进程扫描聚合后返回结构化报表，渲染层只消费结果。
- * 口径：只累计 assistant 消息 usage；磁盘上独立的 type:"usage" 条目（工具内嵌
- * LLM 用量）不计入；成本独立求和，全 0 / 缺失由显示层降级为「—」。
- * 项目维度按会话文件的 cwd 归属（JSONL 头部，pi v3+）；「全部」档的热力图
- * 用 granularity:"day" 覆盖取全年按天分桶，色阶口径为当日 output。
+ * 数据源是 pi 原生会话 JSONL；默认统计 assistant 消息，可切换为所有含用量的原始记录。
+ * 统计不重建分支活动历史，按已扫描 JSONL 条目逐条累计。
  */
 
 import type { PiUsage } from "./ipc";
+
+/** 用量统计口径。assistant 是原有默认口径，all 包含所有带 usage 的 JSONL 原始记录。 */
+export type UsageScope = "assistant" | "all";
+
+/** JSONL 中用量记录的来源类别；任意未知 usage.kind 会归入 other_usage。 */
+export type UsageSource =
+  | "assistant"
+  | "tool"
+  | "cache_warm"
+  | "other_usage"
+  | "compaction"
+  | "branch_summary";
 
 /** IPC channel 常量（AGENTS.md 命名 `pidesk:<域>:<动作>`）。 */
 export const USAGE_IPC = {
@@ -18,8 +26,10 @@ export const USAGE_IPC = {
 
 /** 查询入参。 */
 export interface UsageQuery {
-  /** 只统计该时刻（Unix ms）之后的 assistant 消息；null/缺省 = 全部历史。 */
+  /** 只统计该时刻（Unix ms）之后的记录；null/缺省 = 全部历史。 */
   since?: number | null;
+  /** 统计范围；缺省保留原 assistant 消息口径。 */
+  scope?: UsageScope;
   /**
    * 只统计归属键匹配的项目（见 resolveUsageProject）；null/缺省 = 全部项目。
    * 过滤发生在文件级：整个会话文件（即整段会话）归属一个项目。
@@ -45,7 +55,9 @@ export interface UsageTotals extends UsageTokenTotals {
   cost: number;
   /** 有用量消息的会话文件数。 */
   sessions: number;
-  /** 计入统计的 assistant 消息数。 */
+  /** 选定范围内实际计入的原始用量记录数。 */
+  records: number;
+  /** assistant 消息中含用量的记录数；全部来源口径下仍保留此计数。 */
   assistantMessages: number;
 }
 
@@ -57,6 +69,8 @@ export interface UsageDaySlice extends UsageTokenTotals {
    */
   key: string;
   cost: number;
+  /** 助手消息的 output 子集；总 output 可能还包含工具与摘要记录。 */
+  assistantOutput: number;
   /** 该桶内有用量消息的会话文件数（同一会话跨天会在多个桶各计一次）。 */
   sessions: number;
 }
@@ -108,14 +122,25 @@ export interface UsageProjectDaySlice extends UsageTokenTotals {
 export interface UsageModelSlice extends UsageTokenTotals {
   provider: string;
   modelId: string;
+  /** 没有完整 provider/model 归属的记录集中为独立未知模型，不与字面同名模型合并。 */
+  unknownModel: boolean;
   cost: number;
   /** 该模型出现过的会话文件数。 */
   sessions: number;
 }
 
+/** 按来源聚合的原始记录明细。 */
+export interface UsageSourceSlice extends UsageTokenTotals {
+  source: UsageSource;
+  cost: number;
+  records: number;
+}
+
 /** 用量报表（query 响应）。 */
 export interface UsageReport {
   generatedAt: number;
+  /** 实际统计口径；旧调用缺省为 assistant。 */
+  scope: UsageScope;
   /** 查询起点（Unix ms）；null = 全部历史。 */
   since: number | null;
   /** byDay 桶的实际粒度（渲染层补零桶与横轴标签都要用）。 */
@@ -127,8 +152,10 @@ export interface UsageReport {
   byProject: UsageProjectSlice[];
   /** 项目 × 桶交叉用量（按桶键、项目键升序）；仅含有数据的组合。 */
   byProjectDay: UsageProjectDaySlice[];
-  /** 按 totalTokens 降序。 */
+  /** 按 totalTokens 降序。未知模型始终是独立行。 */
   byModel: UsageModelSlice[];
+  /** 来源统计；原始记录在来源间互斥，只出现一次。 */
+  bySource: UsageSourceSlice[];
 }
 
 // ---------------------------------------------------------------------------

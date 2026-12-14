@@ -13,15 +13,16 @@ import type { SessionStartReason } from "../../shared/contribution";
 import { t } from "../../shared/i18n";
 import type {
   PiAgentEvent,
-  PiContextBreakdownSlice,
-  PiContextUsage,
   PiImageContent,
   PiModelInputModality,
+  PiModelOption,
   PiQueuedMessages,
+  PiSessionStats,
   PiSlashCommand,
   PromptDisposition,
   QueueIntent,
   SessionId,
+  SessionRecoverySource,
   SessionSummary,
 } from "../../shared/ipc";
 import { isThinkingLevelId } from "../../shared/ipc";
@@ -45,8 +46,17 @@ import {
   type ComposerDraftHandle,
   composerDraftKey,
 } from "./composerDrafts";
-import { getComposerThinkingLevel, useComposerStore } from "./composerStore";
+import {
+  getComposerThinkingLevel,
+  THINKING_FALLBACK_LEVELS,
+  useComposerStore,
+} from "./composerStore";
 import { createContextUsageRefresh } from "./contextUsageRefresh";
+import {
+  type ModelRefreshOptions,
+  resolveModelThinking,
+  shouldRefreshLoadedModel,
+} from "./modelThinking";
 import { isModeTransitioning } from "./modeTransitionBarrier";
 import { useProjectStore } from "./projectStore";
 import {
@@ -151,12 +161,8 @@ interface SessionMetaValue {
   modelId: string | null;
   /** 当前模型输入模态（null = 未知，不拦附图）。 */
   modelInput: PiModelInputModality[] | null;
-  /** active 桶上下文用量；null = 尚未拉取或会话未启动。 */
-  contextUsage: PiContextUsage | null;
-  /** active 桶分类占比（估算相对值）。 */
-  contextBreakdown: PiContextBreakdownSlice[] | null;
-  /** active 桶残差占比（>40 注明含系统提示与工具定义）。 */
-  contextOtherPercent: number | null;
+  /** 当前会话累计用量与上下文估算。 */
+  sessionStats: PiSessionStats | null;
   /** active 桶模型窗口（stats 未返回时的分母兜底）。 */
   contextWindow: number | null;
   /** active 桶自动压缩开关。 */
@@ -223,13 +229,16 @@ interface SessionMetaValue {
   addSnapshot: (snapshot: { base64: string; url: string }) => void;
   /** 恢复 / 切换历史会话（setActive + 读盘展示；无进程不 spawn，发送才拉起）。 */
   openSessionFile: (file: string, cwd?: string) => Promise<void>;
+  /** 原目录缺失时仍可阅读，用户选择目标项目后才能继续。 */
+  recoverySource: SessionRecoverySource | null;
+  recoverToProject: (projectId: string, projectDir: string) => Promise<void>;
   /** 侧栏历史重扫（定时任务派发新会话等主进程侧落盘变化的外部刷新入口）。 */
   refreshSidebarSessions: () => Promise<void>;
   /** 运行时 SessionId → JSONL 路径（桌面通知点击回跳，docs/design/24）。 */
   getSessionFileById: (sessionId: string) => string | null;
   /** JSONL 路径 → 运行时 SessionId（后台进程归属查询用）。 */
   getSessionIdForFile: (file: string) => SessionId | null;
-  refreshModelState: () => Promise<void>;
+  refreshModelState: (options?: ModelRefreshOptions) => Promise<void>;
   /** 立即拉取上下文用量；消息完成另走合并调度，不轮询流式增量。 */
   refreshContextUsage: (sessionId?: SessionId) => Promise<void>;
 }
@@ -419,7 +428,8 @@ export function pickClaimedFile(
 
 /** 会话状态（多实例并行 + 单 active，docs/多会话并行架构方案 Phase B）。 */
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const { currentProject } = useProjectStore();
+  const { currentProject, selectProject, readSelectedProjectId, revealProjectFolders } =
+    useProjectStore();
   const { page, navigate, showToast } = useUiStore();
   const { syncThinkingState, drafts } = useComposerStore();
   const [bucketsState, dispatchBuckets] = useReducer(bucketsReducer, undefined, createBucketsState);
@@ -459,6 +469,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   activeKeyRef.current = bucketsState.activeKey;
   const activeIntentRef = useRef(0);
   const [navigationRevision, setNavigationRevision] = useState(0);
+  const [recoverySource, setRecoverySource] = useState<SessionRecoverySource | null>(null);
   const readNavigationRevision = useCallback(() => activeIntentRef.current, []);
   /** 待用新会话 id（docs/design/44 A2）：点击"新建会话"即对它预热，发送时消费。 */
   const pendingNewChatRef = useRef<{ cwd: string | null; id: SessionId } | null>(null);
@@ -523,6 +534,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const bindActive = useCallback((id: SessionId | null) => {
     activeIntentRef.current += 1;
     setNavigationRevision(activeIntentRef.current);
+    setRecoverySource(null);
     sessionService.bindActiveSession(id);
     activeKeyRef.current = id;
   }, []);
@@ -750,19 +762,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   /** 模型状态请求序号：冷启动「补发档位 → 再刷新」与切会话并发时只认最后一次。 */
   const modelStateSeqRef = useRef(0);
 
-  const refreshModelState = useCallback(async (): Promise<void> => {
-    const seq = ++modelStateSeqRef.current;
-    const id = activeKeyRef.current;
-    const state = id
-      ? await sessionService.getModelState(id)
-      : await sessionService.getModelState();
-    if (seq !== modelStateSeqRef.current) return;
-    if (state?.modelLabel) {
-      setModelLabel(state.modelLabel);
-      setModelProvider(state.modelProvider);
-      setModelId(state.modelId);
-      setModelInput(state.modelInput ?? null);
-      if (id) {
+  const modelCatalog = useRef<readonly PiModelOption[]>([]);
+  const loadedModels = useRef(new Map<SessionId, string>());
+  const refreshModelState = useCallback(
+    async (options?: ModelRefreshOptions): Promise<void> => {
+      const seq = ++modelStateSeqRef.current;
+      const id = activeKeyRef.current;
+      const stale = () => seq !== modelStateSeqRef.current || id !== activeKeyRef.current;
+      const state = id ? await sessionService.getModelState(id) : null;
+      if (stale()) return;
+      const info = state?.modelLabel ? null : await piService.info();
+      if (stale() || (!state?.modelLabel && !info)) return;
+      if (info) setPiReady(info.version !== null);
+      const provider = state?.modelProvider ?? info?.provider ?? null;
+      const model = state?.modelId ?? info?.model ?? null;
+      const prefix = provider ? `${provider}/` : "";
+      const suffix = info?.thinkingLevel ? `:${info.thinkingLevel}` : "";
+      setModelLabel(state?.modelLabel ?? (model ? `${prefix}${model}${suffix}` : "pi"));
+      setModelProvider(provider);
+      setModelId(model);
+      setModelInput(state?.modelInput ?? null);
+      if (id && state) {
         setState((prev) =>
           patchBucket(prev, id, {
             contextWindow: state.contextWindow ?? null,
@@ -770,23 +790,31 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           }),
         );
       }
-      // 只在拿到真实能力时回填档位：空数组 = 无存活会话 / 旧版 pi，保留本地偏好
-      if (state.availableThinkingLevels.length > 0) {
-        syncThinkingState(state.thinkingLevel, state.availableThinkingLevels);
+      if (options?.catalog) modelCatalog.current = options.catalog;
+      const current = (item: PiModelOption) => item.provider === provider && item.modelId === model;
+      let option = modelCatalog.current.find(current);
+      if (
+        options?.probe &&
+        provider &&
+        model &&
+        !state?.availableThinkingLevels.length &&
+        !option?.availableThinkingLevels?.length
+      ) {
+        const list = await sessionService.getModels({ sessionId: id ?? undefined }).catch(() => []);
+        if (stale()) return;
+        modelCatalog.current = list;
+        option = list.find(current);
       }
-      return;
-    }
-    const info = await piService.info();
-    if (seq !== modelStateSeqRef.current || !info) return;
-    setPiReady(info.version !== null);
-    if (info.model) {
-      const prefix = info.provider ? `${info.provider}/` : "";
-      const suffix = info.thinkingLevel ? `:${info.thinkingLevel}` : "";
-      setModelLabel(`${prefix}${info.model}${suffix}`);
-      setModelProvider(info.provider);
-      setModelId(info.model);
-    }
-  }, [setState, syncThinkingState]);
+      const { level, levels } = resolveModelThinking(
+        state,
+        option,
+        getComposerThinkingLevel(),
+        THINKING_FALLBACK_LEVELS,
+      );
+      syncThinkingState(level, levels);
+    },
+    [setState, syncThinkingState],
+  );
 
   const contextUsageRefresh = useMemo(
     () =>
@@ -795,9 +823,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           const bucket = prev.buckets.get(id);
           if (!bucket) return prev;
           return patchBucket(prev, id, {
-            contextUsage: stats.contextUsage ?? null,
-            contextBreakdown: stats.breakdown ?? null,
-            contextOtherPercent: stats.otherPercent ?? null,
+            sessionStats: stats,
             contextWindow: stats.contextUsage?.contextWindow ?? bucket.contextWindow,
           });
         });
@@ -972,12 +998,31 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     const applySideEffects = (sessionId: SessionId, event: PiAgentEvent): void => {
       const { type } = event;
-      if (
-        type === "message_end" &&
-        event.message.role === "assistant" &&
-        event.message.stopReason
-      ) {
-        lastStopReasonsRef.current.set(sessionId, event.message.stopReason);
+      if (type === "message_end" && event.message.role === "assistant") {
+        if (event.message.stopReason) {
+          lastStopReasonsRef.current.set(sessionId, event.message.stopReason);
+        }
+        if (sessionId === activeKeyRef.current) {
+          const shouldRefresh = shouldRefreshLoadedModel(
+            loadedModels.current,
+            sessionId,
+            event.message,
+          );
+          if (shouldRefresh) {
+            void sessionService
+              .getModels({ sessionId })
+              .then((models) => {
+                if (sessionId !== activeKeyRef.current) return;
+                if (models.length === 0) {
+                  loadedModels.current.delete(sessionId);
+                  return;
+                }
+                modelCatalog.current = models;
+                void refreshModelState({ catalog: models });
+              })
+              .catch(() => loadedModels.current.delete(sessionId));
+          }
+        }
       }
       setState((prev) => {
         let next = ensureBucket(prev, sessionId);
@@ -1111,6 +1156,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           restoreQueuedMessages(drafts.bind(composerDraftKey(sessionId, null)), recovered);
         }
         contextUsageRefresh.cancel(sessionId);
+        loadedModels.current.delete(sessionId);
         // 运行中进程消失 = 崩溃：侧栏按「未正常结束」标记（idle 后手动结束不打扰）
         const crashed = bucketsStateRef.current.buckets.get(sessionId)?.phase === "running";
         lastStopReasonsRef.current.delete(sessionId);
@@ -1139,9 +1185,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           if (file && !focused) setState((prev) => setAttention(prev, file, "error"));
         }
         notifySessionRuntimeContext(sessionId, { processAlive: false });
-        if (sessionId === activeKeyRef.current) {
-          // 仅 active 的 exit 影响输入栏就绪态（processAlive 已 false）
-        }
+        if (sessionId === activeKeyRef.current) void refreshModelState();
         void refreshSessions();
         return;
       }
@@ -1162,6 +1206,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     rematerializeSidebar,
     setState,
     refreshContextUsage,
+    refreshModelState,
     contextUsageRefresh,
     syncThinkingState,
     drafts,
@@ -1175,10 +1220,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [page, activeSessionFile, bucketsState.attentionFiles, setState]);
 
   useEffect(() => {
-    const id = bucketsState.activeKey;
     void refreshModelState();
-    void refreshContextUsage(id ?? undefined);
-  }, [refreshModelState, refreshContextUsage, bucketsState.activeKey]);
+  }, [refreshModelState]);
+
+  // 冷会话可能在首次打开后才由预热进程就绪。
+  useEffect(() => {
+    if (processAlive && bucketsState.activeKey) void refreshContextUsage(bucketsState.activeKey);
+  }, [refreshContextUsage, bucketsState.activeKey, processAlive]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1202,6 +1250,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (id) {
         const bucket = st.buckets.get(id);
         if (bucket?.processAlive) return id;
+        if (recoverySource && bucket?.sessionFile === recoverySource.file) return null;
         const started = await startBucket(id, {
           sessionFile: bucket?.sessionFile ?? undefined,
           cwd: bucket?.cwd ?? cwdRef.current,
@@ -1215,7 +1264,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const started = await startBucket(newId, { cwd: cwdRef.current, makeActive: true, reason });
       return started;
     },
-    [startBucket],
+    [recoverySource, startBucket],
   );
 
   /**
@@ -1608,6 +1657,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       let targetId = activeKeyRef.current;
       const cwdAtSend = cwdRef.current ?? null;
       const sourceBucket = targetId ? bucketsStateRef.current.buckets.get(targetId) : undefined;
+      if (recoverySource && sourceBucket?.sessionFile === recoverySource.file) return null;
       const sourceKey = composerDraftKey(targetId, cwdRef.current ?? null, sourceBucket?.phase);
       const sourceDraft = drafts.bind(sourceKey);
       const fromHome = targetId === null || sourceBucket?.phase === "empty";
@@ -1840,6 +1890,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       discardPendingSend,
       drafts,
       dropPendingSummary,
+      recoverySource,
       refreshModelState,
       scheduleClaim,
       setState,
@@ -2150,8 +2201,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    */
   const openBucketByFileRef = useRef(new Map<string, { bucketId: SessionId; switchId: number }>());
 
+  const checkColdHistory = useCallback((sessionId: SessionId, file: string, cwd: string | null) => {
+    const revision = activeIntentRef.current;
+    void sessionService
+      .checkRecovery(file)
+      .then((source) => {
+        if (revision !== activeIntentRef.current || activeKeyRef.current !== sessionId) return;
+        if (source) setRecoverySource(source);
+        // 无目标的 hint 仍会撤销上个项目的预热，不能让失效目录回退到家目录启动。
+        return prefetchService.notifyActive(
+          source ? { intent: "open" } : { sessionId, sessionFile: file, cwd, intent: "open" },
+        );
+      })
+      .catch(() => {});
+  }, []);
+
   const openSessionFile = useCallback(
-    async (file: string, cwd?: string): Promise<void> => {
+    async (file: string, cwd?: string, recoveredId?: SessionId): Promise<void> => {
       // 用户转向历史会话：待用新会话 id 作废（预热实例由主进程随 hint 变化清理，A3）
       pendingNewChatRef.current = null;
       // 乐观 pending 条目：只切 active，不 start/读盘（进程可能已在跑）
@@ -2175,9 +2241,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const st = bucketsStateRef.current;
       // 优先 fileIndex，其次 start 成功时缓存的 file→sessionId（reload 后 fileIndex 可能为空）
       const existingId =
-        st.fileIndex.get(file) ?? sessionIdByFileRef.current.get(file) ?? undefined;
+        recoveredId ?? st.fileIndex.get(file) ?? sessionIdByFileRef.current.get(file) ?? undefined;
       const existing = existingId ? st.buckets.get(existingId) : undefined;
       const hasLive =
+        Boolean(recoveredId) ||
         Boolean(existing?.processAlive) ||
         isFileProcessAlive(st, file) ||
         Boolean(existingId && st.buckets.get(existingId)?.processAlive);
@@ -2186,6 +2253,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setState((prev) => {
           let next = setActiveKey(prev, existingId);
           next = patchBucket(next, existingId, {
+            ...(recoveredId ? { processAlive: true, phase: "idle" as const } : {}),
             sessionFile: file,
             cwd: cwd ?? next.buckets.get(existingId)?.cwd ?? null,
           });
@@ -2257,14 +2325,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           sessionFile: file,
           processAlive: false,
         });
-        void prefetchService
-          .notifyActive({
-            sessionId: openId,
-            sessionFile: file,
-            cwd: cwd ?? existing?.cwd ?? null,
-            intent: "open",
-          })
-          .catch(() => {});
+        checkColdHistory(openId, file, cwd ?? existing?.cwd ?? null);
         setSwitchingToFile(null);
         navigate("session");
         void refreshModelState();
@@ -2297,16 +2358,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // 冷打开不再 spawn：modelLabel 刷新显式补上（现状挂在 startPromise 里，§3.1），
       // 冷目标走 getModelState 的 A5 回退展示 pi 配置默认模型
       void refreshModelState();
-      // docs/design/44 A1：首开冷会话即触发预热（零 spawn 展示历史，pi 在发送前就位）；
-      // 上面的"二次打开"分支与热分支各自已有同款通知
-      void prefetchService
-        .notifyActive({
-          sessionId: openId,
-          sessionFile: file,
-          cwd: cwd ?? null,
-          intent: "open",
-        })
-        .catch(() => {});
+      checkColdHistory(openId, file, cwd ?? null);
 
       const startedAt = allSessionsRef.current.find((s) => s.file === file)?.startedAt;
 
@@ -2348,7 +2400,49 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         void refreshSessions();
       }
     },
-    [bindActive, navigate, refreshModelState, refreshSessions, rematerializeSidebar, setState],
+    [
+      bindActive,
+      checkColdHistory,
+      navigate,
+      refreshModelState,
+      refreshSessions,
+      rematerializeSidebar,
+      setState,
+    ],
+  );
+
+  const recoverToProject = useCallback(
+    async (projectId: string, projectDir: string) => {
+      const revision = activeIntentRef.current;
+      const originProject = readSelectedProjectId();
+      if (!recoverySource || recoverySource.file !== activeSessionFile) return;
+      const branch = await sessionService.recover({
+        source: recoverySource,
+        projectId,
+        projectDir,
+      });
+      sessionIdByFileRef.current.set(branch.file, branch.runtimeId);
+      void loadSessions();
+      // 已确认的分支可在后台完成，但迟到的结果不得覆盖另一场导航。
+      if (
+        revision !== activeIntentRef.current ||
+        originProject !== readSelectedProjectId() ||
+        pageRef.current !== "session"
+      )
+        return;
+      selectProject(branch.projectId);
+      revealProjectFolders([branch.projectId]);
+      await openSessionFile(branch.file, branch.cwd, branch.runtimeId);
+    },
+    [
+      activeSessionFile,
+      loadSessions,
+      openSessionFile,
+      readSelectedProjectId,
+      recoverySource,
+      revealProjectFolders,
+      selectProject,
+    ],
   );
 
   // 读 ref 而非 bucketsState：buckets 每帧都是新 Map，作为依赖会让 meta context
@@ -2388,11 +2482,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       modelProvider,
       modelId,
       modelInput,
-      contextUsage: activeBucket?.contextUsage ?? null,
-      contextBreakdown: activeBucket?.contextBreakdown ?? null,
-      contextOtherPercent: activeBucket?.contextOtherPercent ?? null,
+      sessionStats: activeBucket?.sessionStats ?? null,
       contextWindow:
-        activeBucket?.contextWindow ?? activeBucket?.contextUsage?.contextWindow ?? null,
+        activeBucket?.contextWindow ??
+        activeBucket?.sessionStats?.contextUsage?.contextWindow ??
+        null,
       autoCompactionEnabled: activeBucket?.autoCompactionEnabled === true,
       piReady,
       sessionWorkingDir,
@@ -2419,6 +2513,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       readUserHistory,
       addSnapshot,
       openSessionFile,
+      recoverySource: processAlive ? null : recoverySource,
+      recoverToProject,
       refreshSidebarSessions: refreshSessions,
       getSessionFileById,
       getSessionIdForFile,
@@ -2447,9 +2543,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       modelProvider,
       modelId,
       modelInput,
-      activeBucket?.contextUsage,
-      activeBucket?.contextBreakdown,
-      activeBucket?.contextOtherPercent,
+      activeBucket?.sessionStats,
       activeBucket?.contextWindow,
       activeBucket?.autoCompactionEnabled,
       piReady,
@@ -2477,6 +2571,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       readUserHistory,
       addSnapshot,
       openSessionFile,
+      recoverySource,
+      recoverToProject,
       getSessionFileById,
       getSessionIdForFile,
       refreshModelState,

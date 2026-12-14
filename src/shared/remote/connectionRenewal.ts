@@ -18,11 +18,16 @@ export class ConnectionRenewal {
   private expiry: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private pending: string | null = null;
+  private acquiring = false;
   private deadline = 0;
   constructor(
     private readonly options: RenewalOptions,
     private principal: Principal,
   ) {}
+  /** Timers can be suspended on mobile, so check the negotiated deadline on resume. */
+  get valid(): boolean {
+    return !this.stopped && this.options.now() < this.deadline;
+  }
   start(accountExpiresAt: unknown): void {
     if (this.stopped) return;
     this.deadline = Math.min(
@@ -40,8 +45,15 @@ export class ConnectionRenewal {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.renew(), delay);
   }
+  /** On older relays an in-band renewal is also a bounded liveness check. */
+  checkNow(): void {
+    if (this.stopped || this.pending || this.acquiring) return;
+    if (this.timer) clearTimeout(this.timer);
+    void this.renew();
+  }
   private async renew(): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.pending || this.acquiring) return;
+    this.acquiring = true;
     try {
       const credentials = await this.options.credentials();
       if (this.stopped) return;
@@ -54,8 +66,11 @@ export class ConnectionRenewal {
         ...credentials,
       });
     } catch {
+      this.pending = null;
       if (!this.stopped && this.options.now() + 5_000 < this.deadline) this.schedule(5_000);
       else if (!this.stopped) this.options.close();
+    } finally {
+      this.acquiring = false;
     }
   }
   accept(frame: Record<string, unknown>): void {

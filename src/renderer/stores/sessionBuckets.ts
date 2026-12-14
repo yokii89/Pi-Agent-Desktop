@@ -4,9 +4,8 @@
  */
 import type {
   PiChatMessage,
-  PiContextBreakdownSlice,
-  PiContextUsage,
   PiQueuedMessages,
+  PiSessionStats,
   QueueIntent,
   SessionId,
 } from "../../shared/ipc";
@@ -54,12 +53,8 @@ export interface SessionBucket {
    * 只在 send 冷路径挂载，slash 预热等 ensureSession 不参与。
    */
   startPending: boolean;
-  /** 上下文用量（RPC get_session_stats）；null = 尚未拉取或不可得。 */
-  contextUsage: PiContextUsage | null;
-  /** 消息侧分类占比（估算相对值）。 */
-  contextBreakdown: PiContextBreakdownSlice[] | null;
-  /** 残差桶占比（>40 时 UI 注明含系统提示与工具定义）。 */
-  contextOtherPercent: number | null;
+  /** 同一次 RPC 的累计值和上下文估算，随会话独立刷新。 */
+  sessionStats: PiSessionStats | null;
   /** 模型上下文窗口（get_state）；stats 尚未返回时的分母兜底。 */
   contextWindow: number | null;
   /** pi 自动压缩开关（get_state）。 */
@@ -96,9 +91,7 @@ export function emptyBucket(
     switching: patch?.switching ?? false,
     switchId: patch?.switchId ?? 0,
     startPending: patch?.startPending ?? false,
-    contextUsage: patch?.contextUsage ?? null,
-    contextBreakdown: patch?.contextBreakdown ?? null,
-    contextOtherPercent: patch?.contextOtherPercent ?? null,
+    sessionStats: patch?.sessionStats ?? null,
     contextWindow: patch?.contextWindow ?? null,
     autoCompactionEnabled: patch?.autoCompactionEnabled ?? false,
     queue: patch?.queue ?? { steering: [], followUp: [] },

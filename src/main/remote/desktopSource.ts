@@ -1,16 +1,23 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { SessionPushMessage } from "../../shared/ipc";
+import {
+  normalizeProjectFolders,
+  PROJECT_FOLDER_NAME_MAX_LENGTH,
+} from "../../shared/projectFolders";
 import { fail, type PromptImage, type RemoteInteractionAnswer } from "../../shared/remote";
 import {
   REMOTE_THINKING_LEVELS,
+  type RemoteProjectFolder,
   type RemoteSessionConfiguration,
 } from "../../shared/remote/business";
+import { createSessionRunSignalTracker } from "../../shared/sessionRunSignals";
 import { pendingUiRequests } from "../session/extensionUi";
 import { getPiAgentDir } from "../session/piInfo";
 import {
   abortSession,
   fetchSessionState,
+  getLiveSessionFile,
   hasSession,
   liveSessionIdForFile,
   promptSession,
@@ -49,6 +56,11 @@ const sessionRoot = () => path.join(getPiAgentDir(), "sessions");
 const sessionDirectory = (cwd: string) => path.join(sessionRoot(), encodeCwdToSessionDir(cwd));
 const CONFIGURATION_CACHE_LIMIT = 512;
 const CONFIGURATION_TTL_MS = 30_000;
+
+function outcomeKey(file: string): string {
+  const resolved = path.resolve(file);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
 
 function awaitingReply(sessionId: string): boolean {
   return pendingUiRequests(sessionId).length > 0 || pendingInteractionViews(sessionId).length > 0;
@@ -107,6 +119,34 @@ export class DesktopReadOnlySource implements ReadOnlySource {
     { activity: string; revision: string }
   >();
   private configurationVersion = 0;
+  // An exit is delivered after the runtime registry has dropped the process.
+  private readonly runningFiles = new Map<string, string>();
+  private readonly failedFiles = new Set<string>();
+  private readonly observeRun = createSessionRunSignalTracker((runtimeId, signal) => {
+    const liveFile = signal.kind === "crashed" ? null : getLiveSessionFile(runtimeId);
+    const file = liveFile ?? this.runningFiles.get(runtimeId);
+    this.runningFiles.delete(runtimeId);
+    if (!file) return;
+    const key = outcomeKey(file);
+    this.failedFiles.delete(key);
+    if (signal.kind === "started") this.runningFiles.set(runtimeId, key);
+    if (signal.kind === "failed" || signal.kind === "crashed") {
+      this.failedFiles.add(key);
+      if (this.failedFiles.size > 512)
+        this.failedFiles.delete(this.failedFiles.keys().next().value as string);
+    }
+  }, "agent_settled");
+
+  private activity(
+    file: string,
+    runtimeId: string | null,
+    busy: boolean,
+  ): Pick<RemoteSession, "status" | "lastRunFailed"> {
+    if (runtimeId && awaitingReply(runtimeId)) return { status: "waiting" };
+    if (busy) return { status: "running" };
+    if (this.failedFiles.has(outcomeKey(file))) return { status: "idle", lastRunFailed: true };
+    return { status: "idle" };
+  }
 
   private configurationKey(
     runtimeId: string,
@@ -174,6 +214,9 @@ export class DesktopReadOnlySource implements ReadOnlySource {
   }
 
   observe(event: SessionPushMessage): boolean {
+    // A normal process shutdown is not a failed run.
+    if (event.type === "exit" && event.payload === 0) this.runningFiles.delete(event.sessionId);
+    this.observeRun(event);
     if (event.type === "exit" || event.type === "error") {
       this.invalidateConfiguration(event.sessionId);
       return true;
@@ -271,6 +314,13 @@ export class DesktopReadOnlySource implements ReadOnlySource {
       description: { "zh-CN": "", "en-US": "" },
     }));
   }
+  projectFolders(): RemoteProjectFolder[] {
+    const settings = getSettings();
+    return normalizeProjectFolders(settings.projectFolders, settings.projects).map((folder) => ({
+      ...folder,
+      name: sanitizeRemoteText(folder.name).slice(0, PROJECT_FOLDER_NAME_MAX_LENGTH),
+    }));
+  }
   sessions(projectIds: string[]): Promise<RemoteSession[]> {
     const selected = new Set(projectIds);
     const projects = getSettings().projects.filter((project) => selected.has(project.id));
@@ -326,12 +376,7 @@ export class DesktopReadOnlySource implements ReadOnlySource {
           id,
           projectId: project.id,
           title,
-          status:
-            liveId && awaitingReply(liveId)
-              ? "waiting"
-              : live?.state === "busy"
-                ? "running"
-                : "idle",
+          ...this.activity(s.file, liveId, live?.state === "busy"),
           updatedAt: s.updatedAt,
           preview: sanitizeRemoteText(s.latestUserMessage ?? "").slice(
             0,
@@ -367,12 +412,7 @@ export class DesktopReadOnlySource implements ReadOnlySource {
       result.push({
         ...session,
         ...configuration,
-        status:
-          awaitingReply(created.runtimeId)
-            ? "waiting"
-            : live?.state === "busy"
-              ? "running"
-              : "idle",
+        ...this.activity(created.file, created.runtimeId, live?.state === "busy"),
       });
     }
     const scanned = new Map(projects.map((project) => [project.id, project.dir]));

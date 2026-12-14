@@ -53,7 +53,18 @@ vi.mock("./piLauncher", () => ({
   resolvePiCommand: () => ({ file: process.execPath, args: ["-e", bag.script, bag.outFile] }),
 }));
 
-import { disposeSession, respondSessionUi, startSession } from "./piSession";
+import { SESSION_IPC, SESSION_UI_IPC } from "../../shared/ipc";
+import { fetchAvailableModelsOnce } from "./piModelList";
+import {
+  disposeSession,
+  fetchAvailableModels,
+  fetchSessionState,
+  reloadSessionConfig,
+  respondSessionUi,
+  setSessionModel,
+  startSession,
+} from "./piSession";
+import { markRuntimeReady } from "./runtimeCoordinator";
 
 /** 轮询等待（真定时器：子进程 IO 不受 fake timers 驱动）。 */
 async function waitFor<T>(read: () => T | null | undefined, timeoutMs = 8000): Promise<T> {
@@ -118,4 +129,78 @@ describe("extension_ui_request 端到端（docs/design/123）", () => {
 
     disposeSession(sessionId);
   }, 20000);
+});
+
+const diagnosticScript = String.raw`
+  const send = data => process.stdout.write(JSON.stringify(data) + '\n');
+  const warn = () => {
+    console.error('Warning: models.json error: Invalid models.json schema:\n  - contextWindow: Expected number\n\nFile: /test/models.json');
+    send({ type: 'extension_error', extensionPath: '/private/demo.ts', event: 'session_start', error: 'Oops\nstack' });
+    send({ type: 'entry_appended', debug: 'private' });
+  };
+  let saved = false;
+  const probe = process.argv.includes('--no-session');
+  if (!probe) warn();
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const { type, id, modelId } = JSON.parse(line);
+    if (modelId === 'quit') {
+      console.error('Error: fatal');
+      process.exitCode = 7;
+      process.stdin.destroy();
+      return;
+    }
+    if (type === 'new_session' || type === 'switch_session') {
+      warn();
+      saved = true;
+    }
+    const data = type === 'get_available_models' ? { models: [] } : saved ? { sessionFile: 'saved.jsonl' } : {};
+    send({ type: 'response', id, success: type !== 'set_model', error: 'denied', data });
+    if (probe) setTimeout(() => { warn(); process.stdin.destroy(); }, 5);
+  });
+`;
+
+describe("pi RPC 诊断", () => {
+  it("重载、切换时重复警告只发一次 notice，真实拒绝和非零退出仍生效", async () => {
+    const original = bag.script;
+    bag.script = diagnosticScript;
+    const id = await startSession({ cwd: dir });
+    const output = (channel: string) =>
+      bag.pushes
+        .filter((item) => item.channel === channel && item.message.sessionId === id)
+        .map((item) => item.message);
+    try {
+      await expect(fetchSessionState(id)).resolves.toEqual({});
+      markRuntimeReady(id);
+      for (let i = 0; i < 3; i++) {
+        if (i) await expect(reloadSessionConfig(id)).resolves.toEqual({ switched: true });
+        await expect(fetchAvailableModels(id)).rejects.toThrow(/contextWindow/);
+      }
+      await expect(setSessionModel(id, "test", "denied")).rejects.toThrow("denied");
+      const notices = output(SESSION_UI_IPC.output);
+      expect(notices).toHaveLength(2);
+      for (const message of notices) {
+        expect(message).toMatchObject({ type: "notice", payload: { level: "warning" } });
+      }
+      expect(JSON.stringify(notices)).not.toMatch(/private|stack/);
+      expect(output(SESSION_IPC.output)).toEqual([]);
+      await expect(setSessionModel(id, "test", "quit")).rejects.toThrow(/已退出/);
+      expect(output(SESSION_IPC.output)).toMatchObject([
+        { type: "error", payload: "Error: fatal" },
+        { type: "exit", payload: 7 },
+      ]);
+    } finally {
+      disposeSession(id);
+      bag.script = original;
+    }
+  }, 15000);
+
+  it("短连空列表等待迟到的 stderr 提示", async () => {
+    const original = bag.script;
+    bag.script = diagnosticScript;
+    try {
+      await expect(fetchAvailableModelsOnce()).rejects.toThrow(/contextWindow/);
+    } finally {
+      bag.script = original;
+    }
+  });
 });

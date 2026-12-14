@@ -36,6 +36,8 @@ export interface PushNotification {
 export type ClientSocketFrame =
   | { controlVersion: 2; type: "authenticate"; accessToken: string }
   | { controlVersion: 2; type: "ack"; deliverySequence: number }
+  | { controlVersion: 2; type: "app_state"; active: false }
+  | { controlVersion: 2; type: "app_state"; active: true; resumeId: string }
   | { controlVersion: 2; type: "task_notification"; notification: PushNotification }
   | {
       controlVersion: 2;
@@ -71,7 +73,13 @@ export type RelaySocketFrame =
       state: ReturnType<typeof parsePairingState>;
       deliverySequence: number;
     }
-  | { controlVersion: 2; type: "desktop_status"; online: boolean; deliverySequence: number }
+  | {
+      controlVersion: 2;
+      type: "desktop_status";
+      online: boolean;
+      deliverySequence: number;
+      resumeId?: string;
+    }
   | {
       controlVersion: 2;
       type: "route";
@@ -176,6 +184,16 @@ export function parseClientSocketFrame(raw: string, state: SocketParseState): Cl
     exact(value, ["controlVersion", "type", "deliverySequence"]);
     return { controlVersion: 2, type: "ack", deliverySequence: positive(value.deliverySequence) };
   }
+  if (value.type === "app_state") {
+    if (state.role !== "mobile") fail("FORBIDDEN");
+    if (value.active === true) {
+      exact(value, ["controlVersion", "type", "active", "resumeId"]);
+      return { controlVersion: 2, type: "app_state", active: true, resumeId: id(value.resumeId) };
+    }
+    exact(value, ["controlVersion", "type", "active"]);
+    if (value.active !== false) fail("INVALID_FRAME");
+    return { controlVersion: 2, type: "app_state", active: false };
+  }
   if (value.type === "task_notification") {
     if (state.role !== "desktop") fail("FORBIDDEN");
     exact(value, ["controlVersion", "type", "notification"]);
@@ -271,12 +289,20 @@ export function parseRelaySocketFrame(raw: string, role?: SocketRole): RelaySock
   }
   if (value.type === "desktop_status") {
     if (role === "desktop") fail("FORBIDDEN");
-    exact(value, ["controlVersion", "type", "online", "deliverySequence"]);
+    const resuming = Object.hasOwn(value, "resumeId");
+    exact(value, [
+      "controlVersion",
+      "type",
+      "online",
+      "deliverySequence",
+      ...(resuming ? ["resumeId"] : []),
+    ]);
     if (typeof value.online !== "boolean") fail("INVALID_FRAME");
     return {
       controlVersion: 2,
       type: "desktop_status",
       online: value.online,
+      ...(resuming ? { resumeId: id(value.resumeId) } : {}),
       deliverySequence: positive(value.deliverySequence),
     };
   }

@@ -385,7 +385,15 @@ export function McpServerCard({
       ) : report?.error ? (
         <div className={styles.errorLine}>
           <Warning size={16} weight="regular" />
-          <span>{report.error}</span>
+          <span data-selectable-text>{report.error}</span>
+        </div>
+      ) : null}
+      {!invalid &&
+      !config.url &&
+      config.command &&
+      (report?.state === "failed" || report?.error) ? (
+        <div className={styles.hintLine} data-selectable-text>
+          {t("mcp.commandExample")}
         </div>
       ) : null}
     </div>

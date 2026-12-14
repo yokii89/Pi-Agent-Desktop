@@ -90,6 +90,8 @@ import type {
   McpSessionCommandRequest,
   PiApiKeyProviderOption,
   PiAuthSnapshot,
+  PiCacheChange,
+  PiCacheSettings,
   PiChatMessage,
   PideskSettings,
   PiInfo,
@@ -116,12 +118,15 @@ import type {
   ProcStopAllResult,
   ProcStopResult,
   PromptDisposition,
+  RecoveredSession,
   SessionDisposeIdleResult,
   SessionExportRequest,
   SessionGetModelsRequest,
   SessionId,
   SessionPromptRequest,
   SessionPushMessage,
+  SessionRecoveryRequest,
+  SessionRecoverySource,
   SessionRenameRequest,
   SessionRenameResult,
   SessionSetModelRequest,
@@ -228,6 +233,10 @@ export interface PideskGlobalApi {
   };
   pi: {
     info(path?: string | null, options?: { refresh?: boolean }): Promise<IpcResult<PiInfo>>;
+    cache: {
+      get(): Promise<IpcResult<PiCacheSettings>>;
+      set(change: PiCacheChange): Promise<IpcResult<PiCacheSettings>>;
+    };
     shell: {
       get(): Promise<IpcResult<PiShellProbe>>;
       set(path: string | null): Promise<IpcResult<PiShellProbe>>;
@@ -285,6 +294,8 @@ export interface PideskGlobalApi {
     disposeIdle(sessionId: SessionId): Promise<IpcResult<SessionDisposeIdleResult>>;
     list(cwd: string): Promise<IpcResult<SessionSummary[]>>;
     listAll(): Promise<IpcResult<SessionSummary[]>>;
+    checkRecovery(file: string): Promise<IpcResult<SessionRecoverySource | null>>;
+    recover(request: SessionRecoveryRequest): Promise<IpcResult<RecoveredSession>>;
     searchHistory(request: HistorySearchRequest): Promise<IpcResult<HistorySearchResult>>;
     locateHistoryMessage(
       target: SessionMessageTarget,

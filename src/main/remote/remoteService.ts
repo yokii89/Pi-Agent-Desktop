@@ -37,6 +37,7 @@ import type {
 } from "../../shared/remoteDesktop";
 import { setRemoteViewing } from "../session/idleReclaim";
 import { subscribeSessionEvents, subscribeSessionUiEvents } from "../session/sessionEvents";
+import { subscribeProjectCatalog } from "../settings/projectCatalogEvents";
 import {
   clearRemoteEnrollmentDraft,
   loadRemoteEnrollment,
@@ -177,6 +178,7 @@ export class RemoteService {
     if (event.type !== "notice") this.scheduleEventTick();
   });
   private readonly unsubscribeViews = subscribeInteractionViews(() => this.scheduleEventTick());
+  private readonly unsubscribeProjects = subscribeProjectCatalog(() => this.scheduleEventTick());
   private observeNotificationOutcome(event: SessionPushMessage): void {
     const updates =
       event.type === "event" ? [event.payload] : event.type === "eventBatch" ? event.payload : [];
@@ -1146,6 +1148,7 @@ export class RemoteService {
     this.unsubscribe();
     this.unsubscribeUi();
     this.unsubscribeViews();
+    this.unsubscribeProjects();
     this.releaseViewing();
     if (this.eventTimer) clearTimeout(this.eventTimer);
   }

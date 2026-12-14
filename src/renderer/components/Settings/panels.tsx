@@ -1,5 +1,5 @@
 import { ArrowRight, ArrowsClockwise, CheckCircle, DownloadSimple } from "@phosphor-icons/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ACCENT_PRESETS } from "../../../shared/accentColor";
 import type { TranslateFn } from "../../../shared/i18n";
 import type {
@@ -26,6 +26,7 @@ import { Menu, type MenuItem } from "../ui/Menu";
 import { Segmented } from "../ui/Segmented";
 import { Toggle } from "../ui/Toggle";
 import { AccentSwatch } from "./AccentSwatch";
+import { PiCacheSection } from "./PiCacheSection";
 import { SettingRow, SettingsSection } from "./SettingRow";
 import styles from "./Settings.module.css";
 import type { SettingsSectionId } from "./SettingsNav";
@@ -73,6 +74,8 @@ function sourceLabel(t: TranslateFn, source: PiShellSource): string {
   switch (source) {
     case "settings":
       return t("settings.config.shell.source.settings");
+    case "git-on-path":
+      return t("settings.config.shell.source.gitOnPath");
     case "git-bash-default":
       return t("settings.config.shell.source.gitBashDefault");
     default:
@@ -82,7 +85,16 @@ function sourceLabel(t: TranslateFn, source: PiShellSource): string {
 
 function shellResolvedDescription(t: TranslateFn, probe: PiShellProbe | null): string {
   if (!probe) return t("settings.config.shell.resolved.loading");
+  if (probe.warnings.includes("missing-setting")) {
+    return t("settings.config.shell.resolved.invalid", { path: probe.shellPath ?? "" });
+  }
   if (probe.resolved) {
+    if (probe.warnings.includes("unverified")) {
+      return t("settings.config.shell.resolved.unverified", { path: probe.resolved.path });
+    }
+    if (probe.warnings.includes("wsl")) {
+      return t("settings.config.shell.resolved.wsl", { path: probe.resolved.path });
+    }
     return t("settings.config.shell.resolved.found", {
       path: probe.resolved.path,
       source: sourceLabel(t, probe.resolved.source),
@@ -189,28 +201,29 @@ export function ConfigPanel({ onNavigateSection }: ConfigPanelProps) {
   const [piPath, setPiPath] = useState<string | null>(null);
   const [piInfo, setPiInfo] = useState<PiInfo | null>(null);
   const [validating, setValidating] = useState(false);
+  const runtimeRequest = useRef(0);
   const [shellProbe, setShellProbe] = useState<PiShellProbe | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const request = ++runtimeRequest.current;
     void (async () => {
       const [settings, info, probe] = await Promise.all([
         settingsService.get(),
         piService.info(),
         piService.shell.get(),
       ]);
-      if (cancelled) return;
+      if (request !== runtimeRequest.current) return;
       if (settings) setPiPath(settings.piExecutablePath);
       setPiInfo(info);
       setShellProbe(probe);
       // 启动探测未写入时（如刚装好 pi 再打开设置），再自动补写一次
       if (!settings?.piExecutablePath && info?.executablePath) {
         await settingsService.set({ piExecutablePath: info.executablePath });
-        if (!cancelled) setPiPath(info.executablePath);
+        if (request === runtimeRequest.current) setPiPath(info.executablePath);
       }
     })();
     return () => {
-      cancelled = true;
+      runtimeRequest.current++;
     };
   }, []);
 
@@ -224,10 +237,14 @@ export function ConfigPanel({ onNavigateSection }: ConfigPanelProps) {
       showToast(t("settings.config.piPath.invalid"));
       return;
     }
+    const request = ++runtimeRequest.current;
     setPiPath(file);
+    setShellProbe(null);
     await settingsService.set({ piExecutablePath: file });
     showToast(t("settings.config.piPath.validated", { version: info.version }));
     setPiInfo(info);
+    const probe = await piService.shell.get();
+    if (request === runtimeRequest.current) setShellProbe(probe);
   };
 
   const piPathDescription = piPath
@@ -276,6 +293,7 @@ export function ConfigPanel({ onNavigateSection }: ConfigPanelProps) {
           }
         />
       </SettingsSection>
+      <PiCacheSection />
     </div>
   );
 }
@@ -337,6 +355,7 @@ export function EnvironmentPanel() {
       label: candidate.path,
       hint: [
         kindLabel(t, candidate.kind),
+        sourceLabel(t, candidate.source),
         candidate.version,
         candidate.firstOnPath ? t("settings.environment.firstOnPath") : null,
       ]
@@ -395,7 +414,7 @@ export function EnvironmentPanel() {
           control={
             <Menu
               trigger={({ onClick }) => (
-                <Button onClick={onClick} disabled={shellValidating}>
+                <Button onClick={onClick} disabled={shellValidating || !shellProbe}>
                   {shellValidating
                     ? t("settings.config.validating")
                     : t("settings.environment.select")}
@@ -475,8 +494,8 @@ function updateStatusText(t: TranslateFn, status: UpdateStatus): string {
       return t("settings.about.update.downloaded");
     case "error":
       return t("settings.about.update.error", { message: status.message });
-    default:
-      return t("settings.about.checkUpdates.description");
+    case "idle":
+      return "";
   }
 }
 
@@ -568,17 +587,9 @@ export function AboutPanel() {
             </span>
           }
         />
-        <SettingRow
-          label={t("settings.about.checkUpdates")}
-          description={
-            status.state === "available"
-              ? [t("settings.about.update.available", { version: status.version }), releaseDate]
-                  .filter(Boolean)
-                  .join(" · ")
-              : t("settings.about.checkUpdates.description")
-          }
-          control={
-            <div className={styles.updateControl}>
+        <div className={styles.updateRow}>
+          <div className={styles.updateSummary}>
+            {status.state !== "idle" && (
               <span
                 className={[
                   styles.updateStatus,
@@ -594,70 +605,70 @@ export function AboutPanel() {
                   <DownloadSimple size={16} weight="regular" />
                 ) : null}
                 {statusLabel}
+                {status.state === "available" && releaseDate ? ` · ${releaseDate}` : ""}
               </span>
-              {isDownloading && (
-                <div className={styles.updateProgressTrack} aria-hidden>
-                  <div
-                    className={styles.updateProgressBar}
-                    style={{
-                      width: `${Math.max(2, Math.min(100, status.state === "downloading" ? status.percent : 0))}%`,
-                    }}
-                  />
-                </div>
-              )}
-              {showDownload && (
-                <Button variant="primary" disabled={busy} onClick={runDownload}>
-                  {t("settings.about.update.download")}
-                </Button>
-              )}
-              {status.state === "available" && !status.canInstall && (
-                <Button onClick={openDownloads}>{t("settings.about.update.openDownloads")}</Button>
-              )}
-              {status.state === "downloaded" && (
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    void updateService.install().catch(() => {});
+            )}
+            {isDownloading && (
+              <div className={styles.updateProgressTrack} aria-hidden>
+                <div
+                  className={styles.updateProgressBar}
+                  style={{
+                    width: `${Math.max(2, Math.min(100, status.state === "downloading" ? status.percent : 0))}%`,
                   }}
-                >
-                  {t("settings.about.update.installNow")}
-                </Button>
-              )}
-              {(status.state === "idle" ||
-                status.state === "checking" ||
-                status.state === "not-available" ||
-                status.state === "available" ||
-                status.state === "error") && (
-                <AsyncActionButton
-                  disabled={busy || isChecking}
-                  loading={isChecking}
-                  loadingLabel={t("settings.about.update.checking")}
-                  successLabel={t("settings.about.update.checked")}
-                  icon={<ArrowsClockwise size={16} weight="regular" />}
-                  onAction={runCheck}
-                  onError={(error) =>
-                    showToast(
-                      t("settings.about.update.error", {
-                        message: error instanceof Error ? error.message : String(error),
-                      }),
-                    )
-                  }
-                >
-                  {t("settings.about.checkUpdates")}
-                </AsyncActionButton>
-              )}
-              {status.state === "error" && (
-                <Button onClick={openDownloads}>{t("settings.about.update.openDownloads")}</Button>
-              )}
-              {status.state === "available" && (
-                <Button onClick={openDownloads}>{t("settings.about.update.releaseNotes")}</Button>
-              )}
-              {status.state === "available" && !status.canInstall && (
-                <span className={styles.updateHint}>{t("settings.about.update.devHint")}</span>
-              )}
-            </div>
-          }
-        />
+                />
+              </div>
+            )}
+          </div>
+          <div className={styles.updateActions}>
+            {showDownload && (
+              <Button variant="primary" disabled={busy} onClick={runDownload}>
+                {t("settings.about.update.download")}
+              </Button>
+            )}
+            {status.state === "available" && !status.canInstall && (
+              <Button onClick={openDownloads}>{t("settings.about.update.openDownloads")}</Button>
+            )}
+            {status.state === "downloaded" && (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  void updateService.install().catch(() => {});
+                }}
+              >
+                {t("settings.about.update.installNow")}
+              </Button>
+            )}
+            {(status.state === "idle" ||
+              status.state === "checking" ||
+              status.state === "not-available" ||
+              status.state === "available" ||
+              status.state === "error") && (
+              <AsyncActionButton
+                disabled={busy || isChecking}
+                loading={isChecking}
+                loadingLabel={t("settings.about.update.checking")}
+                successLabel={t("settings.about.update.checked")}
+                icon={<ArrowsClockwise size={16} weight="regular" />}
+                onAction={runCheck}
+                onError={(error) =>
+                  showToast(
+                    t("settings.about.update.error", {
+                      message: error instanceof Error ? error.message : String(error),
+                    }),
+                  )
+                }
+              >
+                {t("settings.about.checkUpdates")}
+              </AsyncActionButton>
+            )}
+            {status.state === "error" && (
+              <Button onClick={openDownloads}>{t("settings.about.update.openDownloads")}</Button>
+            )}
+            {status.state === "available" && status.canInstall && (
+              <Button onClick={openDownloads}>{t("settings.about.update.releaseNotes")}</Button>
+            )}
+          </div>
+        </div>
       </SettingsSection>
       <SettingsSection title={t("settings.about.group.openSource")}>
         <SettingRow

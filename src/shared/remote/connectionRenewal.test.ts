@@ -53,6 +53,32 @@ describe("socket credential renewal", () => {
     f.renewal.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("coalesces resume checks while fetching credentials or waiting for the relay", async () => {
+    const f = fixture();
+    f.renewal.checkNow();
+    f.renewal.checkNow();
+    await vi.advanceTimersByTimeAsync(10);
+    f.renewal.checkNow();
+    expect(f.credentials).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledOnce();
+    f.renewal.accept({
+      renewalId: "renew-1",
+      principal: { ...principal(), accountId: owner },
+      accountExpiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(f.close).not.toHaveBeenCalled();
+    f.renewal.dispose();
+  });
+  it("checks wall time even when suspended timers have not fired", () => {
+    const f = fixture();
+    expect(f.renewal.valid).toBe(true);
+    vi.setSystemTime(Date.now() + 300_000);
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.renewal.valid).toBe(false);
+    f.renewal.dispose();
+  });
   it("rejects a different subject or generation in the acknowledgement", async () => {
     const f = fixture();
     await vi.advanceTimersByTimeAsync(240_000);

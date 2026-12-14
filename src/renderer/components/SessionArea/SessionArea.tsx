@@ -9,6 +9,7 @@ import { WidgetMountAbove, WidgetMountBelow } from "../ExtensionView/ExtensionVi
 import { HistoryMessageWindow } from "../HistorySearch/HistoryMessageWindow";
 import { QueueTray } from "./QueueTray";
 import styles from "./SessionArea.module.css";
+import { SessionRecovery } from "./SessionRecovery";
 import { SessionView } from "./SessionView";
 import { TaskInput } from "./TaskInput";
 import { WelcomeSplash } from "./WelcomeSplash";
@@ -21,7 +22,7 @@ import { WelcomeSplash } from "./WelcomeSplash";
  * 终端面板展开时输入区贴住面板边框（.inputFlush），收起时留一档窗口底距。
  */
 export function SessionArea() {
-  const { phase, activeSessionId } = useSessionMeta();
+  const { phase, activeSessionId, recoverySource, navigationRevision } = useSessionMeta();
   const { location, closeLocation } = useHistoryNavigation();
   const { currentProject } = useProjectStore();
   const draftKey = composerDraftKey(activeSessionId, currentProject?.dir ?? null, phase);
@@ -61,14 +62,18 @@ export function SessionArea() {
             <div className={styles.inputStack} ref={inputStackRef}>
               <WidgetMountAbove />
               <QueueTray />
-              <TaskInput
-                key={draftKey}
-                draftKey={draftKey}
-                variant="session"
-                workspaceFocusSeq={workspaceFocusSeq}
-                onSubmit={location ? closeLocation : undefined}
-                onWorkspaceSelected={requestWorkspaceFocus}
-              />
+              {recoverySource ? (
+                <SessionRecovery key={navigationRevision} source={recoverySource} />
+              ) : (
+                <TaskInput
+                  key={draftKey}
+                  draftKey={draftKey}
+                  variant="session"
+                  workspaceFocusSeq={workspaceFocusSeq}
+                  onSubmit={location ? closeLocation : undefined}
+                  onWorkspaceSelected={requestWorkspaceFocus}
+                />
+              )}
               <WidgetMountBelow />
             </div>
           </div>
