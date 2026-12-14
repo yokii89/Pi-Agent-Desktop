@@ -11,6 +11,7 @@ import { measureProjectDropTarget } from "../../utils/projectDropTargets";
 import type { ProjectSessionGroup } from "../../utils/sessionGroups";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ProjectFolderDialog } from "./ProjectFolderDialog";
+import { PROJECT_FOLDER_COLOR_VALUES } from "./ProjectFolderIcon";
 import { ProjectFolderRow } from "./ProjectFolderRow";
 import folderStyles from "./ProjectFolders.module.css";
 import { ProjectRow } from "./ProjectRow";
@@ -53,10 +54,22 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
     () => new Map(groups.map((group) => [group.project.id, group])),
     [groups],
   );
-  const ungrouped = useMemo(() => {
-    const grouped = new Set(projectFolders.flatMap((folder) => folder.projectIds));
-    return groups.filter((group) => !grouped.has(group.project.id));
-  }, [groups, projectFolders]);
+  const folderByProject = useMemo(() => {
+    const byId = new Map<string, ProjectFolder>();
+    for (const folder of projectFolders) {
+      for (const id of folder.projectIds) byId.set(id, folder);
+    }
+    return byId;
+  }, [projectFolders]);
+  const ungrouped = useMemo(
+    () => groups.filter((group) => !folderByProject.has(group.project.id)),
+    [groups, folderByProject],
+  );
+
+  const projectNameColor = (id: string) => {
+    const color = folderByProject.get(id)?.color;
+    return color && color !== "default" ? PROJECT_FOLDER_COLOR_VALUES[color] : undefined;
+  };
 
   const { drag, handlers, consumeDragClick } = useLongPressReorder({
     containerRef: collapse.innerRef,
@@ -123,7 +136,7 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
   const editFolder = useCallback((folder: ProjectFolder) => setEditingFolder(folder), []);
   const deleteFolder = useCallback((folder: ProjectFolder) => setDeletingFolder(folder), []);
 
-  const renderProjects = (items: ProjectSessionGroup[], folderId: string | null) =>
+  const renderProjects = (items: ProjectSessionGroup[]) =>
     items.map(({ project, sessions }, index) => (
       <ProjectRow
         key={project.id}
@@ -131,7 +144,8 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
         sessions={sessions}
         index={index}
         total={items.length}
-        folderId={folderId}
+        folderId={folderByProject.get(project.id)?.id ?? null}
+        nameColor={projectNameColor(project.id)}
         folders={projectFolders}
         open={expandedIds.has(project.id)}
         active={currentProject?.id === project.id}
@@ -207,7 +221,6 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
                     const group = groupsById.get(id);
                     return group ? [group] : [];
                   }),
-                  folder.id,
                 )}
                 {folder.projectIds.length === 0 && (
                   <li className={folderStyles.empty}>{t("sidenav.folders.empty")}</li>
@@ -224,14 +237,14 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
                   {t("sidenav.folders.ungrouped")}
                 </div>
                 <ul className={styles.list} data-project-scope="" data-project-root-scope="">
-                  {renderProjects(ungrouped, null)}
+                  {renderProjects(ungrouped)}
                   {ungrouped.length === 0 && (
                     <li className={folderStyles.empty}>{t("sidenav.folders.ungroupedEmpty")}</li>
                   )}
                 </ul>
               </li>
             ) : (
-              renderProjects(ungrouped, null)
+              renderProjects(ungrouped)
             )}
             {groups.length === 0 && projectFolders.length === 0 && (
               <li className={folderStyles.empty}>{t("sidenav.projects.empty")}</li>
@@ -289,7 +302,12 @@ export const ProjectList = memo(function ProjectList({ groups }: ProjectListProp
             aria-hidden="true"
           >
             <Folder size={20} weight="regular" />
-            <span className={[styles.itemText, styles.dragGhostLabel].join(" ")}>{drag.label}</span>
+            <span
+              className={[styles.itemText, styles.dragGhostLabel].join(" ")}
+              style={{ color: projectNameColor(drag.id) }}
+            >
+              {drag.label}
+            </span>
           </div>,
           document.body,
         )}

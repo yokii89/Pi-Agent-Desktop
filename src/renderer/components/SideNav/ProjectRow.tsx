@@ -20,6 +20,7 @@ interface ProjectRowProps {
   index: number;
   total: number;
   folderId: string | null;
+  nameColor?: string;
   folders: readonly ProjectFolder[];
   open: boolean;
   active: boolean;
@@ -47,6 +48,7 @@ export const ProjectRow = memo(function ProjectRow({
   index,
   total,
   folderId,
+  nameColor,
   folders,
   open,
   active,
@@ -93,7 +95,9 @@ export const ProjectRow = memo(function ProjectRow({
         />
         <div className={styles.projectMain}>
           <FolderGlyph open={open} active={active} />
-          <span className={styles.itemText}>{project.name}</span>
+          <span className={styles.itemText} style={{ color: nameColor }}>
+            {project.name}
+          </span>
         </div>
         <div className={styles.projectActions}>
           <RowMenu

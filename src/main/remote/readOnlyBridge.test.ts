@@ -1252,10 +1252,16 @@ describe("desktop read-only authority and project isolation", () => {
       collapsed: false,
       projectIds: ["allowed", "private"],
     };
+    const privateFolder: RemoteProjectFolder = {
+      ...folder,
+      id: "folder-private",
+      name: "Private work",
+      projectIds: ["private"],
+    };
     const f = fixture(READ_SCOPES, {
       projectFolders: () => [
         folder,
-        { ...folder, id: "folder-private", name: "Private work", projectIds: ["private"] },
+        privateFolder,
         { ...folder, id: "folder-empty", name: "Empty work", projectIds: [] },
       ],
     });
@@ -1272,10 +1278,15 @@ describe("desktop read-only authority and project isolation", () => {
     expect(JSON.stringify(result)).not.toContain("Private work");
     expect(JSON.stringify(result)).not.toContain("Empty work");
     await f.bridge.tick(() => {});
+    privateFolder.name = "A private rename";
+    privateFolder.collapsed = true;
     folder.projectIds = ["allowed"];
     const send = vi.fn();
     await f.bridge.tick(send);
     expect(send).not.toHaveBeenCalled();
+    folder.projectIds = [];
+    await f.bridge.tick(send);
+    expect(send).toHaveBeenCalledOnce();
   });
   it("notifies phones when desktop folder metadata changes without changing projects", async () => {
     const folder: RemoteProjectFolder = {
