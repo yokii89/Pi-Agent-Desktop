@@ -56,8 +56,10 @@ describe("socket credential renewal", () => {
   it("coalesces resume checks while fetching credentials or waiting for the relay", async () => {
     const f = fixture();
     f.renewal.checkNow();
+    expect(f.renewal.renewalDue).toBe(true);
     f.renewal.checkNow();
     await vi.advanceTimersByTimeAsync(10);
+    expect(f.renewal.renewalDue).toBe(true);
     f.renewal.checkNow();
     expect(f.credentials).toHaveBeenCalledOnce();
     expect(f.send).toHaveBeenCalledOnce();
@@ -69,6 +71,24 @@ describe("socket credential renewal", () => {
     await vi.advanceTimersByTimeAsync(240_000);
     expect(f.send).toHaveBeenCalledTimes(2);
     expect(f.close).not.toHaveBeenCalled();
+    f.renewal.dispose();
+  });
+  it("exposes a due renewal across suspended timers and clears it only after validation", async () => {
+    const f = fixture();
+    expect(f.renewal.renewalDue).toBe(false);
+    vi.setSystemTime(Date.now() + 240_000);
+    expect(f.renewal.valid).toBe(true);
+    expect(f.renewal.renewalDue).toBe(true);
+    expect(f.credentials).not.toHaveBeenCalled();
+    f.renewal.checkNow();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.renewal.renewalDue).toBe(true);
+    f.renewal.accept({
+      renewalId: "renew-1",
+      principal: { ...principal(), accountId: owner },
+      accountExpiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
+    expect(f.renewal.renewalDue).toBe(false);
     f.renewal.dispose();
   });
   it("checks wall time even when suspended timers have not fired", () => {

@@ -28,6 +28,15 @@ export class ConnectionRenewal {
   get valid(): boolean {
     return !this.stopped && this.options.now() < this.deadline;
   }
+  /** A suspended timer may not have fired yet when Android resumes the socket. */
+  get renewalDue(): boolean {
+    return (
+      !this.stopped &&
+      (this.acquiring ||
+        this.pending !== null ||
+        this.options.now() >= this.deadline - RELAY_TIMING.renewBeforeMs)
+    );
+  }
   start(accountExpiresAt: unknown): void {
     if (this.stopped) return;
     this.deadline = Math.min(
