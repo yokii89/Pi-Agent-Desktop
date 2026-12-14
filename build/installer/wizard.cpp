@@ -15,6 +15,7 @@ using pidesk::ControlRole;
 using pidesk::Scale;
 constexpr UINT_PTR kWizardSubclass = 0x50495749;
 constexpr UINT_PTR kPageSubclass = 0x50495041;
+constexpr int kFooterHeight = 64;
 constexpr int kVersionId = 0x7f01;
 constexpr int kDetailsId = 0x7f02;
 constexpr int kHeadingId = 0x7f03;
@@ -106,20 +107,23 @@ PageState* PageData(HWND page) {
          ? reinterpret_cast<PageState*>(value) : nullptr;
 }
 
-int LogicalWidth(const WizardState* state) {
+struct BodySize {
+  int pixelWidth, pixelHeight;
+  int width, height;
+};
+
+BodySize MeasureBody(HWND window) {
   RECT client{};
-  GetClientRect(state->window, &client);
-  return MulDiv(client.right, 96, static_cast<int>(Scale(state->window, 96)));
-}
-int LogicalBodyHeight(const WizardState* state) {
-  RECT client{};
-  GetClientRect(state->window, &client);
-  return MulDiv(client.bottom, 96, static_cast<int>(Scale(state->window, 96))) - 64;
+  GetClientRect(window, &client);
+  const int dpi = Scale(window, 96);
+  const int height = client.bottom - Scale(window, kFooterHeight);
+  return {client.right, height, MulDiv(client.right, 96, dpi), MulDiv(height, 96, dpi)};
 }
 
 void LayoutFooter(WizardState* state, PageState* page) {
-  const int width = LogicalWidth(state);
-  const int top = LogicalBodyHeight(state) + 13;
+  const auto body = MeasureBody(state->window);
+  const int width = body.width;
+  const int top = body.height + 13;
   const bool progress = page->kind == PageKind::Progress;
   const bool finish = page->kind == PageKind::Finish;
   const bool back = page->kind == PageKind::Scope || page->kind == PageKind::Directory;
@@ -216,11 +220,13 @@ void LayoutPage(HWND page, PageState* data) {
   if (state->layout || !IsWindow(page)) return;
   state->layout = true;
   state->page = page;
-  const int width = LogicalWidth(state);
-  const int height = LogicalBodyHeight(state);
+  const auto body = MeasureBody(state->window);
+  const int width = body.width;
+  const int height = body.height;
   const int contentWidth = width - 64;
   for (const int id : {1028, 1256, 1034, 1035, 1036, 1037, 1038, 1039, 1045, 1046}) Hide(state->window, id);
-  Move(page, state->window, 0, 0, width, height);
+  // A round trip through logical pixels can paint over the footer divider at fractional DPI.
+  SetWindowPos(page, nullptr, 0, 0, body.pixelWidth, body.pixelHeight, SWP_NOZORDER | SWP_NOACTIVATE);
   for (HWND control = GetWindow(page, GW_CHILD); control; control = GetWindow(control, GW_HWNDNEXT))
     SetFont(control, state->body);
 
@@ -456,6 +462,9 @@ void AttachPage(WizardState* state, HWND page) {
         GetClassNameW(radio, name, static_cast<int>(std::size(name)));
         if (lstrcmpiW(name, L"Button") == 0) kind = PageKind::Scope;
       }
+    } else {
+      // An unrelated or still-empty child dialog must not take over the wizard footer.
+      return;
     }
     data = new (std::nothrow) PageState{state, kind};
     if (!data) return;
@@ -465,6 +474,18 @@ void AttachPage(WizardState* state, HWND page) {
     }
   }
   LayoutPage(page, data);
+}
+
+void AttachFirstPage(WizardState* state) {
+  if (state->page || state->layout) return;
+  // NSIS can skip straight to an already-visible page without a child SWP_SHOWWINDOW.
+  // IsWindowVisible would include the still-hidden parent during WM_SHOWWINDOW.
+  HWND page = nullptr;
+  while ((page = FindWindowExW(state->window, page, L"#32770", nullptr)) != nullptr) {
+    if (!(GetWindowLongPtrW(page, GWL_STYLE) & WS_VISIBLE)) continue;
+    AttachPage(state, page);
+    if (state->page) return;
+  }
 }
 
 LRESULT CALLBACK PageHook(int code, WPARAM wParam, LPARAM lParam) {
@@ -526,6 +547,13 @@ void ResizeWizard(WizardState* state) {
 LRESULT CALLBACK WizardProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR reference) {
   auto* state = reinterpret_cast<WizardState*>(reference);
   switch (message) {
+    case WM_SHOWWINDOW:
+      if (wParam) AttachFirstPage(state);
+      break;
+    case WM_WINDOWPOSCHANGED:
+      // SW_SHOWDEFAULT can skip WM_SHOWWINDOW on the outer dialog as well.
+      if (reinterpret_cast<const WINDOWPOS*>(lParam)->flags & SWP_SHOWWINDOW) AttachFirstPage(state);
+      break;
     case WM_SETTEXT:
       return DefSubclassProc(window, message, wParam, reinterpret_cast<LPARAM>(Label(state, Caption)));
     case WM_ERASEBKGND: {
@@ -533,7 +561,7 @@ LRESULT CALLBACK WizardProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
       GetClientRect(window, &rect);
       HDC dc = reinterpret_cast<HDC>(wParam);
       FillRect(dc, &rect, state->paper);
-      rect.top = rect.bottom - Scale(window, 64);
+      rect.top = rect.bottom - Scale(window, kFooterHeight);
       FillRect(dc, &rect, state->header);
       RECT line = rect;
       line.bottom = line.top + std::max(1, Scale(window, 1));

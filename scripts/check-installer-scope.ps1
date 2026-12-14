@@ -1,4 +1,4 @@
-param([string]$MakeNsis = "")
+param([string]$MakeNsis = "", [switch]$IncludeProgress)
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -26,3 +26,14 @@ $process = Start-Process -FilePath (Join-Path $outputDir "scope-test.exe") -Wait
 if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report }
 if ($process.ExitCode -ne 0) { throw "Uninstall scope regression failed (exit code $($process.ExitCode))." }
 if (-not (Test-Path -LiteralPath $report)) { throw "The uninstall scope fixture did not produce a report." }
+
+if ($IncludeProgress) {
+  & (Join-Path $PSScriptRoot "build-installer-helper.ps1")
+  & $MakeNsis -WX -V2 -INPUTCHARSET UTF8 (Join-Path $repoRoot "build\installer\progress.test.nsi")
+  if ($LASTEXITCODE -ne 0) { throw "Failed to compile the upgrade progress preview." }
+
+  $preview = Start-Process -FilePath (Join-Path $outputDir "progress-test.exe") -PassThru
+  if (-not $preview.WaitForExit(15000)) { throw "Upgrade progress preview did not close." }
+  if ($preview.ExitCode -ne 0) { throw "Upgrade progress regression failed (exit code $($preview.ExitCode))." }
+  Write-Host "PASS upgrade directly to progress, status and details"
+}

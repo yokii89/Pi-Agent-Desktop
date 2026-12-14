@@ -87,8 +87,10 @@ MUI 的编译期配置必须在页面宏展开前定义，不能放进此时已�
 通过 NSIS 的 `$PLUGINSDIR` 加载，不进入应用依赖或 `app.asar`。
 
 安装与卸载各在 MUI GUIINIT 中调用 `PiDeskTitleBarAttach` 与 `PiDeskWizardAttach`；`/S` 不创建 GUI。
-页面适配通过仅当前 GUI 线程的 `WH_CALLWNDPROCRET` 钩子，在直接子对话框显示后识别 MUI 控件，
-再设置对应布局；不轮询、不替换 builder 页面或修改安装段。`wizard.cpp` 的 `Text` 顺序与 GUIInit
+换页时通过当前 GUI 线程的 `WH_CALLWNDPROCRET` 钩子，在直接子对话框显示后识别 MUI 控件。
+升级跳过前置页面时，进度页可能在外窗显示前已带有 `WS_VISIBLE`，不会单独发出显示通知。
+外窗首次显示时补查尚未挂载的页面，复用同一套布局和绘制。正文与底栏的交界按客户区实际像素计算，避免缩放取整造成重叠。
+`wizard.cpp` 的 `Text` 顺序与 GUIInit
 中换行分隔的本地化文案一一对应，新增文案时须同时修改，数量不符会拒绝挂载。
 `System::Call` 的整段表达式用单引号界定，DLL 模块名不能再包双引号，否则插件会返回 `error`。
 helper 同时接管 `WM_NCCALCSIZE`、`WM_NCPAINT` 并关闭该窗口的 DWM / 主题非客户区绘制，
@@ -109,6 +111,10 @@ DLL 在进程内固定驻留至退出，窗口销毁时移除 subclass 并释放
 `customUnInit` 宏，不安装或删除应用；EXE 与报告都在被忽略的 `.generated/` 下。
 命令自动查找 electron-builder 的 NSIS 缓存；也可为脚本传入 `-MakeNsis` 指定编译器路径。
 Release CI 在打包后执行同一回归检查。
+
+本地运行 `pnpm check:installer-scope -IncludeProgress` 还会重新编译助手并运行 `installer/progress.test.nsi`。
+预览跳过欢迎页，直接显示进度页，检查页面边界、默认控件隐藏、百分比、长状态行省略与详情开合。
+预览只输出模拟日志，检查完成后自动关闭。
 
 ## 重新生成
 
