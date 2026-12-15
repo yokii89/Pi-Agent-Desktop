@@ -56,11 +56,13 @@ export function assertSessionFile(file: string): string {
 
 interface DiskMessageLine {
   type?: unknown;
+  display?: unknown;
   message?: unknown;
 }
 
 interface DiskMessageBody {
   role?: unknown;
+  display?: unknown;
   content?: unknown;
   stopReason?: unknown;
   errorMessage?: unknown;
@@ -108,11 +110,17 @@ function mapDiskCustomMessage(raw: Record<string, unknown>): PiChatMessage | nul
 function mapDiskMessage(raw: unknown): PiChatMessage | null {
   if (typeof raw !== "object" || raw === null) return null;
   const body = raw as DiskMessageBody;
-  if (typeof body.role !== "string" || !Array.isArray(body.content)) return null;
-  const message: PiChatMessage = {
-    role: body.role,
-    content: body.content,
-  };
+  if (typeof body.role !== "string") return null;
+  // Some failed requests have no content blocks at all. Keep their stop reason and detail.
+  const content = Array.isArray(body.content)
+    ? body.content
+    : typeof body.content === "string"
+      ? [{ type: "text", text: body.content }]
+      : body.role === "assistant" && body.stopReason === "error"
+        ? []
+        : null;
+  if (!content) return null;
+  const message: PiChatMessage = { role: body.role, content };
   if (typeof body.stopReason === "string") message.stopReason = body.stopReason;
   if (typeof body.errorMessage === "string") message.errorMessage = body.errorMessage;
   // usage 供 run 头徽标与历史会话用量展示；结构不符按缺失处理
@@ -127,9 +135,7 @@ function mapDiskMessage(raw: unknown): PiChatMessage | null {
   if (typeof (body as { customType?: unknown }).customType === "string") {
     message.customType = (body as { customType: string }).customType;
   }
-  if (typeof (body as { display?: unknown }).display === "boolean") {
-    message.display = (body as { display: boolean }).display;
-  }
+  if (typeof body.display === "boolean") message.display = body.display;
   const nestedCalls = sanitizeNestedToolCalls(body.nestedCalls);
   if (nestedCalls) message.nestedCalls = nestedCalls;
   const ts = isoToUnixMs(body.timestamp);
@@ -202,7 +208,7 @@ export async function readSessionTranscript(file: string): Promise<SessionTransc
         if (custom) messages.push(custom);
         continue;
       }
-      if (record.type !== "message") continue;
+      if (record.type !== "message" || record.display === false) continue;
       const message = mapDiskMessage(record.message);
       if (message) messages.push(message);
     }

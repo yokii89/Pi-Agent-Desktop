@@ -172,6 +172,55 @@ describe("desktop remote catalog integration", () => {
     expect(f.fetch).not.toHaveBeenCalled();
   });
 
+  it("shares the settled outcome with notifications without sending the provider detail", async () => {
+    const signal = vi.fn();
+    const source = new DesktopReadOnlySource(signal);
+    f.liveFile.mockReturnValue(summary().file);
+    const sessionId = "live-1";
+    const outcome = async () => (await source.sessions(["allowed"]))[0].lastRunFailed;
+    const start = { type: "agent_start" } as const;
+    const settled = { type: "agent_settled" } as const;
+    for (const errorMessage of [" Request aborted. ", "请求已中断", "Retry canceled"]) {
+      source.observe({
+        sessionId,
+        type: "eventBatch",
+        payload: [
+          start,
+          {
+            type: "message_end",
+            message: { role: "assistant", stopReason: "error", content: [], errorMessage },
+          },
+          settled,
+        ],
+      });
+      expect(signal).toHaveBeenLastCalledWith(sessionId, { kind: "interrupted" });
+      expect(await outcome()).toBeUndefined();
+    }
+    source.observe({
+      sessionId,
+      type: "eventBatch",
+      payload: [
+        start,
+        {
+          type: "auto_retry_end",
+          success: false,
+          finalError: "private provider error",
+        },
+      ],
+    });
+    expect(await outcome()).toBeUndefined();
+    source.observe({ sessionId, type: "eventBatch", payload: [settled, settled] });
+    expect(signal).toHaveBeenLastCalledWith(sessionId, { kind: "failed", reason: "agent error" });
+    expect(signal.mock.calls.filter(([, event]) => event.kind === "failed")).toHaveLength(1);
+    expect(await outcome()).toBe(true);
+    source.observe({
+      sessionId,
+      type: "eventBatch",
+      payload: [start, { type: "auto_retry_end", success: true }, settled],
+    });
+    expect(await outcome()).toBeUndefined();
+  });
+
   it("passes remote image and text together to the existing pi prompt path", async () => {
     const source = new DesktopReadOnlySource();
     const [session] = await source.sessions(["allowed"]);

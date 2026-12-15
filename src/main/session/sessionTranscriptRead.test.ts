@@ -59,6 +59,24 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await fsp.rm(dir, { recursive: true, force: true });
 });
 
+describe("readSessionTranscript — model failures", () => {
+  it("restores missing and string content without losing errors or opening hidden records", async () => {
+    const failed = { role: "assistant", stopReason: "error", errorMessage: "API error 503" };
+    const file = await writeSession([
+      header(),
+      userMessage("question"),
+      JSON.stringify({ type: "message", message: failed }),
+      JSON.stringify({ type: "message", message: { ...failed, content: "partial" } }),
+      JSON.stringify({ type: "message", display: false, message: failed }),
+      JSON.stringify({ type: "message", message: { role: "assistant" } }),
+    ]);
+    expect((await readSessionTranscript(file)).messages.slice(1)).toEqual([
+      { ...failed, content: [] },
+      { ...failed, content: [{ type: "text", text: "partial" }] },
+    ]);
+  });
+});
+
 describe("readSessionTranscript — custom messages", () => {
   it("restores image messages larger than the previous 8 MiB single-line budget", async () => {
     const data = Buffer.alloc(6 * 1024 * 1024, 0).toString("base64");

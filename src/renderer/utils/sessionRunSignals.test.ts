@@ -63,6 +63,35 @@ describe("createSessionRunSignalTracker", () => {
  * agent_settled 只兜底「没有终态 agent_end」的 run，且 aborted 优先于残留 stopReason。
  */
 describe("createSessionRunSignalTracker 收口", () => {
+  it("中断或重试耗尽都等到结算，重试成功清除前次失败", () => {
+    const events: SessionRunSignal["kind"][] = [];
+    const observe = createSessionRunSignalTracker(
+      (_, signal) => events.push(signal.kind),
+      "agent_settled",
+    );
+    const emit = (...payload: PiAgentEvent[]) =>
+      observe({ sessionId: "session", type: "eventBatch", payload });
+    const start = { type: "agent_start" } as const;
+    const settled = { type: "agent_settled" } as const;
+    emit(
+      start,
+      {
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [],
+          stopReason: "error",
+          errorMessage: "Request aborted",
+        },
+      },
+      { type: "auto_retry_end", success: false },
+      settled,
+    );
+    emit(start, assistantEnd("error"), { type: "auto_retry_end", success: true }, settled);
+    emit(start, { type: "auto_retry_end", success: false }, settled, settled);
+    expect(events).toEqual(["started", "interrupted", "started", "completed", "started", "failed"]);
+  });
+
   it("重试退避期被中断：auto_retry_end 不抢先发 failed，settled(aborted) 只发一次 interrupted", () => {
     const { events, push } = harness();
     push({ type: "event", payload: { type: "agent_start" } });

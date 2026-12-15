@@ -5,6 +5,7 @@ import {
   type RemoteSessionConfiguration,
 } from "../../shared/remote/business";
 import { VIEW_SESSION_OWNER_ENTRY_TYPE, type ViewSessionOwner } from "../../shared/view";
+import { remoteModelFailure } from "../remote/sanitize";
 
 export interface SessionHeader {
   type: "session";
@@ -33,7 +34,7 @@ export interface SessionScanResult {
   firstUserMessage: string | null;
   /** 最新用户消息；增量扫描时只包含本次新增部分。 */
   latestUserMessage: UserMessageScan;
-  /** Last visible user/assistant text in this scan interval; no body is retained. */
+  /** Last visible user/assistant message in this scan interval; no body is retained. */
   conversationActivity: string | null;
   /** Latest non-linear parent change; enables precise branch reconciliation without tool bodies. */
   branchActivity: string | null;
@@ -232,7 +233,13 @@ export async function scanSessionFile(
           type?: unknown;
           id?: unknown;
           display?: unknown;
-          message?: { role?: string; content?: unknown; display?: unknown };
+          message?: {
+            role?: string;
+            content?: unknown;
+            display?: unknown;
+            stopReason?: unknown;
+            errorMessage?: unknown;
+          };
         };
         const message = entry.message;
         if (
@@ -252,10 +259,12 @@ export async function scanSessionFile(
                 image.type === "image" && typeof image.data === "string" && image.data.length > 0
               );
             });
-          if (text?.trim() || hasImages)
+          const failure = remoteModelFailure(message);
+          if (text?.trim() || hasImages || failure !== undefined)
             conversationActivity = createHash("sha256")
               .update(JSON.stringify([lineStartAbs, entry.id, message.role, text]))
               .update(hasImages ? line : "")
+              .update(failure === undefined ? "" : JSON.stringify(["error", failure]))
               .digest("hex");
         }
         if (entry.message?.role === "user") {

@@ -95,6 +95,59 @@ function page(
 }
 
 describe("incremental desktop history", () => {
+  it("syncs saved model errors even without text and preserves partial output", async () => {
+    const f = await fixture(1);
+    const previous = page(await f.query("latest"));
+    const failures = [
+      {
+        content: [],
+        errorMessage: "API error (503): Service temporarily unavailable /home/me/file",
+      },
+      { content: "partial" },
+      { content: [], errorMessage: "This operation was aborted" },
+      { content: [], display: false, errorMessage: "private" },
+    ];
+    await appendFile(
+      f.file,
+      failures
+        .map(
+          (item, i) =>
+            `${JSON.stringify({
+              type: "message",
+              id: `entry-${i + 1}`,
+              parentId: `entry-${i}`,
+              message: { role: "assistant", stopReason: "error", ...item },
+            })}\n`,
+        )
+        .join(""),
+    );
+    const expected = [
+      {
+        role: "assistant",
+        modelError: true,
+        text: "API error (503): Service temporarily unavailable [local path]",
+      },
+      { text: "partial" },
+      { modelError: true, text: "" },
+    ];
+    expect(page(await f.query("after", previous.checkpoint)).messages).toMatchObject(expected);
+    const view = await f.read();
+    const query: HistoryQuery = {
+      sessionId: "session",
+      direction: "latest",
+      cursor: null,
+      limit: 50,
+      tailRevision: "empty",
+      contentMode: "simplified",
+      projectionVersion: 1,
+    };
+    expect(
+      page(parseHistoryReply(historyPage(view, binding, query, EMPTY_TAIL), query)).messages.slice(
+        1,
+      ),
+    ).toMatchObject(expected);
+  });
+
   it("preserves image-only history in both modes and resets pre-images cursors", async () => {
     const f = await fixture(0);
     const data = Buffer.from("image").toString("base64");

@@ -6,7 +6,9 @@ import type {
   PiStreamDelta,
   PiUsage,
 } from "../../shared/ipc";
+import { isAbortErrorMessage } from "../../shared/modelFailure";
 import { sanitizeNestedToolCalls } from "../../shared/nestedCalls";
+import { runStopReason } from "../../shared/sessionRunSignals";
 import type { TurnFileChanges } from "../../shared/turnFileChanges";
 import { addPiUsage, isZeroPiUsage } from "../../shared/usage";
 import type { BrowserConsoleError, BrowserContextItem } from "../services/browserService";
@@ -457,7 +459,7 @@ function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[
         return [...entries, { kind: "custom", id: uid(), ...notice, at: Date.now() }];
       }
       if (event.message.role === "user") return receiveUserMessage(entries, event.message);
-      if (event.message.role !== "assistant") return entries;
+      if (event.message.role !== "assistant" || event.message.display === false) return entries;
       return [
         ...entries,
         {
@@ -469,11 +471,13 @@ function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[
       ];
     }
     case "message_update":
-      return applyDelta(entries, event.assistantMessageEvent);
+      return event.message?.display === false
+        ? entries
+        : applyDelta(entries, event.assistantMessageEvent);
     case "message_end":
       // toolResult 的嵌套调用记录（codemode 里的 MCP 调用）回填到发起它的工具块
       if (event.message.role === "toolResult") return attachNestedCalls(entries, event.message);
-      if (event.message.role !== "assistant") return entries;
+      if (event.message.role !== "assistant" || event.message.display === false) return entries;
       // usage 累加放在 message_end（权威终值）：流式 partial 的 usage 会重复计入
       return accumulateRunUsage(applyMessageEnd(entries, event.message), event.message.usage);
     case "tool_execution_start":
@@ -737,25 +741,6 @@ function appendProcessError(
   ];
 }
 
-/**
- * abort 类错误文案（AbortError 标准文案 + pi 的裸 abort / 重试取消文案）。
- * pi 收到 abort 后，agent 循环会用已 abort 的信号再发起一次模型调用，失败以
- * stop=error + 该文案落盘/广播（JSONL 实证）——这是用户中断的痕迹，不是模型故障。
- */
-const ABORT_ERROR_MESSAGES = new Set([
-  "this operation was aborted",
-  "the operation was aborted",
-  "request was aborted",
-  "operation aborted",
-  "retry cancelled",
-  "已中断",
-  t("session.error.aborted"),
-]);
-
-function isAbortErrorMessage(message: string): boolean {
-  return ABORT_ERROR_MESSAGES.has(message.trim().toLowerCase());
-}
-
 /** assistant stopReason → 错误卡文案；正常结束返回 null。 */
 function errorCardFromStopReason(
   stopReason: string | undefined,
@@ -768,7 +753,7 @@ function errorCardFromStopReason(
 } | null {
   if (stopReason === "error") {
     // abort 竞态残留的 stop=error 按中断收口：run 判 interrupted，不落「模型调用失败」卡
-    if (errorMessage !== undefined && isAbortErrorMessage(errorMessage)) {
+    if (isAbortErrorMessage(errorMessage)) {
       return { stopReason: "aborted", title: "", message: "" };
     }
     return {
@@ -781,7 +766,7 @@ function errorCardFromStopReason(
   if (stopReason === "aborted") {
     const msg = errorMessage?.trim();
     // 用户主动 abort：run 头已显示「已中断」，标准 abort 文案不再叠错误卡
-    if (!msg || isAbortErrorMessage(msg)) return null;
+    if (!msg || isAbortErrorMessage(msg)) return { stopReason: "aborted", title: "", message: "" };
     return {
       stopReason: "aborted",
       errorKey: "aborted",
@@ -1000,7 +985,7 @@ function applyRetryStart(
         maxAttempts: event.maxAttempts,
         errorMessage: event.errorMessage ?? null,
       },
-      lastErrorMessage: event.errorMessage ?? entry.lastErrorMessage,
+      lastErrorMessage: event.errorMessage?.trim() || entry.lastErrorMessage,
     };
     return next;
   }
@@ -1028,53 +1013,36 @@ function applyRetryStart(
 
 function applyRetryEnd(
   entries: SessionEntry[],
-  event: { success?: boolean; finalError?: string },
+  event: Extract<PiAgentEvent, { type: "auto_retry_end" }>,
 ): SessionEntry[] {
-  let next = [...entries];
-  for (let i = next.length - 1; i >= 0; i -= 1) {
-    const entry = next[i];
-    if (entry.kind === "run" && entry.status === "running") {
-      next[i] = {
-        ...entry,
-        retry: null,
-        retryCount: entry.retry ? entry.retryCount + 1 : entry.retryCount,
-      };
-      break;
-    }
-    if (entry.kind === "run") break;
-  }
+  const index = entries.findLastIndex((entry) => entry.kind === "run");
+  const run = entries[index];
+  if (run?.kind !== "run" || run.status !== "running") return entries;
+  const next = [...entries];
+  const updated: RunEntry = {
+    ...run,
+    retry: null,
+    retryCount: run.retry ? run.retryCount + 1 : run.retryCount,
+  };
+  next[index] = updated;
   if (event.success === false) {
-    const finalError = event.finalError?.trim();
-    // 重试链路里的 abort（退避睡眠被打断 / 重试期间用户中断）是中断不是模型故障：
-    // 按中断收口，不落「模型调用失败」卡
-    const aborted = finalError !== undefined && isAbortErrorMessage(finalError);
-    for (let i = next.length - 1; i >= 0; i -= 1) {
-      const entry = next[i];
-      if (entry.kind === "run" && entry.status === "running") {
-        next[i] = {
-          ...entry,
-          lastStopReason: aborted ? "aborted" : "error",
-          lastErrorMessage: finalError ?? entry.lastErrorMessage,
-        };
-        break;
-      }
-      if (entry.kind === "run") break;
+    const cancelled = runStopReason(event, run.lastStopReason ?? undefined) === "aborted";
+    updated.lastStopReason = cancelled ? "aborted" : "error";
+    if (cancelled) {
+      updated.lastErrorMessage = null;
+      return removeTurnErrors(next, "llm");
     }
-    if (finalError && !aborted) {
-      // 最终失败：同轮只落一张
-      next = upsertRunErrorCard(next, t("session.error.llm"), finalError, "llm");
+    // A blank finalError must not erase the provider's last useful explanation.
+    const detail = event.finalError?.trim();
+    updated.lastErrorMessage = detail || run.lastErrorMessage;
+    return detail ? upsertRunErrorCard(next, t("session.error.llm"), detail, "llm") : next;
+  }
+  if (event.success === true) {
+    if (updated.lastStopReason === "error") {
+      updated.lastStopReason = null;
+      updated.lastErrorMessage = null;
     }
-  } else if (event.success === true) {
-    // 重试成功：撤掉中间 attempt 留下的失败卡，避免「成功了还挂着错误」
-    next = removeTurnErrors(next, "llm");
-    for (let i = next.length - 1; i >= 0; i -= 1) {
-      const entry = next[i];
-      if (entry.kind === "run" && entry.status === "running") {
-        next[i] = { ...entry, lastStopReason: null, lastErrorMessage: null };
-        break;
-      }
-      if (entry.kind === "run") break;
-    }
+    return removeTurnErrors(next, "llm");
   }
   return next;
 }
@@ -1138,8 +1106,7 @@ function ensureFinalErrorCard(entries: SessionEntry[]): SessionEntry[] {
     const entry = entries[i];
     if (entry.kind !== "run") continue;
     if (entry.status !== "failed") return entries;
-    const message = entry.lastErrorMessage?.trim();
-    if (!message) return entries;
+    const message = entry.lastErrorMessage?.trim() || t("session.error.unknown");
     return upsertRunErrorCard(entries, t("session.error.llm"), message, "llm");
   }
   return entries;
@@ -1700,38 +1667,23 @@ function findLastRunningToolIndex(blocks: AssistantBlock[]): number {
 function applyMessageEnd(entries: SessionEntry[], message: PiChatMessage): SessionEntry[] {
   const last = entries.at(-1);
   const card = errorCardFromStopReason(message.stopReason, message.errorMessage);
-
-  // 模型错误（stopReason=error）中间态不落卡：可能紧接着 auto_retry，
-  // 只记 lastErrorMessage，由 finalizeRun / auto_retry_end 在终态补唯一一张。
-  const deferModelCard = card?.stopReason === "error";
-
-  if (last?.kind !== "assistant") {
-    // 无 message_start 时兜底：仅错误也入流
-    if (card?.title) {
-      if (card.stopReason === "stop" || card.stopReason === "toolUse") return entries;
-      let next = recordStopReason(entries, card.stopReason, card.message);
-      if (!deferModelCard) {
-        next = upsertRunErrorCard(next, card.title, card.message, card.errorKey ?? "llm");
-      }
-      return next;
-    }
-    return entries;
-  }
-
+  // A missing message_start must not lose partial output or overwrite a previous completed reply.
+  const current = last?.kind === "assistant" && last.at == null ? last : undefined;
   const existingTools = new Map<string, ToolAssistantBlock>();
-  for (const block of last.blocks) {
+  for (const block of current?.blocks ?? []) {
     if (block.kind === "tool") existingTools.set(block.toolCallId, block);
   }
-  const rebuilt = blocksFromContent(message.content, existingTools).map((block) =>
+  const rebuilt = blocksFromContent(message.content, existingTools);
+  const blocks = (rebuilt.length ? rebuilt : (current?.blocks ?? [])).map((block) =>
     block.kind === "text" || block.kind === "thinking" ? { ...block, streaming: false } : block,
   );
 
   // stop/toolUse 之外的结束原因，或正常 stop：把漏收的 running 工具收成终态，避免永久 spinner
   if (message.stopReason !== "toolUse") {
-    for (let i = 0; i < rebuilt.length; i += 1) {
-      const block = rebuilt[i];
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i];
       if (block.kind !== "tool" || block.status !== "running") continue;
-      rebuilt[i] = {
+      blocks[i] = {
         ...block,
         status:
           message.stopReason === "error" || message.stopReason === "aborted" ? "cancelled" : "ok",
@@ -1740,40 +1692,15 @@ function applyMessageEnd(entries: SessionEntry[], message: PiChatMessage): Sessi
     }
   }
 
-  let next = [...entries];
-  // pi 被中断时会合成一条 stopReason=aborted 的 assistant 消息（首条回复之前中断的那条是空的）。
-  // 标准 abort 文案不出错误卡（card 为 null），但 stopReason 必须落进 run，
-  // 否则 agent_settled 会把中断收口成 completed（docs/design/76 §5.3）。
-  if (message.stopReason === "aborted") {
-    next = recordStopReason(next, "aborted", message.errorMessage);
+  let next = current ? entries.slice(0, -1) : [...entries];
+  if (blocks.length) {
+    next.push({ kind: "assistant", id: current?.id ?? uid(), blocks, at: Date.now() });
   }
-  // 空内容且非错误：丢掉空 assistant 壳
-  if (rebuilt.length === 0 && !card?.title) {
-    if (last.blocks.length === 0) {
-      // 空壳也要落 stopReason（abort 残留的空错误消息正好命中这里），
-      // 否则 agent_settled 会把 run 误收口为 completed
-      if (card) {
-        next = recordStopReason(next, card.stopReason, card.title ? card.message : undefined);
-      }
-      next.pop();
-      return next;
-    }
-    return entries;
-  }
-  if (rebuilt.length > 0 || last.blocks.length > 0) {
-    next[next.length - 1] = {
-      ...last,
-      blocks: rebuilt.length > 0 ? rebuilt : last.blocks,
-      at: Date.now(),
-    };
-  } else {
-    next.pop();
-  }
-
   if (card) {
     next = recordStopReason(next, card.stopReason, card.title ? card.message : undefined);
-    if (card.title && !deferModelCard) {
-      next = upsertRunErrorCard(next, card.title, card.message, card.errorKey ?? "llm");
+    // Auto-retry may recover. Only a settled failure should show the model error card.
+    if (card.title && card.stopReason !== "error") {
+      next = upsertRunErrorCard(next, card.title, card.message, card.errorKey);
     }
   }
   return next;
@@ -2024,6 +1951,7 @@ function entriesFromMessages(messages: PiChatMessage[], sessionStartedAt?: numbe
     }
 
     if (message.role === "assistant") {
+      if (message.display === false) continue;
       if (pendingRunStart !== null && !runOpened) {
         openSyntheticRun(pendingRunStart);
       }
@@ -2040,52 +1968,30 @@ function entriesFromMessages(messages: PiChatMessage[], sessionStartedAt?: numbe
       const card = errorCardFromStopReason(message.stopReason, message.errorMessage);
       if (card) {
         runLastStopReason = card.stopReason;
-        // 历史装载：同轮只保留最后一条错误卡（与实时语义一致）
-        if (card.title) {
-          if (runErrorEntryId) {
-            const idx = entries.findIndex((e) => e.id === runErrorEntryId && e.kind === "error");
-            if (idx >= 0) {
-              entries[idx] = {
-                kind: "error",
-                id: runErrorEntryId,
-                errorKey: card.errorKey,
-                title: card.title,
-                message: card.message,
-                at: ts,
-              };
-            }
-          } else {
-            const errorId = uid();
-            entries.push({
-              kind: "error",
-              id: errorId,
-              errorKey: card.errorKey,
-              title: card.title,
-              message: card.message,
-              at: ts,
-            });
-            runErrorEntryId = errorId;
-            for (let i = entries.length - 1; i >= 0; i -= 1) {
-              const entry = entries[i];
-              if (entry.kind === "run" && entry.status === "running") {
-                entries[i] = {
-                  ...entry,
-                  errorEntryId: errorId,
-                  lastStopReason: card.stopReason,
-                  lastErrorMessage: card.title ? card.message : entry.lastErrorMessage,
-                };
-                break;
-              }
-            }
-          }
+        // Replace an earlier retry error after the new partial response, or clear it on recovery.
+        if (runErrorEntryId) {
+          const index = entries.findIndex((entry) => entry.id === runErrorEntryId);
+          if (index >= 0) entries.splice(index, 1);
+        }
+        runErrorEntryId = card.title ? (runErrorEntryId ?? uid()) : null;
+        if (runErrorEntryId) {
+          entries.push({
+            kind: "error",
+            id: runErrorEntryId,
+            errorKey: card.errorKey,
+            title: card.title,
+            message: card.message,
+            at: ts,
+          });
         }
         for (let i = entries.length - 1; i >= 0; i -= 1) {
           const entry = entries[i];
           if (entry.kind === "run" && entry.status === "running") {
             entries[i] = {
               ...entry,
+              errorEntryId: runErrorEntryId,
               lastStopReason: card.stopReason,
-              lastErrorMessage: card.title ? card.message : entry.lastErrorMessage,
+              lastErrorMessage: card.title ? card.message : null,
             };
             break;
           }
@@ -2184,11 +2090,13 @@ function attachToolResult(entries: SessionEntry[], message: PiChatMessage, ended
 
 /** 从 pi 消息 content 数组装配渲染块；toolBlocksById 用于保留流式期的工具块状态。 */
 function blocksFromContent(
-  content: unknown[],
+  content: unknown,
   toolBlocksById: Map<string, ToolAssistantBlock> | null,
 ): AssistantBlock[] {
   const blocks: AssistantBlock[] = [];
-  content.forEach((raw, contentIndex) => {
+  const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
+  if (!Array.isArray(parts)) return blocks;
+  parts.forEach((raw: unknown, contentIndex) => {
     const text = asRecord(raw);
     if (text && text.type === "text" && typeof text.text === "string") {
       blocks.push(

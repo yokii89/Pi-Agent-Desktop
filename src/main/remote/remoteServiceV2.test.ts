@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionPushMessage, SessionUiPush } from "../../shared/ipc";
+import type { PiAgentEvent, SessionPushMessage, SessionUiPush } from "../../shared/ipc";
 import { ControlError, type Grant, LIMITS, RELAY_FEATURES } from "../../shared/remote";
+import {
+  createSessionRunSignalTracker,
+  type SessionRunSignalHandler,
+} from "../../shared/sessionRunSignals";
 import { publishProjectCatalogChange } from "../settings/projectCatalogEvents";
 import { loadRemoteCredential } from "../settings/remoteStore";
 
@@ -94,7 +98,14 @@ vi.mock("./desktopSource", () => ({
         projectIds: ["project"],
       },
     ];
-    observe = () => true;
+    private readonly track: (event: SessionPushMessage) => void;
+    constructor(onRunSignal: SessionRunSignalHandler) {
+      this.track = createSessionRunSignalTracker(onRunSignal, "agent_settled");
+    }
+    observe(event: SessionPushMessage) {
+      this.track(event);
+      return true;
+    }
     sessions = async () => fixture.sessions;
     interactions = async () => fixture.interactions;
     notificationSession = async () => ({ id: "session-id", title: "Task", projectId: "project" });
@@ -167,7 +178,7 @@ beforeEach(() => {
           : path.endsWith("/auth/desktop-access")
             ? {
                 accessToken: "a".repeat(43),
-                accessExpiresAt: new Date(now + 300_000).toISOString(),
+                accessExpiresAt: new Date(now + LIMITS.accessMs).toISOString(),
               }
             : { grant: fixture.grant };
       return {
@@ -208,7 +219,7 @@ function authenticateSocket(socket: FakeSocket) {
       grantId: "desktop-grant",
       grantVersion: 1,
       connectionGeneration: 1,
-      accessExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+      accessExpiresAt: new Date(Date.now() + LIMITS.accessMs).toISOString(),
     },
   });
 }
@@ -232,7 +243,7 @@ function route(accountId = fixture.owner) {
       grantId: "grant",
       grantVersion: 1,
       connectionGeneration: 1,
-      accessExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+      accessExpiresAt: new Date(Date.now() + LIMITS.accessMs).toISOString(),
     },
     frame: { version: 1, type: "request", id: randomUUID(), command: "projects.list", payload: {} },
   };
@@ -589,18 +600,28 @@ describe("desktop v2 service", () => {
     ).toBe(false);
     fixture.interactions = [];
     await dispatchNotifications();
-    const publish = (kind: "start" | "finished" | "failed") => {
-      const payload =
-        kind === "start"
-          ? { type: "agent_start" as const }
-          : kind === "failed"
-            ? { type: "agent_settled" as const, aborted: true }
-            : { type: "agent_settled" as const };
+    const publish = (...payload: PiAgentEvent[]) => {
       for (const listener of fixture.eventListeners)
-        listener({ sessionId: "runtime-session-id", type: "event", payload });
+        listener({ sessionId: "runtime-session-id", type: "eventBatch", payload });
+    };
+    const notifications = () =>
+      socket.send.mock.calls
+        .map(([raw]) => JSON.parse(raw))
+        .filter((frame) => frame.type === "task_notification")
+        .map((frame) => frame.notification.kind);
+    const start = { type: "agent_start" } as const;
+    const settled = { type: "agent_settled" } as const;
+    const failure: PiAgentEvent = {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [],
+        stopReason: "error",
+        errorMessage: "private provider detail",
+      },
     };
     fixture.sessions[0].status = "running";
-    publish("start");
+    publish(start);
     await dispatchNotifications();
     const sentBeforeNotice = socket.send.mock.calls.length;
     expect(fixture.uiListeners.size).toBe(1);
@@ -617,7 +638,7 @@ describe("desktop v2 service", () => {
       socket.send.mock.calls.slice(sentBeforeNotice).map(([raw]) => JSON.parse(raw).type),
     ).not.toContain("task_notification");
     fixture.sessions[0].status = "idle";
-    publish("finished");
+    publish(settled);
     await dispatchNotifications();
     await vi.waitFor(() =>
       expect(
@@ -629,10 +650,11 @@ describe("desktop v2 service", () => {
       ).toBe(true),
     );
     fixture.sessions[0].status = "running";
-    publish("start");
+    publish(start, failure);
     await dispatchNotifications();
+    expect(notifications()).toEqual(["interaction", "finished"]);
     fixture.sessions[0].status = "idle";
-    publish("failed");
+    publish(settled);
     await dispatchNotifications();
     await vi.waitFor(() =>
       expect(
@@ -643,6 +665,29 @@ describe("desktop v2 service", () => {
         ),
       ).toBe(true),
     );
+    publish(settled);
+    await dispatchNotifications();
+    expect(notifications()).toEqual(["interaction", "finished", "failed"]);
+    expect(JSON.stringify(socket.send.mock.calls)).not.toContain("private provider detail");
+
+    publish(
+      start,
+      failure,
+      { type: "agent_end", willRetry: true },
+      { type: "auto_retry_end", success: false, finalError: "Retry cancelled" },
+    );
+    await dispatchNotifications();
+    expect(notifications()).toHaveLength(3);
+    publish({ ...settled, aborted: true });
+    await dispatchNotifications();
+    expect(notifications().slice(3)).toEqual(["finished"]);
+
+    publish(start, failure, settled, start, { type: "auto_retry_end", success: true }, settled);
+    await dispatchNotifications();
+    expect(notifications().slice(4)).toEqual(["finished"]);
+    publish(start, { type: "auto_retry_end", success: false }, settled);
+    await dispatchNotifications();
+    expect(notifications().slice(5)).toEqual(["failed"]);
   });
   it("closes on another account's context before exposing project data", async () => {
     const socket = await connected();

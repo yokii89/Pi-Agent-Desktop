@@ -1,4 +1,5 @@
-import type { SessionPushMessage } from "./ipc";
+import type { PiAgentEvent, SessionPushMessage } from "./ipc";
+import { isAbortErrorMessage } from "./modelFailure";
 
 /**
  * 一次 run 的收口语义。提示音与输入栏伙伴共用同一份判定（docs/design/18）：
@@ -22,6 +23,27 @@ export type SessionRunSignal =
 
 export type SessionRunSignalHandler = (sessionId: string, signal: SessionRunSignal) => void;
 
+/** Sidebar and notification consumers must resolve old cancellation messages and retry results alike. */
+export function runStopReason(event: PiAgentEvent, previous?: string): string | undefined {
+  if (event.type === "agent_start") return undefined;
+  if (event.type === "agent_settled" && event.aborted) return "aborted";
+  if (event.type === "message_end") {
+    const msg = event.message;
+    if (msg?.role !== "assistant" || msg.display === false || !msg.stopReason) return previous;
+    return msg.stopReason === "error" && isAbortErrorMessage(msg.errorMessage)
+      ? "aborted"
+      : msg.stopReason;
+  }
+  if (event.type === "auto_retry_end") {
+    if (event.success === false) {
+      if (!event.finalError?.trim() && previous === "aborted") return previous;
+      return isAbortErrorMessage(event.finalError) ? "aborted" : "error";
+    }
+    if (event.success && previous === "error") return undefined;
+  }
+  return previous;
+}
+
 /** 按消费方选择收口时机；桌面通知必须等会话级 settled，提示音保留原有时机。 */
 export function createSessionRunSignalTracker(
   emit: SessionRunSignalHandler,
@@ -32,72 +54,36 @@ export function createSessionRunSignalTracker(
   /** 本 run 已发过 failed 的会话，避免重试耗尽 + agent_end 双发。 */
   const failedEmitted = new Set<string>();
 
-  type PiEvent = Extract<SessionPushMessage, { type: "event" }>["payload"];
-
-  const handleEvent = (sessionId: string, event: PiEvent): void => {
+  const handleEvent = (sessionId: string, event: PiAgentEvent): void => {
     if (event.type === "agent_start") {
       // 新 attempt 可能在第一条 assistant 前被中断，不能沿用上一 attempt 的失败原因。
-      if (settleOn === "agent_settled") stopReasons.delete(sessionId);
+      stopReasons.delete(sessionId);
       running.add(sessionId);
       failedEmitted.delete(sessionId);
       emit(sessionId, { kind: "started" });
       return;
     }
-    if (event.type === "message_end") {
-      const msg = event.message;
-      if (msg?.role === "assistant" && msg.stopReason) {
-        stopReasons.set(sessionId, msg.stopReason);
-      }
+    if (event.type === "message_end" || event.type === "auto_retry_end") {
+      // A retry can settle without a final assistant message.
+      if (running.has(sessionId))
+        stopReasons.set(sessionId, runStopReason(event, stopReasons.get(sessionId)));
       return;
     }
-    if (event.type === "auto_retry_end") {
-      // 不在此发终态：重试耗尽由终态 agent_end(error) 收口，
-      // 取消重试没有终态 agent_end，交给 agent_settled 兜底（docs/design/76 §5.2）
-      return;
-    }
-    if (event.type === "agent_end") {
-      if (settleOn === "agent_settled") return;
-      // willRetry：自动重试/压缩续跑尚未收口，不算终态
-      if (event.willRetry === true) return;
-      const reason = stopReasons.get(sessionId);
-      stopReasons.delete(sessionId);
-      const wasRunning = running.delete(sessionId);
-      if (!wasRunning) return;
-      if (reason === "error") {
-        if (!failedEmitted.has(sessionId))
-          emit(sessionId, { kind: "failed", reason: "agent error" });
-        failedEmitted.delete(sessionId);
-      } else if (reason === "aborted") {
-        failedEmitted.delete(sessionId);
-        emit(sessionId, { kind: "interrupted" });
-      } else if (reason === "length") {
-        failedEmitted.delete(sessionId);
-        emit(sessionId, { kind: "truncated" });
-      } else {
-        failedEmitted.delete(sessionId);
-        emit(sessionId, { kind: "completed" });
-      }
-      return;
-    }
-    if (event.type === "agent_settled") {
-      // 桌面通知在此收口；提示音仅在没有终态 agent_end 时兜底。
-      const wasRunning = running.delete(sessionId);
-      const reason = stopReasons.get(sessionId);
-      stopReasons.delete(sessionId);
-      if (!wasRunning || failedEmitted.has(sessionId)) {
-        failedEmitted.delete(sessionId);
-        return;
-      }
-      // aborted 优先于 stopReason：退避期残留的是上一 attempt 的 error
-      if (event.aborted === true || (settleOn === "agent_settled" && reason === "aborted")) {
-        emit(sessionId, { kind: "interrupted" });
-      } else if (reason === "error") {
-        emit(sessionId, { kind: "failed", reason: "agent error" });
-      } else if (reason === "length") {
-        emit(sessionId, { kind: "truncated" });
-      } else {
-        emit(sessionId, { kind: "completed" });
-      }
+    if (event.type !== "agent_settled" && event.type !== "agent_end") return;
+    if (event.type === "agent_end" && (settleOn === "agent_settled" || event.willRetry)) return;
+    const reason = runStopReason(event, stopReasons.get(sessionId));
+    stopReasons.delete(sessionId);
+    const wasRunning = running.delete(sessionId);
+    if (failedEmitted.delete(sessionId) || !wasRunning) return;
+    // A cancellation during backoff wins over the error from the previous attempt.
+    if (reason === "aborted") {
+      emit(sessionId, { kind: "interrupted" });
+    } else if (reason === "error") {
+      emit(sessionId, { kind: "failed", reason: "agent error" });
+    } else if (reason === "length") {
+      emit(sessionId, { kind: "truncated" });
+    } else {
+      emit(sessionId, { kind: "completed" });
     }
   };
 

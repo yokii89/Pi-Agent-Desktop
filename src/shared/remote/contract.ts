@@ -7,7 +7,7 @@ export const LIMITS = {
   activationMs: 60_000,
   grantMs: 30 * 86_400_000,
   refreshIdleMs: 7 * 86_400_000,
-  accessMs: 300_000,
+  accessMs: 3 * 60 * 60_000,
   desktopMs: 90 * 86_400_000,
   authMs: 5_000,
   pollMs: 2_000,

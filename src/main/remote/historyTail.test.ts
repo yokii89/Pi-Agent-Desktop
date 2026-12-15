@@ -10,6 +10,31 @@ const raw = (text: string): PiChatMessage => ({
 });
 
 describe("bounded remote generation tail", () => {
+  it.each([
+    { stopReason: "error", errorMessage: "503", text: "partial" },
+    { stopReason: "error", errorMessage: "Request aborted", text: "" },
+    { stopReason: "aborted", errorMessage: "", text: "partial" },
+  ])(
+    "clears a running preview on $stopReason ($errorMessage)",
+    ({ stopReason, errorMessage, text }) => {
+      const tails = new RemoteHistoryTail();
+      tails.observe({
+        sessionId: "session",
+        type: "event",
+        payload: { type: "message_start", message: raw("partial") },
+      });
+      tails.observe({
+        sessionId: "session",
+        type: "event",
+        payload: {
+          type: "message_end",
+          message: { ...raw(text), stopReason, errorMessage },
+        },
+      });
+      expect(tails.current("session", empty)).toEqual(EMPTY_TAIL);
+    },
+  );
+
   it("keeps a stable preview identity and clears it as soon as the final text is persisted", () => {
     const tails = new RemoteHistoryTail();
     tails.observe({

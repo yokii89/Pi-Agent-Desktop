@@ -788,6 +788,108 @@ describe("agent_settled 收口 (docs/design/76)", () => {
   const errorCards = (entries: SessionEntry[]): SessionEntry[] =>
     entries.filter((entry) => entry.kind === "error");
 
+  it("缺少 message_start 时保留先前的回复和本次失败前的正文", () => {
+    const entries = replay([
+      { type: "agent_start" },
+      assistantEnd("stop", undefined, [{ type: "text", text: "before" }]),
+      assistantEnd("error", "503", [{ type: "text", text: "partial" }]),
+      { type: "agent_settled" },
+    ]);
+    expect(entries).toMatchObject([
+      { kind: "run", status: "failed" },
+      { kind: "assistant", blocks: [{ text: "before" }] },
+      { kind: "assistant", blocks: [{ text: "partial" }] },
+      { kind: "error", errorKey: "llm", message: "503" },
+    ]);
+  });
+
+  it.each([" Request aborted. ", "请求已中断", "Retry canceled"])(
+    "缺少开始和中断字段时识别 %s",
+    (detail) => {
+      const entries = replay([
+        { type: "agent_start" },
+        assistantEnd("error", detail),
+        { type: "agent_settled" },
+      ]);
+      expect(run(entries).status).toBe("interrupted");
+      expect(errorCards(entries)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["quota exceeded", "quota exceeded"],
+    [undefined, "未知错误"],
+  ])("空重试详情沿用 %s 或显示本地化兜底", (message, expected) => {
+    const entries = replay([
+      { type: "agent_start" },
+      { type: "auto_retry_start", attempt: 1, maxAttempts: 1, errorMessage: message },
+      { type: "auto_retry_end", success: false, finalError: "  " },
+      { type: "agent_settled" },
+    ]);
+    expect(run(entries).status).toBe("failed");
+    expect(errorCards(entries)).toMatchObject([{ errorKey: "llm", message: expected }]);
+  });
+
+  it.each([
+    ["stop", "completed"],
+    ["aborted", "interrupted"],
+    ["error", "failed"],
+  ])("历史中的重试以最后一次 %s 收口，错误卡在对应的正文之后", (stopReason, expected) => {
+    const entries = sessionEntriesReducer([], {
+      type: "loadMessages",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "question" }] },
+        { role: "assistant", content: [], stopReason: "error", errorMessage: "first" },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "last output" }],
+          stopReason,
+          errorMessage: stopReason === "error" ? "final" : undefined,
+        },
+        {
+          role: "assistant",
+          display: false,
+          content: [],
+          stopReason: "error",
+          errorMessage: "hidden",
+        },
+      ],
+    });
+    expect(run(entries).status).toBe(expected);
+    expect(errorCards(entries)).toHaveLength(stopReason === "error" ? 1 : 0);
+    if (stopReason === "error")
+      expect(entries.at(-1)).toMatchObject({ kind: "error", message: "final" });
+  });
+
+  it("保留流中收到的部分正文并在空错误消息结束时撤销光标", () => {
+    const entries = replay([
+      { type: "agent_start" },
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "partial" },
+      },
+      assistantEnd("error", "503"),
+    ]);
+    expect(entries.at(-1)).toMatchObject({
+      kind: "assistant",
+      blocks: [{ text: "partial", streaming: false }],
+    });
+    expect(errorCards(entries)).toHaveLength(0);
+  });
+
+  it("重试取消后缺失最终详情时仍按中断收口，忽略迟到的重试事件", () => {
+    const entries = replay([
+      { type: "agent_start" },
+      assistantEnd("error", "Request aborted"),
+      { type: "auto_retry_end", success: false },
+      { type: "agent_settled" },
+      { type: "auto_retry_end", success: false, finalError: "stale" },
+    ]);
+    expect(run(entries).status).toBe("interrupted");
+    expect(errorCards(entries)).toHaveLength(0);
+  });
+
   it("重试退避期被中断（无终态 agent_end）：settled(aborted) 落成 interrupted，无错误卡", () => {
     const entries = replay([
       { type: "agent_start" },

@@ -11,7 +11,10 @@ import {
   type RemoteProjectFolder,
   type RemoteSessionConfiguration,
 } from "../../shared/remote/business";
-import { createSessionRunSignalTracker } from "../../shared/sessionRunSignals";
+import {
+  createSessionRunSignalTracker,
+  type SessionRunSignalHandler,
+} from "../../shared/sessionRunSignals";
 import { pendingUiRequests } from "../session/extensionUi";
 import { getPiAgentDir } from "../session/piInfo";
 import {
@@ -122,10 +125,14 @@ export class DesktopReadOnlySource implements ReadOnlySource {
   // An exit is delivered after the runtime registry has dropped the process.
   private readonly runningFiles = new Map<string, string>();
   private readonly failedFiles = new Set<string>();
+  constructor(private readonly onRunSignal?: SessionRunSignalHandler) {}
+
   private readonly observeRun = createSessionRunSignalTracker((runtimeId, signal) => {
     const liveFile = signal.kind === "crashed" ? null : getLiveSessionFile(runtimeId);
     const file = liveFile ?? this.runningFiles.get(runtimeId);
     this.runningFiles.delete(runtimeId);
+    // The catalog and phone notifications must agree, including for short runs between ticks.
+    if (signal.kind !== "crashed" || file) this.onRunSignal?.(runtimeId, signal);
     if (!file) return;
     const key = outcomeKey(file);
     this.failedFiles.delete(key);

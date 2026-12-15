@@ -67,6 +67,7 @@ export interface RemoteMessage {
   toolKind?: RemoteToolKind;
   state?: "running" | "done";
   isError?: boolean;
+  modelError?: true;
 }
 export interface RemoteInteraction extends PublicInteraction {
   projectId: string;

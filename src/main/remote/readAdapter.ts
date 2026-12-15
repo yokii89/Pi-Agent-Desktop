@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { HISTORY_TEXT_LIMIT } from "../../shared/remote/history";
 import { HISTORY_IMAGE_BYTES, type RemoteImage } from "../../shared/remote/images";
 import { classifyRemoteTool } from "../../shared/remote/toolKind";
 import type { RemoteMessage } from "./readOnlyBridge";
-import { sanitizeRemoteText } from "./sanitize";
+import { remoteModelFailure, sanitizeRemoteText } from "./sanitize";
 import { scanTranscript, TRANSCRIPT_SCAN_BYTES } from "./transcriptScan";
 
 /** Whole-file scan budget; scanning uses fixed-size blocks and bounded lines. */
 export const REMOTE_HISTORY_BYTES = TRANSCRIPT_SCAN_BYTES;
 const MAX_MESSAGES = 2_000;
-const MESSAGE_CHUNK = 6_000;
 
 function inside(root: string, file: string): boolean {
   const relative = path.relative(root, file);
@@ -115,19 +115,31 @@ export function projectRemoteMessages(
         : undefined;
     const isError = role === "tool" && item.isError === true;
     const images = remoteUserImages(item).map(({ image }) => image);
-    if (!body.trim() && !images.length) continue;
-    for (let start = 0; start < Math.max(body.length, 1); start += MESSAGE_CHUNK) {
+    const failure = remoteModelFailure(item);
+    const length = body.trim() || images.length ? Math.max(body.length, 1) : 0;
+    const preview =
+      running &&
+      role === "assistant" &&
+      item.stopReason !== "error" &&
+      item.stopReason !== "aborted";
+    for (let start = 0; start < length; start += HISTORY_TEXT_LIMIT) {
       messages.push({
         id: `m_${index}_${start}`,
         role,
-        text: body.slice(start, start + MESSAGE_CHUNK),
+        text: body.slice(start, start + HISTORY_TEXT_LIMIT),
         ...(start === 0 && images.length ? { images } : {}),
         ...(toolKind ? { toolKind } : {}),
-        state:
-          role === "assistant" && running && start + MESSAGE_CHUNK >= body.length
-            ? "running"
-            : "done",
+        state: preview && start + HISTORY_TEXT_LIMIT >= body.length ? "running" : "done",
         ...(isError ? { isError: true } : {}),
+      });
+    }
+    if (failure !== undefined) {
+      messages.push({
+        id: `m_${index}_error`,
+        role: "assistant",
+        state: "done",
+        modelError: true,
+        text: failure,
       });
     }
   }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Grant, RELAY_FEATURES, RELAY_TIMING } from "../../shared/remote";
+import { type Grant, LIMITS, RELAY_FEATURES, RELAY_TIMING } from "../../shared/remote";
 
 const f = vi.hoisted(() => ({
   request: vi.fn(),
@@ -109,7 +109,7 @@ beforeEach(() => {
   });
   vi.stubGlobal("WebSocket", FakeSocket);
   FakeSocket.instances = [];
-  f.request.mockResolvedValue({ token: "access", expires: Date.now() + 300_000 });
+  f.request.mockResolvedValue({ token: "access", expires: Date.now() + LIMITS.accessMs });
   service = new RemoteService();
 });
 afterEach(() => {
@@ -137,7 +137,7 @@ const authenticate = async (socket: FakeSocket) => {
         grantId: "grant-1",
         grantVersion: 1,
         connectionGeneration: 1,
-        accessExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+        accessExpiresAt: new Date(Date.now() + LIMITS.accessMs).toISOString(),
       },
     }),
   });
@@ -155,7 +155,7 @@ describe("remote service pause and shutdown", () => {
     );
     const starting = service.start();
     service.stop();
-    resolve({ token: "late-access", expires: Date.now() + 300_000 });
+    resolve({ token: "late-access", expires: Date.now() + LIMITS.accessMs });
     await starting;
     expect(FakeSocket.instances).toHaveLength(0);
     expect(service.snapshot()).toMatchObject({ connected: false, qr: null, claim: null });
@@ -171,7 +171,7 @@ describe("remote service pause and shutdown", () => {
     const stale = service.start();
     service.stop();
     await service.start();
-    resolve({ token: "stale", expires: Date.now() + 300_000 });
+    resolve({ token: "stale", expires: Date.now() + LIMITS.accessMs });
     await stale;
     expect(FakeSocket.instances).toHaveLength(1);
     expect(FakeSocket.instances[0].url).toBe("wss://relay.example/v2/connect/desktop-1");

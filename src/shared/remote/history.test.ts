@@ -24,6 +24,38 @@ const reply = {
   more: false,
 };
 
+describe("saved model failures", () => {
+  const failure = { ...reply.messages[0], modelError: true, text: "" };
+  it("round trips a title-only failure in full and simplified history", () => {
+    expect(parseHistoryRecord(failure)).toEqual(failure);
+    for (const mode of [{}, projection]) {
+      const page = { ...reply, ...mode, messages: [failure] };
+      expect(parseHistoryReply(page, { ...query, ...mode })).toEqual(page);
+    }
+  });
+
+  it("rejects live failures and mixed role or tool metadata", () => {
+    for (const patch of [
+      { role: "tool" },
+      { role: "user" },
+      { state: "running" },
+      { modelError: false },
+      { modelError: "true" },
+      { modelError: null },
+      { toolKind: "read" },
+      { toolName: "read" },
+      { isError: true },
+      { isError: false },
+      { images: [] },
+    ])
+      expect(() => parseHistoryRecord({ ...failure, ...patch })).toThrow("INVALID_FRAME");
+    for (const state of ["running", "done"]) {
+      const tail = { revision: "live", messages: [{ ...failure, state }] };
+      expect(() => parseHistoryReply({ ...reply, tail }, query)).toThrow("INVALID_FRAME");
+    }
+  });
+});
+
 describe("history image descriptions", () => {
   const image = { id: "a".repeat(64), mimeType: "image/png", bytes: HISTORY_IMAGE_BYTES };
   const user = { id: "user", position: 0, role: "user", text: "", state: "done", images: [image] };

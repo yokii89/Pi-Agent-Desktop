@@ -27,6 +27,66 @@ const line = (message: unknown, extra = {}) =>
   JSON.stringify({ type: "message", message, ...extra });
 
 describe("remote history projection", () => {
+  it("keeps the failure label without forwarding credential-bearing provider details", () => {
+    for (const errorMessage of [
+      "Authorization: Bearer example",
+      '{"api_key":"example"}',
+      "?access_token=example",
+      "https://example.test/path?key=example",
+      "https://me:some-password@example.test/",
+      "Bad API key provided: abcdefghijklmnop",
+      "Cookie: example",
+      "X-Api-Key: example",
+      'Failed: {"refreshToken":"example"}',
+      `${"x".repeat(6_000)} Authorization: secret`,
+    ]) {
+      expect(
+        projectRemoteMessages([{ role: "assistant", stopReason: "error", errorMessage }]),
+      ).toMatchObject([{ modelError: true, text: "" }]);
+    }
+  });
+
+  it("preserves finished partial chunks and bounds the single error after redaction", () => {
+    const content = "a".repeat(6_001);
+    const errorMessage = `${"b".repeat(5_998)}😀${"x".repeat(50)}`;
+    const result = projectRemoteMessages(
+      [{ role: "assistant", content, stopReason: "error", errorMessage }],
+      true,
+    );
+    expect(result).toMatchObject([
+      { id: "m_0_0", text: content.slice(0, 6_000), state: "done" },
+      { id: "m_0_6000", text: "a", state: "done" },
+      { id: "m_0_error", modelError: true, text: `${"b".repeat(5_998)}…`, state: "done" },
+    ]);
+  });
+
+  it("suppresses cancellation residue without hiding the partial reply or genuine errors", () => {
+    const assistant = { role: "assistant", stopReason: "error" };
+    expect(
+      projectRemoteMessages(
+        [
+          { ...assistant, errorMessage: " 请求已中断。 " },
+          { ...assistant, content: "partial", errorMessage: " Request aborted. " },
+          { ...assistant, errorMessage: "Request aborted by provider after timeout" },
+          { ...assistant, errorMessage: 500 },
+          { ...assistant, role: "user", errorMessage: "user failure" },
+          { ...assistant, role: "toolResult", errorMessage: "tool failure" },
+        ],
+        true,
+      ),
+    ).toEqual([
+      { id: "m_1_0", role: "assistant", text: "partial", state: "done" },
+      {
+        id: "m_2_error",
+        role: "assistant",
+        modelError: true,
+        text: "Request aborted by provider after timeout",
+        state: "done",
+      },
+      { id: "m_3_error", role: "assistant", modelError: true, text: "", state: "done" },
+    ]);
+  });
+
   it("handles string and block text while dropping hidden, custom, thinking and tool-call content", () => {
     expect(
       projectRemoteMessages([

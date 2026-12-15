@@ -41,6 +41,8 @@ export interface HistoryMessage {
   /** Legacy label accepted from older desktop versions. */
   toolName?: string;
   isError?: boolean;
+  /** Committed assistant failure. Empty text means only the localized label is available. */
+  modelError?: true;
 }
 
 export interface HistoryRecord extends HistoryMessage {
@@ -115,7 +117,7 @@ export function parseHistoryQuery(value: unknown): HistoryQuery {
   };
 }
 
-function message(value: unknown): HistoryMessage {
+function message(value: unknown, committed = false): HistoryMessage {
   const r = record(value);
   const { role, state, text, toolKind, toolName, isError } = r;
   let images: RemoteImage[] | undefined;
@@ -147,6 +149,14 @@ function message(value: unknown): HistoryMessage {
     text.length > HISTORY_TEXT_LIMIT ||
     (toolKind !== undefined && !isRemoteToolKind(toolKind)) ||
     (toolName !== undefined && (typeof toolName !== "string" || toolName.length > 120)) ||
+    (Object.hasOwn(r, "modelError") &&
+      (!committed ||
+        role !== "assistant" ||
+        state !== "done" ||
+        r.modelError !== true ||
+        toolKind !== undefined ||
+        toolName !== undefined ||
+        isError !== undefined)) ||
     (isError !== undefined && typeof isError !== "boolean")
   )
     return fail("INVALID_FRAME");
@@ -158,13 +168,14 @@ function message(value: unknown): HistoryMessage {
     ...(images ? { images } : {}),
     ...(toolKind !== undefined ? { toolKind } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
+    ...(r.modelError === true ? { modelError: true } : {}),
     ...(isError === true ? { isError } : {}),
   };
 }
 
 export function parseHistoryRecord(value: unknown): HistoryRecord {
   const r = record(value);
-  const item = message(r);
+  const item = message(r, true);
   if (
     item.state !== "done" ||
     typeof r.position !== "number" ||
@@ -195,7 +206,7 @@ export function parseHistoryReply(value: unknown, query: HistoryQuery): HistoryR
     if (query.direction === "before" || !Array.isArray(t.messages) || t.messages.length > 4)
       return fail("INVALID_FRAME");
     if (byteLength(JSON.stringify(t)) > HISTORY_TAIL_BYTES) return fail("FRAME_TOO_LARGE");
-    tail = { revision: id(t.revision), messages: t.messages.map(message) };
+    tail = { revision: id(t.revision), messages: t.messages.map((item) => message(item)) };
     if (requested?.contentMode === "simplified" && tail.messages.length > 0)
       return fail("INVALID_FRAME");
   }

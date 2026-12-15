@@ -118,7 +118,30 @@ describe("scanSessionFile", () => {
     expect(changed.conversationActivity).not.toBe(pure.conversationActivity);
   });
 
+  it("advances conversation activity for an error without assistant text", async () => {
+    const file = await writeSession([HEADER, USER]);
+    const first = await scanSessionFile(file);
+    const failure = conversationEntry([], { stopReason: "error", errorMessage: "503" });
+    await fsp.appendFile(file, `${failure}\n`);
+    const appended = await scanSessionFile(file, first.scannedBytes);
+    expect(appended.conversationActivity).toMatch(/^[a-f0-9]{64}$/);
+    expect(appended.conversationActivity).not.toBe(first.conversationActivity);
+    expect((await scanSessionFile(file)).conversationActivity).toBe(appended.conversationActivity);
+  });
+
+  it("uses only remotely visible failure details for the conversation revision", async () => {
+    const revision = async (errorMessage: string) => {
+      const failure = conversationEntry([], { stopReason: "error", errorMessage });
+      return (await scanSessionFile(await writeSession([HEADER, USER, failure])))
+        .conversationActivity;
+    };
+    expect(await revision("Bearer private1")).toBe(await revision("Bearer private2"));
+    expect(await revision("503 /home/a/file")).toBe(await revision("503 /home/b/file"));
+    expect(await revision("503")).not.toBe(await revision("429"));
+  });
+
   it.each([
+    ["cancelled", [], { stopReason: "error", errorMessage: "This operation was aborted" }],
     ["thinking", [{ type: "thinking", thinking: "private" }], {}],
     ["tool call", [{ type: "toolCall", arguments: { command: "private" } }], {}],
     ["tool result", [{ type: "text", text: "tool body" }], { role: "toolResult" }],

@@ -24,7 +24,16 @@ export const RELAY_TIMING = {
   directoryRefreshMs: 120_000,
   overviewLeaseMs: 180_000,
   localReconcileMs: 10_000,
-  renewBeforeMs: 60_000,
+  /** Room access token renews this early; normal interval = LIMITS.accessMs - renewBeforeMs. */
+  renewBeforeMs: 5 * 60_000,
+  /** Auth0 access tokens have shorter lifetimes and keep their own renewal window. */
+  accountRenewBeforeMs: 60_000,
+  /** Wait for a reauthenticate acknowledgement before replacing the socket. */
+  renewAckMs: 15_000,
+  /** Backoff between failed credential acquisitions inside the renewal window. */
+  renewRetryMs: 30_000,
+  /** Foreground app_state round trip before replacing a possibly stale socket. */
+  resumeCheckMs: 15_000,
   unavailableRetryMs: 300_000,
 } as const;
 

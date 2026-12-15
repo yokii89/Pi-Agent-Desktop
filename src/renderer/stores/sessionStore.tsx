@@ -26,6 +26,7 @@ import type {
   SessionSummary,
 } from "../../shared/ipc";
 import { isThinkingLevelId } from "../../shared/ipc";
+import { runStopReason } from "../../shared/sessionRunSignals";
 import type { BrowserConsoleError, BrowserContextItem } from "../services/browserService";
 import { piService } from "../services/piService";
 import { procService } from "../services/procService";
@@ -998,10 +999,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     const applySideEffects = (sessionId: SessionId, event: PiAgentEvent): void => {
       const { type } = event;
+      if (type === "message_end" || type === "auto_retry_end") {
+        const reason = runStopReason(event, lastStopReasonsRef.current.get(sessionId));
+        if (reason) lastStopReasonsRef.current.set(sessionId, reason);
+        else lastStopReasonsRef.current.delete(sessionId);
+      }
       if (type === "message_end" && event.message.role === "assistant") {
-        if (event.message.stopReason) {
-          lastStopReasonsRef.current.set(sessionId, event.message.stopReason);
-        }
         if (sessionId === activeKeyRef.current) {
           const shouldRefresh = shouldRefreshLoadedModel(
             loadedModels.current,
@@ -1058,9 +1061,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         scheduleClaim(sessionId);
       } else if (type === "agent_settled") {
         // 认领 JSONL、侧栏重排、待读标记、上下文用量都跟着收口点走
-        const stopReason = lastStopReasonsRef.current.get(sessionId) ?? null;
+        const stopReason = runStopReason(event, lastStopReasonsRef.current.get(sessionId));
         lastStopReasonsRef.current.delete(sessionId);
-        const aborted = event.aborted === true;
+        const aborted = stopReason === "aborted";
         void claimSessionFile(sessionId).then((file) => {
           rematerializeSidebar();
           if (!file) return;

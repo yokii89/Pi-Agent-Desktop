@@ -47,6 +47,11 @@ export class RemoteHistoryTail {
   }
 
   private set(sessionId: string, raw: PiChatMessage, start: boolean, end: boolean): void {
+    // An empty cancellation or hidden failure must also clear the previous preview.
+    if (raw.stopReason === "error" || raw.stopReason === "aborted" || raw.display === false) {
+      this.tails.delete(sessionId);
+      return;
+    }
     const previous = this.tails.get(sessionId);
     const id = !start && previous && !previous.endedAt ? previous.id : randomUUID();
     const projected = projectRemoteMessages([raw]);

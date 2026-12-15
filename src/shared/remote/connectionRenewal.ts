@@ -19,11 +19,21 @@ export class ConnectionRenewal {
   private stopped = false;
   private pending: string | null = null;
   private acquiring = false;
-  private deadline = 0;
+  private accessDeadline = 0;
+  private accountDeadline = 0;
   constructor(
     private readonly options: RenewalOptions,
     private principal: Principal,
   ) {}
+  private get deadline(): number {
+    return Math.min(this.accessDeadline, this.accountDeadline);
+  }
+  private get renewAt(): number {
+    return Math.min(
+      this.accessDeadline - RELAY_TIMING.renewBeforeMs,
+      this.accountDeadline - RELAY_TIMING.accountRenewBeforeMs,
+    );
+  }
   /** Timers can be suspended on mobile, so check the negotiated deadline on resume. */
   get valid(): boolean {
     return !this.stopped && this.options.now() < this.deadline;
@@ -32,23 +42,19 @@ export class ConnectionRenewal {
   get renewalDue(): boolean {
     return (
       !this.stopped &&
-      (this.acquiring ||
-        this.pending !== null ||
-        this.options.now() >= this.deadline - RELAY_TIMING.renewBeforeMs)
+      (this.acquiring || this.pending !== null || this.options.now() >= this.renewAt)
     );
   }
   start(accountExpiresAt: unknown): void {
     if (this.stopped) return;
-    this.deadline = Math.min(
-      Date.parse(this.principal.accessExpiresAt),
-      Date.parse(timestamp(accountExpiresAt)),
-    );
+    this.accessDeadline = Date.parse(timestamp(this.principal.accessExpiresAt));
+    this.accountDeadline = Date.parse(timestamp(accountExpiresAt));
     if (this.expiry) clearTimeout(this.expiry);
     this.expiry = setTimeout(
       () => this.options.close(),
       Math.max(1, this.deadline - this.options.now()),
     );
-    this.schedule(Math.max(1, this.deadline - this.options.now() - RELAY_TIMING.renewBeforeMs));
+    this.schedule(Math.max(1, this.renewAt - this.options.now()));
   }
   private schedule(delay: number): void {
     if (this.timer) clearTimeout(this.timer);
@@ -67,7 +73,7 @@ export class ConnectionRenewal {
       const credentials = await this.options.credentials();
       if (this.stopped) return;
       this.pending = this.options.newId();
-      this.timer = setTimeout(() => this.options.close(), 5_000);
+      this.timer = setTimeout(() => this.options.close(), RELAY_TIMING.renewAckMs);
       this.options.send({
         controlVersion: 2,
         type: "reauthenticate",
@@ -76,8 +82,10 @@ export class ConnectionRenewal {
       });
     } catch {
       this.pending = null;
-      if (!this.stopped && this.options.now() + 5_000 < this.deadline) this.schedule(5_000);
-      else if (!this.stopped) this.options.close();
+      const now = this.options.now();
+      if (!this.stopped && now + RELAY_TIMING.renewRetryMs < this.deadline)
+        this.schedule(RELAY_TIMING.renewRetryMs);
+      else if (!this.stopped && now >= this.deadline) this.options.close();
     } finally {
       this.acquiring = false;
     }

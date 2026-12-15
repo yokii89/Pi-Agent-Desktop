@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import { shell } from "electron";
 import { getI18nLocale, type LocaleId } from "../../shared/i18n";
-import { parseAccountProfile } from "../../shared/remote";
+import { parseAccountProfile, RELAY_TIMING } from "../../shared/remote";
 import type { DesktopAuthSnapshot } from "../../shared/remoteDesktop";
 import {
   clearDesktopAuthStore,
@@ -395,7 +395,7 @@ export async function desktopAccessToken(expectedEpoch = credentialEpoch): Promi
   checkCurrent(expectedEpoch);
   const current = loadDesktopAuth();
   if (!current) throw new Error("ACCOUNT_AUTH_REQUIRED");
-  if (current.expiresAt > Date.now() + 60_000) {
+  if (current.expiresAt > Date.now() + RELAY_TIMING.accountRenewBeforeMs) {
     restoreProfile(current, expectedEpoch);
     return current.accessToken;
   }

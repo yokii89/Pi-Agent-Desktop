@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { SessionPushMessage } from "../../shared/ipc";
 import {
   ConnectionRenewal,
   type ControlClient,
@@ -35,6 +34,7 @@ import type {
   RemoteEnrollment,
   RemoteSnapshot,
 } from "../../shared/remoteDesktop";
+import type { SessionRunSignal } from "../../shared/sessionRunSignals";
 import { setRemoteViewing } from "../session/idleReclaim";
 import { subscribeSessionEvents, subscribeSessionUiEvents } from "../session/sessionEvents";
 import { subscribeProjectCatalog } from "../settings/projectCatalogEvents";
@@ -72,7 +72,10 @@ import { ReadOnlyBridge } from "./readOnlyBridge";
 import { relaySocket } from "./relaySocket";
 
 interface NotificationSnapshot {
-  sessions: Map<string, { status: "running" | "waiting" | "idle"; title: string }>;
+  sessions: Map<
+    string,
+    { status: "running" | "waiting" | "idle"; title: string; lastRunFailed?: true }
+  >;
   interactions: Map<string, string>;
 }
 
@@ -143,7 +146,9 @@ export class RemoteService {
   private connecting = false;
   private reconnectAttempts = 0;
   private generation = 0;
-  private readonly source = new DesktopReadOnlySource();
+  private readonly source = new DesktopReadOnlySource((runtimeId, signal) =>
+    this.observeNotificationOutcome(runtimeId, signal.kind),
+  );
   private readonly operations = new RemoteOperationLedger({
     load: loadRemoteOperations,
     save: saveRemoteOperations,
@@ -171,7 +176,6 @@ export class RemoteService {
       this.ready && this.source.isViewingLive(sessionId, (id) => this.bridge.isViewing(id)),
   );
   private readonly unsubscribe = subscribeSessionEvents((event) => {
-    this.observeNotificationOutcome(event);
     if (this.source.observe(event)) this.scheduleEventTick();
   });
   private readonly unsubscribeUi = subscribeSessionUiEvents((event) => {
@@ -179,32 +183,20 @@ export class RemoteService {
   });
   private readonly unsubscribeViews = subscribeInteractionViews(() => this.scheduleEventTick());
   private readonly unsubscribeProjects = subscribeProjectCatalog(() => this.scheduleEventTick());
-  private observeNotificationOutcome(event: SessionPushMessage): void {
-    const updates =
-      event.type === "event" ? [event.payload] : event.type === "eventBatch" ? event.payload : [];
-    const kind =
-      event.type === "exit" && event.payload !== 0
-        ? "failed"
-        : updates.some(
-              (item) =>
-                (item.type === "agent_settled" && item.aborted === true) ||
-                (item.type === "auto_retry_end" && item.success === false),
-            )
-          ? "failed"
-          : updates.some((item) => item.type === "agent_settled")
-            ? "finished"
-            : null;
-    if (!kind) return;
+  private observeNotificationOutcome(runtimeId: string, outcome: SessionRunSignal["kind"]): void {
+    if (outcome === "started") {
+      this.notificationOutcomes.delete(runtimeId);
+      return;
+    }
+    const kind = outcome === "failed" || outcome === "crashed" ? "failed" : "finished";
     const grant = loadRemoteGrant();
     if (grant?.state !== "active") return;
     const projectIds =
       grant.projectIds === "all"
         ? this.source.projects().map((project) => project.id)
         : grant.projectIds;
-    const previous = this.notificationOutcomes.get(event.sessionId);
-    if (previous?.kind === "failed" && kind === "finished") return;
     const session = this.source
-      .notificationSession(event.sessionId, projectIds)
+      .notificationSession(runtimeId, projectIds)
       .then((value) =>
         value &&
         getSettings().projects.some(
@@ -212,8 +204,9 @@ export class RemoteService {
         )
           ? value
           : null,
-      );
-    this.notificationOutcomes.set(event.sessionId, { kind, session });
+      )
+      .catch(() => null);
+    this.notificationOutcomes.set(runtimeId, { kind, session });
     if (this.notificationOutcomes.size > 100)
       this.notificationOutcomes.delete(this.notificationOutcomes.keys().next().value as string);
   }
@@ -253,7 +246,10 @@ export class RemoteService {
         : [];
       const next: NotificationSnapshot = {
         sessions: new Map(
-          sessions.map((session) => [session.id, { status: session.status, title: session.title }]),
+          sessions.map(({ id, status, title, lastRunFailed }) => [
+            id,
+            { status, title, lastRunFailed },
+          ]),
         ),
         interactions: new Map(
           interactions.map((interaction) => [interaction.id, interaction.sessionId]),
@@ -261,12 +257,12 @@ export class RemoteService {
       };
       const outcomes = await Promise.all(
         [...this.notificationOutcomes].map(async ([runtimeSessionId, outcome]) => {
-          let session = await outcome.session.catch(() => null);
+          let session = await outcome.session;
           if (!session)
             session = await this.source
               .notificationSession(runtimeSessionId, projectIds)
               .catch(() => null);
-          return { runtimeSessionId, outcome: session, kind: outcome.kind };
+          return { runtimeSessionId, session, outcome };
         }),
       );
       if (
@@ -280,7 +276,8 @@ export class RemoteService {
       this.notificationSnapshot = next;
       const outcomesBySession = new Map<string, "finished" | "failed">();
       for (const item of outcomes) {
-        if (item.outcome) outcomesBySession.set(item.outcome.id, item.kind);
+        if (item.session && this.notificationOutcomes.get(item.runtimeSessionId) === item.outcome)
+          outcomesBySession.set(item.session.id, item.outcome.kind);
       }
       for (const interaction of interactions) {
         if (previous?.interactions.has(interaction.id)) continue;
@@ -300,18 +297,19 @@ export class RemoteService {
       }
       for (const [sessionId, session] of next.sessions) {
         const old = previous?.sessions.get(sessionId);
-        const completed = !!old && old.status !== "idle" && session.status === "idle";
         const pendingOutcome = outcomesBySession.get(sessionId);
-        const settledWhileOffline =
-          !previous && session.status === "idle" && pendingOutcome !== undefined;
         if (
-          (!completed && !settledWhileOffline && pendingOutcome === undefined) ||
+          session.status !== "idle" ||
+          ((!old || old.status === "idle") && !pendingOutcome) ||
           [...next.interactions.values()].includes(sessionId)
         )
           continue;
-        const kind = pendingOutcome ?? "finished";
+        const kind = pendingOutcome ?? (session.lastRunFailed ? "failed" : "finished");
         for (const item of outcomes)
-          if (item.outcome?.id === sessionId)
+          if (
+            item.session?.id === sessionId &&
+            this.notificationOutcomes.get(item.runtimeSessionId) === item.outcome
+          )
             this.notificationOutcomes.delete(item.runtimeSessionId);
         this.sendTaskNotification(
           {
@@ -869,23 +867,26 @@ export class RemoteService {
                   newId: randomUUID,
                   now: () => client.now(),
                   credentials: async () => {
-                    const refreshed = await client.request(
-                      "POST",
-                      "/auth/desktop-access",
-                      credential.desktopCredential,
-                      {},
-                      (value) => {
-                        const item = exact(value, ["accessToken", "accessExpiresAt"]);
-                        return {
-                          token: secret(item.accessToken),
-                          expires: Date.parse(timestamp(item.accessExpiresAt)),
-                        };
-                      },
-                    );
-                    if (this.socket !== ws) fail("DESKTOP_OFFLINE");
-                    this.access = refreshed;
+                    let current = this.access;
+                    if (!current || client.now() >= current.expires - RELAY_TIMING.renewBeforeMs) {
+                      current = await client.request(
+                        "POST",
+                        "/auth/desktop-access",
+                        credential.desktopCredential,
+                        {},
+                        (value) => {
+                          const item = exact(value, ["accessToken", "accessExpiresAt"]);
+                          return {
+                            token: secret(item.accessToken),
+                            expires: Date.parse(timestamp(item.accessExpiresAt)),
+                          };
+                        },
+                      );
+                      if (this.socket !== ws) fail("DESKTOP_OFFLINE");
+                      this.access = current;
+                    }
                     return {
-                      accessToken: refreshed.token,
+                      accessToken: current.token,
                       accountToken: await client.v2.account.token(),
                     };
                   },
