@@ -1,4 +1,10 @@
-import type { PiApiKeyProviderOption, PiAuthSnapshot, PiAuthUpsertRequest } from "../../shared/ipc";
+import type {
+  PiApiKeyProviderOption,
+  PiAuthSnapshot,
+  PiAuthUpsertRequest,
+  PiCredentialModelsRequest,
+  PiModelOption,
+} from "../../shared/ipc";
 import { unwrap } from "./ipc";
 import { pideskApi } from "./pideskApi";
 
@@ -11,6 +17,12 @@ export const authService = {
   listApiKeyProviders(): Promise<PiApiKeyProviderOption[]> {
     const api = pideskApi();
     return api ? unwrap(api.pi.auth.listApiKeyProviders()).catch(() => []) : Promise.resolve([]);
+  },
+  /** 拉取当前正在配置的凭据的模型列表（不改激活项）。 */
+  getCredentialModels(req: PiCredentialModelsRequest): Promise<PiModelOption[]> {
+    const api = pideskApi();
+    if (!api) return Promise.reject(new Error("preload 未就绪"));
+    return unwrap(api.pi.auth.getModels(req));
   },
   /** 新增 / 更新命名凭据；失败抛错（携带中文 error），供 toast。 */
   upsert(req: PiAuthUpsertRequest): Promise<PiAuthSnapshot | null> {

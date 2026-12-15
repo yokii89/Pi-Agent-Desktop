@@ -4,19 +4,16 @@ import type {
   PiApiKeyProviderOption,
   PiAuthProviderStatus,
   PiAuthUpsertRequest,
-  PiModelOption,
+  PiCredentialModelsRequest,
 } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
-import { modelDisplayLabel, modelIdentity } from "../../utils/modelOptions";
 import { AiProviderLogo } from "../AiIcons/AiProviderLogo";
-import { ModelPicker } from "../ModelPicker/ModelPicker";
 import { Button } from "../ui/Button";
-import { GlideChevron } from "../ui/GlideChevron";
 import { IconButton } from "../ui/IconButton";
 import { Modal } from "../ui/Modal";
-import { Popover } from "../ui/Popover";
 import { Select } from "../ui/Select";
 import styles from "./CredentialDialog.module.css";
+import { CredentialModelField } from "./CredentialModelField";
 
 interface CredentialDialogProps {
   open: boolean;
@@ -26,22 +23,12 @@ interface CredentialDialogProps {
   providers: readonly PiApiKeyProviderOption[];
   /** provider id → 是否网关类。 */
   gatewayByProvider: ReadonlyMap<string, boolean>;
-  /**
-   * 当前激活厂商与它的模型清单。
-   * 模型列表按激活厂商取（newapi 也不例外，否则混出别的厂商的模型），
-   * 所以给非激活厂商填偏好模型时没有列表可用，字段自动退成手动输入。
-   */
-  activeProviderId: string | null;
-  activeModels: readonly PiModelOption[];
   busy: boolean;
   onClose: () => void;
   onSubmit: (req: PiAuthUpsertRequest) => Promise<void>;
 }
 
 type FieldErrors = Partial<Record<"name" | "apiKey" | "baseUrl", string>>;
-
-/** 空列表的稳定引用：每次渲染新建数组会让下游 memo 白算一遍。 */
-const NO_MODELS: readonly PiModelOption[] = [];
 
 /** 字段壳：label 在上、控件居中、报错在下（不再放说明句）。 */
 function Field({
@@ -80,8 +67,6 @@ export function CredentialDialog({
   credential,
   providers,
   gatewayByProvider,
-  activeProviderId,
-  activeModels,
   busy,
   onClose,
   onSubmit,
@@ -96,7 +81,6 @@ export function CredentialDialog({
   const [baseUrl, setBaseUrl] = useState("");
   const [apiType, setApiType] = useState("openai-completions");
   const [preferredModel, setPreferredModel] = useState("");
-  const [manualModel, setManualModel] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
 
   useEffect(() => {
@@ -108,7 +92,6 @@ export function CredentialDialog({
     setBaseUrl(credential?.baseUrl ?? "");
     setApiType(credential?.api === "openai-responses" ? "openai-responses" : "openai-completions");
     setPreferredModel(credential?.preferredModel ?? "");
-    setManualModel(false);
     setErrors({});
   }, [open, credential, providers]);
 
@@ -132,8 +115,6 @@ export function CredentialDialog({
       setBaseUrl("");
       setApiType("openai-completions");
     }
-    // 换厂商后模型列表的可用性变了，形态要重判
-    setManualModel(false);
     setErrors((current) => (current.baseUrl ? { ...current, baseUrl: undefined } : current));
     // 新建时名称留空则跟随厂商名
     if (isCreate && !name.trim()) {
@@ -142,24 +123,14 @@ export function CredentialDialog({
     }
   };
 
-  /** 可做偏好的模型：只有表单厂商 = 激活厂商时才有列表。 */
-  const modelChoices = useMemo(
-    () =>
-      provider === activeProviderId
-        ? activeModels.filter((model) => model.provider === provider)
-        : NO_MODELS,
-    [provider, activeProviderId, activeModels],
-  );
-  const useModelPicker = modelChoices.length > 0 && !manualModel;
-
-  const preferred = preferredModel.trim();
-  const current = modelChoices.find((model) => model.modelId === preferred);
-  const modelOptions = useMemo(
-    () =>
-      preferred && !current
-        ? [{ provider, modelId: preferred, label: preferred }, ...modelChoices]
-        : modelChoices,
-    [current, modelChoices, preferred, provider],
+  const draft = useMemo<PiCredentialModelsRequest>(
+    () => ({
+      id: credential?.id ?? null,
+      provider,
+      apiKey: apiKey.trim() || null,
+      ...(isGateway ? { baseUrl: baseUrl.trim() || null, api: apiType } : {}),
+    }),
+    [credential?.id, provider, apiKey, isGateway, baseUrl, apiType],
   );
 
   const submit = (): void => {
@@ -174,14 +145,7 @@ export function CredentialDialog({
     setErrors(nextErrors);
     if (Object.values(nextErrors).some((message) => Boolean(message))) return;
 
-    void onSubmit({
-      id: credential?.id ?? null,
-      name: name.trim(),
-      provider,
-      apiKey: apiKey.trim() || null,
-      preferredModel: preferredModel.trim(),
-      ...(isGateway ? { baseUrl: baseUrl.trim() || null, api: apiType } : {}),
-    });
+    void onSubmit({ ...draft, name: name.trim(), preferredModel: preferredModel.trim() });
   };
 
   const title = isCreate
@@ -326,74 +290,13 @@ export function CredentialDialog({
         )}
 
         <Field label={t("settings.models.credential.modelLabel")} htmlFor="credential-model">
-          {useModelPicker ? (
-            <div className={styles.modelRow}>
-              <Popover
-                rootClassName={styles.grow}
-                matchTriggerWidth
-                trigger={({ onClick, open }) => (
-                  <button
-                    type="button"
-                    id="credential-model"
-                    className={styles.select}
-                    aria-label={t("settings.models.credential.modelLabel")}
-                    aria-expanded={open}
-                    aria-haspopup="listbox"
-                    disabled={busy}
-                    onClick={onClick}
-                    onKeyDown={(event) => {
-                      if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-                        event.preventDefault();
-                        onClick();
-                      }
-                    }}
-                  >
-                    <span className={styles.modelLabel}>
-                      {current
-                        ? modelDisplayLabel(current)
-                        : preferred || t("settings.models.credential.modelNone")}
-                    </span>
-                    <GlideChevron />
-                  </button>
-                )}
-              >
-                {(close) => (
-                  <ModelPicker
-                    models={modelOptions}
-                    selectedIdentity={modelIdentity(provider, preferred)}
-                    close={close}
-                    onSelect={(model) => setPreferredModel(model.modelId)}
-                    onClear={() => setPreferredModel("")}
-                  />
-                )}
-              </Popover>
-              <button type="button" className={styles.linkBtn} onClick={() => setManualModel(true)}>
-                {t("settings.models.credential.modelManual")}
-              </button>
-            </div>
-          ) : (
-            <div className={styles.modelRow}>
-              <input
-                id="credential-model"
-                className={[styles.input, styles.mono, styles.grow].join(" ")}
-                type="text"
-                autoComplete="off"
-                placeholder={t("settings.models.credential.preferredModelPlaceholder")}
-                value={preferredModel}
-                disabled={busy}
-                onChange={(event) => setPreferredModel(event.target.value)}
-              />
-              {modelChoices.length > 0 && (
-                <button
-                  type="button"
-                  className={styles.linkBtn}
-                  onClick={() => setManualModel(false)}
-                >
-                  {t("settings.models.credential.modelFromList")}
-                </button>
-              )}
-            </div>
-          )}
+          <CredentialModelField
+            open={open}
+            draft={draft}
+            value={preferredModel}
+            disabled={busy}
+            onChange={setPreferredModel}
+          />
         </Field>
       </div>
 

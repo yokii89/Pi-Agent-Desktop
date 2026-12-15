@@ -93,6 +93,7 @@ import type {
   PiCacheChange,
   PiCacheSettings,
   PiChatMessage,
+  PiCredentialModelsRequest,
   PideskSettings,
   PiInfo,
   PiLocalResourceSetEnabledRequest,
@@ -244,6 +245,8 @@ export interface PideskGlobalApi {
     auth: {
       list(): Promise<IpcResult<PiAuthSnapshot>>;
       listApiKeyProviders(): Promise<IpcResult<PiApiKeyProviderOption[]>>;
+      /** 拉取当前正在配置的凭据的模型列表（不改激活项）。 */
+      getModels(req: PiCredentialModelsRequest): Promise<IpcResult<PiModelOption[]>>;
       upsert(req: {
         id?: string | null;
         name: string;

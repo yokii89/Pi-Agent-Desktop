@@ -6,6 +6,12 @@ import { getSettings } from "../settings/settings";
 import { PiDiagnostics } from "./piDiagnostics";
 import { resolvePiCommand } from "./piLauncher";
 
+export interface ModelListProbeOptions {
+  /** 覆盖子进程环境；凭据探测用来把 pi 的 agent 目录指向隔离副本。 */
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+}
+
 /**
  * 无存活会话时的一次性模型列表探测：
  * 短连 `pi --mode rpc --no-session`，发 get_available_models，拿到响应后关进程。
@@ -13,14 +19,15 @@ import { resolvePiCommand } from "./piLauncher";
  */
 export function fetchAvailableModelsOnce(
   timeoutMs = 15000,
-  activeProvider?: string,
+  requiredProvider?: string,
+  options: ModelListProbeOptions = {},
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const { file, args } = resolvePiCommand(getSettings().piExecutablePath);
     const child = spawn(file, [...args, "--mode", "rpc", "--no-session"], {
-      cwd: os.homedir(),
-      env: process.env,
+      cwd: options.cwd ?? os.homedir(),
+      env: options.env ?? process.env,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -95,7 +102,7 @@ export function fetchAvailableModelsOnce(
       if (record.type === "response" && (record.id === 1 || record.id === "1")) {
         if (record.success === true) {
           receivedList = true;
-          void diagnostics.checkModelList(record.data ?? { models: [] }, activeProvider).then(
+          void diagnostics.checkModelList(record.data ?? { models: [] }, requiredProvider).then(
             (data) => finish(() => resolve(data)),
             (error: unknown) => finish(() => reject(error)),
           );

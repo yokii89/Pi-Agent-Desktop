@@ -904,6 +904,15 @@ export interface PiAuthUpsertRequest {
   preferredModel?: string | null;
 }
 
+/**
+ * 拉取「当前正在新增 / 编辑的凭据」的模型列表。
+ * 不要求先保存或激活；apiKey 为空时由主进程沿用已有凭据的密钥。
+ */
+export type PiCredentialModelsRequest = Pick<
+  PiAuthUpsertRequest,
+  "id" | "provider" | "apiKey" | "baseUrl" | "api"
+>;
+
 export const AUTH_IPC = {
   /** 读取 auth.json 中已配置的 provider 列表（掩码）。 */
   list: "pidesk:pi:authList",
@@ -917,6 +926,8 @@ export const AUTH_IPC = {
   import: "pidesk:pi:authImport",
   /** 常见 API Key provider 下拉选项（静态表）。 */
   listApiKeyProviders: "pidesk:pi:authListApiKeyProviders",
+  /** 拉取当前正在配置的凭据的模型列表（隔离探测，不改 auth.json / 激活项）。 */
+  getModels: "pidesk:pi:authGetModels",
 } as const;
 
 // ---------------------------------------------------------------------------
