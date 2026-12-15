@@ -1,9 +1,11 @@
 import path from "node:path";
 import { ipcMain } from "electron";
+import { t } from "../../shared/i18n";
 import type {
   IpcResult,
   PiAuthSnapshot,
   PiCacheSettings,
+  PiCredentialModelsRequest,
   PiInfo,
   PiModelOption,
   PiModelState,
@@ -30,17 +32,20 @@ import { AUTH_IPC, isThinkingLevelId, PI_IPC, SESSION_IPC } from "../../shared/i
 import { readPromptImages } from "../../shared/promptImages";
 import { envelope, envelopeAsync } from "../ipc/envelope";
 import { getSettings } from "../settings/settings";
+import { getMainWindow } from "../window/createMainWindow";
 import { buildContextBreakdown } from "./contextBreakdown";
 import { disposeIdleSession } from "./disposeIdleSession";
 import { exportSessionHtml, exportSessionMarkdown } from "./exportSession";
 import { registerHistorySearchIpc } from "./historySearchIpc";
 import { invalidateGatewayModelCache, listApiKeyProviders } from "./piAuth";
+import { fetchModelsForCredential } from "./piCredentialModels";
 import {
   activateCredential,
   importProvider,
   listCredentials,
   reassertActiveCredential,
   removeCredential,
+  resolveCredentialAuthForModelProbe,
   syncPreferredModelForActive,
   upsertCredential,
 } from "./piCredentials";
@@ -562,6 +567,29 @@ export function registerSessionIpc(): void {
   );
 
   ipcMain.handle(AUTH_IPC.list, (): IpcResult<PiAuthSnapshot> => envelope(() => listCredentials()));
+
+  ipcMain.handle(
+    AUTH_IPC.getModels,
+    (event, req: PiCredentialModelsRequest): Promise<IpcResult<PiModelOption[]>> =>
+      envelopeAsync(async () => {
+        const window = getMainWindow();
+        if (
+          !window ||
+          window.isDestroyed() ||
+          event.sender !== window.webContents ||
+          event.senderFrame !== window.webContents.mainFrame
+        ) {
+          throw new Error("UNTRUSTED_SENDER");
+        }
+        const credential = resolveCredentialAuthForModelProbe(req);
+        try {
+          return await fetchModelsForCredential(credential);
+        } catch {
+          // 扩展报错可能带有当前密钥或请求原文，不能透传到渲染层。
+          throw new Error(t("settings.models.credential.modelRefreshFailed"));
+        }
+      }),
+  );
 
   ipcMain.handle(
     AUTH_IPC.listApiKeyProviders,

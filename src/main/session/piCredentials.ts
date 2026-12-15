@@ -6,12 +6,15 @@ import type {
   PiAuthProviderStatus,
   PiAuthSnapshot,
   PiAuthUpsertRequest,
+  PiCredentialModelsRequest,
   PiImportableProvider,
 } from "../../shared/ipc";
 import { readProfileObject, writeProfileObject } from "../settings/profileFile";
 import {
+  buildProviderAuthRecord,
   extractSecret,
   isGatewayProvider,
+  listApiKeyProviders,
   maskSecret,
   mergePreferredModelAuth,
   providerLabel,
@@ -315,6 +318,65 @@ function findCredential(registry: CredentialsFile, id: string): StoredCredential
   const found = registry.credentials.find((c) => c.id === id);
   if (!found) throw new Error(`未找到凭据：${id}`);
   return found;
+}
+
+function gatewayOrigin(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password
+      ? url.origin
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 为「当前正在新增 / 编辑的凭据」生成隔离探测用 auth.json 记录。
+ * 不修改注册表、真实 auth.json 或激活项；apiKey 为空时沿用已有凭据密钥。
+ */
+export function resolveCredentialAuthForModelProbe(req: PiCredentialModelsRequest): {
+  provider: string;
+  auth: Record<string, unknown>;
+} {
+  const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+  const provider = text(req?.provider);
+  const id = text(req?.id);
+  const existing = id ? findCredential(readRegistry(), id) : null;
+  if (
+    !listApiKeyProviders().some((option) => option.id === provider) ||
+    (existing && (existing.origin !== "pidesk" || existing.provider !== provider))
+  ) {
+    throw new Error(t("settings.models.credential.modelRefreshFailed"));
+  }
+
+  const apiKey = text(req.apiKey);
+  const secret = apiKey || existing?.secret;
+  if (!secret) throw new Error(t("settings.models.credential.apiKeyRequired"));
+
+  const baseUrl = text(req.baseUrl) || existing?.baseUrl || null;
+  if (isGatewayProvider(provider)) {
+    const endpoint = gatewayOrigin(baseUrl);
+    if (!endpoint) throw new Error(t("settings.models.credential.baseUrlRequired"));
+    // 不把已保存的密钥带到临时填写的另一台服务器。
+    if (!apiKey && endpoint !== gatewayOrigin(existing?.baseUrl)) {
+      throw new Error(t("settings.models.credential.changedGatewayKeyRequired"));
+    }
+  }
+
+  return {
+    provider,
+    auth: buildProviderAuthRecord(provider, {
+      kind: apiKey ? "api_key" : (existing?.kind ?? "api_key"),
+      secret,
+      baseUrl,
+      api: text(req.api) || existing?.api || null,
+      // 探测只反映当前凭据下供应商实际返回的目录，不把旧偏好模型塞进列表。
+      preferredModel: null,
+      expiresAt: existing?.expiresAt ?? null,
+    }),
+  };
 }
 
 /**

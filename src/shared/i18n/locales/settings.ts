@@ -1627,6 +1627,26 @@ export const settingsMessages = defineMessages({
     "zh-CN": "从列表选择",
     "en-US": "Pick from the list",
   },
+  "settings.models.credential.changedGatewayKeyRequired": {
+    "zh-CN": "网关地址已更换，请重新输入 API Key 后刷新。",
+    "en-US": "The gateway has changed. Re-enter the API key to refresh models.",
+  },
+  "settings.models.credential.modelRefresh": {
+    "zh-CN": "刷新当前凭据的模型列表",
+    "en-US": "Refresh models for this credential",
+  },
+  "settings.models.credential.modelRefreshing": {
+    "zh-CN": "正在刷新当前凭据的模型列表…",
+    "en-US": "Refreshing models for this credential…",
+  },
+  "settings.models.credential.modelEmpty": {
+    "zh-CN": "当前凭据未返回可用模型，可手动填写模型 ID。",
+    "en-US": "This credential returned no models. You can type a model ID instead.",
+  },
+  "settings.models.credential.modelRefreshFailed": {
+    "zh-CN": "无法读取当前凭据的模型列表。",
+    "en-US": "Could not read models for this credential.",
+  },
   "settings.models.credential.save": {
     "zh-CN": "保存凭据",
     "en-US": "Save credential",

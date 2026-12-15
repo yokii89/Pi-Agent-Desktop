@@ -132,22 +132,20 @@ export function extractSecret(record: Record<string, unknown>): string | null {
   return null;
 }
 
-/**
- * 把一条凭据记录写入 auth.json 的标准 provider 键（覆盖该键）。
- * pi 只认标准 provider id，因此多凭据切换 = 换写同一把锁。
- */
-export function writeProviderAuth(
+export interface ProviderAuthFields {
+  kind: "api_key" | "oauth" | "unknown";
+  secret: string | null;
+  baseUrl: string | null;
+  api: string | null;
+  preferredModel: string | null;
+  expiresAt: number | null;
+}
+
+/** 构造 auth.json 中标准 provider 条目；写入与隔离探测共用同一投影。 */
+export function buildProviderAuthRecord(
   provider: string,
-  fields: {
-    kind: "api_key" | "oauth" | "unknown";
-    secret: string | null;
-    baseUrl: string | null;
-    api: string | null;
-    preferredModel: string | null;
-    expiresAt: number | null;
-  },
-): void {
-  const next = readAuthStrict();
+  fields: ProviderAuthFields,
+): Record<string, unknown> {
   const gateway = isGatewayProvider(provider);
   const merged: Record<string, unknown> = {};
 
@@ -179,10 +177,18 @@ export function writeProviderAuth(
   }
 
   if (fields.preferredModel?.trim()) merged.preferredModel = fields.preferredModel.trim();
+  return merged;
+}
 
-  next[provider] = merged;
+/**
+ * 把一条凭据记录写入 auth.json 的标准 provider 键（覆盖该键）。
+ * pi 只认标准 provider id，因此多凭据切换 = 换写同一把锁。
+ */
+export function writeProviderAuth(provider: string, fields: ProviderAuthFields): void {
+  const next = readAuthStrict();
+  next[provider] = buildProviderAuthRecord(provider, fields);
   writeAuth(next);
-  if (gateway) invalidateGatewayModelCache();
+  if (isGatewayProvider(provider)) invalidateGatewayModelCache();
 }
 
 /**

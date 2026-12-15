@@ -513,8 +513,6 @@ export function ModelsPanel() {
         credential={dialogCredential}
         providers={apiKeyProviders}
         gatewayByProvider={providerGatewayMap}
-        activeProviderId={activeProviderId}
-        activeModels={models}
         busy={dialogSaving}
         onClose={() => setDialogOpen(false)}
         onSubmit={saveCredential}

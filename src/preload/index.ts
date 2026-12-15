@@ -99,6 +99,7 @@ import type {
   PiCacheChange,
   PiCacheSettings,
   PiChatMessage,
+  PiCredentialModelsRequest,
   PideskSettings,
   PiInfo,
   PiLocalResourceSetEnabledRequest,
@@ -371,6 +372,9 @@ contextBridge.exposeInMainWorld("pidesk", {
       /** 常见 API Key provider 选项。 */
       listApiKeyProviders: (): Promise<IpcResult<PiApiKeyProviderOption[]>> =>
         ipcRenderer.invoke(AUTH_IPC.listApiKeyProviders),
+      /** 拉取当前正在配置的凭据的模型列表（隔离探测，不改激活项）。 */
+      getModels: (req: PiCredentialModelsRequest): Promise<IpcResult<PiModelOption[]>> =>
+        ipcRenderer.invoke(AUTH_IPC.getModels, req),
       /** 新增 / 更新命名凭据。 */
       upsert: (req: {
         id?: string | null;
