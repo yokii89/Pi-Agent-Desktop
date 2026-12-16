@@ -38,6 +38,7 @@ import { resolvePiCommand } from "./piLauncher";
 import { readDefaultModel } from "./piSettings";
 import { QueuedImages } from "./queuedImages";
 import {
+  assertNoModeTransition,
   deferRuntimeIdleReclaim,
   getRuntimeState,
   markRuntimeActivity,
@@ -103,6 +104,8 @@ interface SessionInstance extends SessionInstanceSnapshot {
   generation: number;
   nextRequestId: number;
   pendingRequests: Map<number, PendingRequest>;
+  /** 空闲复核与压缩共用锁，避免新 prompt 在复核期间插入。 */
+  manualCompactionPending: boolean;
   queuedImages: QueuedImages;
   diagnostics?: PiDiagnostics;
   eventBatch: PiAgentEvent[];
@@ -226,6 +229,7 @@ function buildInstance(id: SessionId, cwd: string, sessionFile: string | null): 
     generation: 0,
     nextRequestId: 0,
     pendingRequests: new Map(),
+    manualCompactionPending: false,
     queuedImages: new QueuedImages(),
     eventBatch: [],
     eventBatchTimer: null,
@@ -695,6 +699,9 @@ function request(
   if (!inst?.child) {
     return Promise.reject(new Error("pi 会话未启动"));
   }
+  if (command === "prompt" && inst.manualCompactionPending) {
+    return Promise.reject(new Error("会话正在压缩，请等待完成后重试"));
+  }
   // 读状态的后台轮询不续命；用户操作在写出前和应答后都记账，覆盖长耗时扩展命令。
   const userAction = !command.startsWith("get_") || command === "get_messages";
   if (userAction) markRuntimeUsedByUser(sessionId);
@@ -729,6 +736,41 @@ function request(
       reject(error instanceof Error ? error : new Error("写入 pi stdin 失败"));
     }
   });
+}
+
+/** 手动压缩指定的存活空闲实例；复核期间与压缩期间均拒绝并发执行。 */
+export async function compactSession(sessionId: SessionId): Promise<void> {
+  const inst = getLiveInstance(sessionId);
+  if (!inst) throw new Error("pi 会话未启动");
+  const canCompact = (): boolean => {
+    const state = getRuntimeState(sessionId);
+    return (state === "ready" || state === "idle") && inst.pendingRequests.size === 0;
+  };
+  if (inst.manualCompactionPending || !canCompact()) {
+    throw new Error("会话正在运行，请等待空闲后重试");
+  }
+  const generation = inst.generation;
+  inst.manualCompactionPending = true;
+  try {
+    const state = await fetchSessionState(sessionId, 5000);
+    assertNoModeTransition(sessionId);
+    if (getLiveInstance(sessionId) !== inst || inst.generation !== generation || !canCompact()) {
+      throw new Error("会话状态已变化，请重试");
+    }
+    const value = state && typeof state === "object" ? (state as Record<string, unknown>) : null;
+    if (
+      value?.isStreaming !== false ||
+      value.isCompacting !== false ||
+      value.pendingMessageCount !== 0 ||
+      value.isRetrying === true
+    ) {
+      throw new Error("会话正在运行，请等待空闲后重试");
+    }
+    // 模型摘要可能耗时数分钟；仅转发 pi 原生事件，不合成 transcript 通知。
+    await request(sessionId, "compact", {}, 10 * 60_000);
+  } finally {
+    inst.manualCompactionPending = false;
+  }
 }
 
 export interface PromptSessionOptions {

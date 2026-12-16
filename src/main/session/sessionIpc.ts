@@ -55,6 +55,7 @@ import { mapAvailableThinkingLevels, mapModelInput, mapModels } from "./piModelO
 import {
   applyDefaultModelToSession,
   clearSessionQueue,
+  compactSession,
   disposeSession,
   fetchAvailableModels,
   fetchAvailableThinkingLevels,
@@ -274,6 +275,26 @@ export function registerSessionIpc(): void {
         assertNoModeTransition(sessionId);
         if (!hasSession(sessionId)) throw new Error("pi 会话未启动");
         return clearSessionQueue(sessionId);
+      }),
+  );
+
+  ipcMain.handle(
+    SESSION_IPC.compact,
+    (event, req: { sessionId?: unknown }): Promise<IpcResult<null>> =>
+      envelopeAsync(async () => {
+        const window = getMainWindow();
+        if (
+          !window ||
+          window.isDestroyed() ||
+          event.sender !== window.webContents ||
+          event.senderFrame !== window.webContents.mainFrame
+        ) {
+          throw new Error("UNTRUSTED_SENDER");
+        }
+        const sessionId = requireSessionId(req?.sessionId);
+        assertNoModeTransition(sessionId);
+        await compactSession(sessionId);
+        return null;
       }),
   );
 

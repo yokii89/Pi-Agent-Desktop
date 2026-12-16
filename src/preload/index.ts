@@ -445,6 +445,9 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 清空插话 / 稍后队列并取回文本（RPC clear_queue）。 */
     clearQueue: (sessionId: SessionId): Promise<IpcResult<PiQueuedMessages>> =>
       ipcRenderer.invoke(SESSION_IPC.clearQueue, { sessionId }),
+    /** 手动压缩指定存活且空闲的会话（RPC compact）。 */
+    compact: (sessionId: SessionId): Promise<IpcResult<null>> =>
+      ipcRenderer.invoke(SESSION_IPC.compact, { sessionId }),
     /** 中断指定会话（RPC abort）。 */
     stop: (sessionId: SessionId): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(SESSION_IPC.stop, { sessionId }),

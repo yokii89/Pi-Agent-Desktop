@@ -291,6 +291,8 @@ export interface PideskGlobalApi {
     prompt(req: SessionPromptRequest): Promise<IpcResult<PromptDisposition>>;
     /** 清空插话 / 稍后队列并取回文本（RPC clear_queue）。 */
     clearQueue(sessionId: SessionId): Promise<IpcResult<PiQueuedMessages>>;
+    /** 手动压缩指定存活且空闲的会话。 */
+    compact(sessionId: SessionId): Promise<IpcResult<null>>;
     stop(sessionId: SessionId): Promise<IpcResult<null>>;
     dispose(sessionId: SessionId): Promise<IpcResult<null>>;
     /** 主进程确认空闲后结束 pi；保留历史与后台项目进程。 */

@@ -453,6 +453,7 @@ export const SESSION_IPC = {
   prompt: "pidesk:session:prompt",
   /** 清空 pi 的插话 / 稍后队列并取回文本（RPC `clear_queue`）。 */
   clearQueue: "pidesk:session:clearQueue",
+  compact: "pidesk:session:compact",
   /** 中断当前执行（RPC `abort`）。 */
   stop: "pidesk:session:stop",
   /** 结束指定会话的 pi 进程（历史 JSONL 保留）。 */

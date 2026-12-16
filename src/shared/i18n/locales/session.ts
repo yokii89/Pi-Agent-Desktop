@@ -219,6 +219,57 @@ export const sessionMessages = defineMessages({
     "zh-CN": "已用{used},共{total}",
     "en-US": "{used} of {total} used",
   },
+  "session.context.heading": { "zh-CN": "上下文", "en-US": "Context" },
+  "session.context.estimated": {
+    "zh-CN": "分类占比为本地估算。",
+    "en-US": "Category proportions are estimated locally.",
+  },
+  "session.context.compactNow": { "zh-CN": "立即压缩", "en-US": "Compact now" },
+  "session.context.compacting": { "zh-CN": "压缩中…", "en-US": "Compacting…" },
+  "session.context.compacted": { "zh-CN": "已压缩", "en-US": "Compacted" },
+  "session.context.compactFailed": {
+    "zh-CN": "上下文压缩未完成，请在会话空闲时重试。",
+    "en-US": "Context compaction did not finish. Try again when the session is idle.",
+  },
+  "session.context.cache": { "zh-CN": "提示词缓存", "en-US": "Prompt cache" },
+  "session.context.cacheHit": { "zh-CN": "缓存命中", "en-US": "Cache hit" },
+  "session.context.cacheHitValue": { "zh-CN": "命中 {percent}%", "en-US": "{percent}% hit" },
+  "session.context.cacheRead": { "zh-CN": "缓存读取", "en-US": "Cache read" },
+  "session.context.uncachedInput": { "zh-CN": "未缓存输入", "en-US": "Uncached input" },
+  "session.context.cacheDuration": { "zh-CN": "缓存时长", "en-US": "Cache duration" },
+  "session.context.cacheDurationDynamic": {
+    "zh-CN": "动态时长",
+    "en-US": "Dynamic",
+  },
+  "session.context.notReported": { "zh-CN": "未上报", "en-US": "Not reported" },
+  "session.context.lastRequest": { "zh-CN": "上次请求", "en-US": "Last request" },
+  "session.context.cacheNote": {
+    "zh-CN": "该模型的缓存生命周期由服务端动态管理，没有固定倒计时。",
+    "en-US":
+      "This model's cache lifetime is managed dynamically by the server, with no fixed countdown.",
+  },
+  "session.context.outputSpeed": { "zh-CN": "输出速度", "en-US": "Output speed" },
+  "session.context.recentRequests": {
+    "zh-CN": "最近 {count} 次请求",
+    "en-US": "Last {count} requests",
+  },
+  "session.context.requestTiming": {
+    "zh-CN": "{tokens} token，耗时 {seconds} 秒",
+    "en-US": "{tokens} tokens in {seconds} s",
+  },
+
+  "session.context.speedChart": {
+    "zh-CN": "最近最多 12 次实测请求的输出速度",
+    "en-US": "Output speed for up to 12 recent measured requests",
+  },
+  "session.context.firstToken": { "zh-CN": "首个 token", "en-US": "First token" },
+  "session.context.thisTurn": { "zh-CN": "这一轮", "en-US": "This turn" },
+  "session.context.thisSession": { "zh-CN": "本会话", "en-US": "This session" },
+  "session.context.sessionTokens": {
+    "zh-CN": "输入 {input} · 缓存 {cache} · 输出 {output}",
+    "en-US": "Input {input} · Cache {cache} · Output {output}",
+  },
+  "session.context.sessionId": { "zh-CN": "会话 ID", "en-US": "Session ID" },
   "session.context.unknown": { "zh-CN": "用量未知", "en-US": "Usage unknown" },
   "session.context.bucket.user": {
     "zh-CN": "用户消息",

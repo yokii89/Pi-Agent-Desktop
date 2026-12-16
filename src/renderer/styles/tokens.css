@@ -62,6 +62,20 @@
 
   --file-search-width: 360px;
 
+  /* 输入栏用量浮窗：与主题令牌一起维护图表配色和信息密度。 */
+  --context-usage-width: 468px;
+  --context-usage-scale: 0.7;
+  --context-usage-text-scale: 1.3;
+  --context-usage-chart-width: 176px;
+  --context-usage-chart-height: 48px;
+  --context-usage-speed-size: 36px;
+  --context-usage-meter-height: 12px;
+  --context-usage-cache-meter-height: 10px;
+  --context-usage-context: var(--color-success);
+  --context-usage-cache: var(--graph-lane-3);
+  --context-usage-track: color-mix(in srgb, var(--context-usage-cache) 18%, var(--color-bg));
+  --context-usage-chart-bar: color-mix(in srgb, var(--color-text-muted) 30%, var(--color-bg));
+
   --project-folder-dialog-width: 420px;
   --project-folder-choice-size: 40px;
   --project-folder-swatch-size: 24px;
@@ -194,6 +208,7 @@
   --color-warning: #dcb67a;
   --color-danger: #f14c4c;
   --color-on-danger: #ffffff;
+  --context-usage-context: #65c76a;
 
   /* Git diff（审查视图的行底色，docs/design/04 §3） */
   --diff-add-bg: rgba(78, 201, 176, 0.14);
@@ -533,6 +548,7 @@
   --color-warning: #b06c00;
   --color-danger: #c42b1c;
   --color-on-danger: #ffffff;
+  --context-usage-context: #2e9e39;
 
   /* Git diff */
   --diff-add-bg: rgba(15, 123, 108, 0.12);

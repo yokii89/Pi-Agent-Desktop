@@ -178,6 +178,10 @@ export interface AssistantEntry {
   blocks: AssistantBlock[];
   /** 消息结束时刻（历史装载取 JSONL 时间戳；实时在 message_end / run 收口时落值）。 */
   at?: number | null;
+  /** 完成请求的权威用量；历史可恢复，计时仅来自当前窗口收到的实时事件。 */
+  usage?: PiUsage;
+  startedAt?: number;
+  firstTokenAt?: number;
 }
 
 /** "刷新并截图"验证快照（docs/design/05 P1-3：截图以卡片回到会话流）。 */
@@ -467,13 +471,24 @@ function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[
           id: uid(),
           blocks: blocksFromContent(event.message.content, null),
           at: null,
+          startedAt: Date.now(),
         },
       ];
     }
-    case "message_update":
-      return event.message?.display === false
-        ? entries
-        : applyDelta(entries, event.assistantMessageEvent);
+    case "message_update": {
+      if (event.message?.display === false) return entries;
+      const delta = event.assistantMessageEvent;
+      const last = entries.at(-1);
+      const hasToken =
+        (delta.type === "text_delta" ||
+          delta.type === "thinking_delta" ||
+          delta.type === "toolcall_delta") &&
+        delta.delta.length > 0;
+      if (hasToken && last?.kind === "assistant" && last.at == null && last.firstTokenAt == null) {
+        entries = [...entries.slice(0, -1), { ...last, firstTokenAt: Date.now() }];
+      }
+      return applyDelta(entries, delta);
+    }
     case "message_end":
       // toolResult 的嵌套调用记录（codemode 里的 MCP 调用）回填到发起它的工具块
       if (event.message.role === "toolResult") return attachNestedCalls(entries, event.message);
@@ -1694,7 +1709,15 @@ function applyMessageEnd(entries: SessionEntry[], message: PiChatMessage): Sessi
 
   let next = current ? entries.slice(0, -1) : [...entries];
   if (blocks.length) {
-    next.push({ kind: "assistant", id: current?.id ?? uid(), blocks, at: Date.now() });
+    next.push({
+      kind: "assistant",
+      id: current?.id ?? uid(),
+      blocks,
+      at: Date.now(),
+      usage: message.usage,
+      startedAt: current?.startedAt,
+      firstTokenAt: current?.firstTokenAt,
+    });
   }
   if (card) {
     next = recordStopReason(next, card.stopReason, card.title ? card.message : undefined);
@@ -1962,6 +1985,7 @@ function entriesFromMessages(messages: PiChatMessage[], sessionStartedAt?: numbe
           id: uid(),
           blocks,
           at: ts,
+          usage: message.usage,
         });
       }
       accumulateSyntheticUsage(entries, message.usage);

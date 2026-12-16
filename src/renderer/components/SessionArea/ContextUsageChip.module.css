@@ -1,4 +1,4 @@
-/* 上下文用量：模型名左侧的纯圆环，彩色弧线表示剩余量，底轨表示已用量。明细靠 CSS tooltip + Popover（docs/design/28） */
+/* 上下文用量：模型名左侧的已用量饼图。明细靠 CSS tooltip + Popover（docs/design/28） */
 .chip {
   position: relative;
   display: inline-flex;
@@ -18,24 +18,6 @@
 .chip:focus-visible {
   outline: 1px solid var(--color-accent-border);
   outline-offset: 1px;
-}
-
-/* 16px 进度环：conic-gradient 自绘，数据可视化而非 UI 图标。
-   彩色弧线是剩余量，未着色部分是已用量；底轨使用较亮的边框令牌，避免暗色主题融进背景。 */
-.ring {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: conic-gradient(
-    var(--ring-color, var(--color-success)) var(--remaining-pct, 0%),
-    var(--color-border-strong) 0
-  );
-  -webkit-mask: radial-gradient(
-    farthest-side,
-    transparent calc(100% - 2.5px),
-    #000 calc(100% - 2px)
-  );
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
 }
 
 /* 悬浮快览：居中三行；Popover 打开时收起，避免叠两层 */
@@ -88,115 +70,22 @@
   font-variant-numeric: tabular-nums;
 }
 
-.warning .ring {
-  --ring-color: var(--color-warning);
-}
-
-.danger .ring {
-  --ring-color: var(--color-danger);
-}
-
-/* —— Popover 面板内容：外壳（position/背景/边框/圆角/阴影/层级）由 ui/Popover 的
-   共享 overlayShell 提供，这里只写内容排版与尺寸差异 —— */
-.panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 220px;
-  max-width: 280px;
-  max-height: 65vh;
+/* 外壳保持公共浮层配方，内容由独立用量面板负责。 */
+.popover {
+  --panel-min-width: 0px;
+  width: min(
+    calc(var(--context-usage-width) * var(--context-usage-scale)),
+    calc(100vw - var(--spacing-md))
+  );
+  max-height: calc(100vh - var(--spacing-md));
+  padding: 0;
+  background: var(--color-bg-elevated-solid);
+  overflow-x: hidden;
   overflow-y: auto;
-  padding: 4px 2px;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
 }
 
-.panelTitle {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-}
-
-.panelMain {
-  font-weight: 500;
-  font-size: var(--font-size-md);
-  font-variant-numeric: tabular-nums;
-}
-
-.panelDetail {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.bar {
-  display: flex;
-  width: 100%;
-  height: 8px;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--color-border);
-}
-
-.seg {
-  display: block;
-  height: 100%;
-  min-width: 0;
-}
-
-.segUser,
-.swatch.segUser {
-  background: var(--graph-lane-0);
-}
-.segAssistant,
-.swatch.segAssistant {
-  background: var(--graph-lane-1);
-}
-.segThinking,
-.swatch.segThinking {
-  background: var(--graph-lane-3);
-}
-.segTool,
-.swatch.segTool {
-  background: var(--graph-lane-2);
-}
-.segSummary,
-.swatch.segSummary {
-  background: var(--graph-lane-4);
-}
-.segSkills,
-.swatch.segSkills {
-  background: var(--graph-lane-5);
-}
-.segOther,
-.swatch.segOther {
-  background: var(--color-text-muted);
-}
-
-.legend {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.legendRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--font-size-sm);
-}
-
-.swatch {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-
-.legendName {
-  flex: 1;
-  color: var(--color-text);
-}
-
-.legendPct {
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
+.popover::-webkit-scrollbar {
+  display: none;
 }

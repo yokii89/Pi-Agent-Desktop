@@ -1,0 +1,19 @@
+.pie {
+  --context-color: var(--context-usage-context);
+  width: var(--context-pie-size, 20px);
+  height: var(--context-pie-size, 20px);
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    var(--context-color) var(--context-used, 0%),
+    color-mix(in srgb, var(--context-color) 18%, var(--color-bg)) 0
+  );
+}
+
+.warning {
+  --context-color: var(--color-warning);
+}
+
+.danger {
+  --context-color: var(--color-danger);
+}

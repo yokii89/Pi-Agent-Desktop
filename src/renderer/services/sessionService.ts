@@ -141,6 +141,15 @@ export const sessionService = {
     return unwrap(api.session.clearQueue(id));
   },
 
+  /** 手动压缩显式指定的存活会话；不启动或切换实例。 */
+  async compact(sessionId: SessionId): Promise<void> {
+    const api = pideskApi();
+    if (!api) throw new Error("preload 未就绪");
+    if (!sessionId) throw new Error("缺少 sessionId");
+    if (isModeTransitioning(sessionId)) throw new Error("正在切换访问模式");
+    await unwrap(api.session.compact(sessionId));
+  },
+
   /** 中断指定会话（RPC abort）；缺省当前实例。 */
   stop(sessionId?: SessionId): void {
     const api = pideskApi();
