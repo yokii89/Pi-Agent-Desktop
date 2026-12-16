@@ -33,7 +33,6 @@ import { readPromptImages } from "../../shared/promptImages";
 import { envelope, envelopeAsync } from "../ipc/envelope";
 import { getSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
-import { buildContextBreakdown } from "./contextBreakdown";
 import { disposeIdleSession } from "./disposeIdleSession";
 import { exportSessionHtml, exportSessionMarkdown } from "./exportSession";
 import { registerHistorySearchIpc } from "./historySearchIpc";
@@ -481,27 +480,8 @@ export function registerSessionIpc(): void {
       envelopeAsync(async () => {
         const sessionId = requireSessionId(req?.sessionId);
         if (!hasSession(sessionId)) throw new Error("会话未启动");
-        const stats = mapSessionStats(await fetchSessionStats(sessionId));
-        if (!stats.contextUsage) return stats;
-        // 分类明细：get_messages + get_commands 本地估算（相对占比）；失败则只返回总量
-        try {
-          const [messages, commandsRaw] = await Promise.all([
-            fetchSessionMessages(sessionId),
-            fetchSlashCommands(sessionId),
-          ]);
-          const breakdown = buildContextBreakdown({
-            messages,
-            commands: mapSlashCommands(commandsRaw),
-            realTokens: stats.contextUsage?.tokens ?? null,
-          });
-          return {
-            ...stats,
-            breakdown: breakdown.slices,
-            otherPercent: breakdown.otherPercent,
-          };
-        } catch {
-          return stats;
-        }
+        // 当前用量面板只显示 pi 的权威总量，避免为未展示的分类传输并扫描完整历史。
+        return mapSessionStats(await fetchSessionStats(sessionId));
       }),
   );
 

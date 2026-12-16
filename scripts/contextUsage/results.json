@@ -1,0 +1,586 @@
+{
+  "timestamp": "2026-12-16T08:53:26.213Z",
+  "runs": 5,
+  "environment": {
+    "node": "v24.14.1",
+    "os": "win32 10.0.26200",
+    "cpu": "AMD Ryzen 5 5600 6-Core Processor",
+    "logicalCpus": 12,
+    "electron": "41.0.3",
+    "chromium": "146.0.7680.80"
+  },
+  "methodology": "Actual getStats handler with JSON decoding fixture; real ContextUsagePanel in isolated production React/Electron renderer. No live RPC latency or whole-app FPS measured.",
+  "verification": {
+    "equalInitialMetrics": true,
+    "equalFinalVisibleText": true,
+    "nonzeroCompletedRequestRender": true
+  },
+  "artifacts": {
+    "before": {
+      "sources": [
+        {
+          "file": "src\\main\\session\\sessionIpc.ts",
+          "sha256": "3bd446574cab7c971887efeb796cc363cbe44318cb0d5051a49fa9bf49ebe9f3"
+        },
+        {
+          "file": "src\\renderer\\components\\SessionArea\\ContextUsageChip.tsx",
+          "sha256": "d314e77479962d365d9ce9da4d0046168c7601fd02338041bfe5273b1f09e82f"
+        },
+        {
+          "file": "src\\renderer\\components\\SessionArea\\ContextUsagePanel.tsx",
+          "sha256": "db3490f71e3f0ae754e91bcba3fd6446359620c3ec9c45506d5e2bba6ea2b7f3"
+        },
+        {
+          "file": "src\\renderer\\stores\\sessionBuckets.ts",
+          "sha256": "40d9eb2feab97f7a0ddb21097bddc2e2988a0771087c152fa59caf3697577c5e"
+        },
+        {
+          "file": "src\\renderer\\stores\\sessionStore.tsx",
+          "sha256": "62fd89143231e97242595c729041c4b00613a63a98ca1b419e0e8c10657a12a5"
+        },
+        {
+          "file": "src\\renderer\\utils\\contextUsageMetrics.ts",
+          "sha256": "2461581a8acaa31cc0d4d328b8bd077c34655afcf2544bdcc030205ccd150e13"
+        }
+      ],
+      "bundleSha256": {
+        "worker.mjs": "f7a286a180b6c1dd762686e7d2bf84f1050cfc19066b74cdcad03629d5842977",
+        "renderer.js": "287b7557ce6958bdfccee3035cb121e6d63fb8159195dcfa9ba60adc0776a9c7",
+        "electron.mjs": "78dfa1d11fae2e2479f233daacbbcebd9b8ddd77ae515803fb8dc210a2fa04e6"
+      }
+    },
+    "after": {
+      "sources": [
+        {
+          "file": "src\\main\\session\\sessionIpc.ts",
+          "sha256": "5c54ef5c4d2afd259c10aa20c69a8274a746351ba00734016a710032c2560003"
+        },
+        {
+          "file": "src\\renderer\\components\\SessionArea\\ContextUsageChip.tsx",
+          "sha256": "409080dd7714297cf0d773bc7e18b1f1e43130eba667ab2896c449670b66041f"
+        },
+        {
+          "file": "src\\renderer\\components\\SessionArea\\ContextUsagePanel.tsx",
+          "sha256": "a11758048f26e3684b2d3c3275a63e6461ec32d3154d4b4ceaaf113108cb6c96"
+        },
+        {
+          "file": "src\\renderer\\stores\\sessionBuckets.ts",
+          "sha256": "a1b5714cc7b5cfc7cdf81751af825b3c3d2cdbcc825a36a4e2c0015638628c8c"
+        },
+        {
+          "file": "src\\renderer\\stores\\sessionStore.tsx",
+          "sha256": "1de6b6c63537874b6503d0724b4990456dfa7105958d814303ea185b9aa6e853"
+        },
+        {
+          "file": "src\\renderer\\utils\\contextUsageMetrics.ts",
+          "sha256": "2f2f7ae189f1a1b5105c96919206bab5ac8e9bdd882ecb8bdfce1448b5806dab"
+        }
+      ],
+      "bundleSha256": {
+        "worker.mjs": "66ad144b150a7f96941472210b11f70e75f4bf6fb785866faec05980b7cf509f",
+        "renderer.js": "e1ec1c5b0eb2fee2ba2ed0b7c289a4f5cb4ab627cfb40f60d4b350dcbe448c7e",
+        "electron.mjs": "78dfa1d11fae2e2479f233daacbbcebd9b8ddd77ae515803fb8dc210a2fa04e6"
+      }
+    }
+  },
+  "samples": {
+    "before": {
+      "node": [
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 9.964666666666668,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 1645354,
+            "deriveMs": 0.03158850000000001,
+            "streamMs": 12.20350000000002,
+            "streamUpdates": 301,
+            "derivations": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 49.7081,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 8209354,
+            "deriveMs": 0.1423309999999998,
+            "streamMs": 36.95489999999995,
+            "streamUpdates": 301,
+            "derivations": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 8.449291666666666,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 1645354,
+            "deriveMs": 0.03263049999999992,
+            "streamMs": 13.434499999999986,
+            "streamUpdates": 301,
+            "derivations": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 42.55448333333333,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 8209354,
+            "deriveMs": 0.14880349999999964,
+            "streamMs": 38.25279999999998,
+            "streamUpdates": 301,
+            "derivations": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 9.178458333333332,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 1645354,
+            "deriveMs": 0.0387115,
+            "streamMs": 15.211399999999998,
+            "streamUpdates": 301,
+            "derivations": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 45.0325,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 8209354,
+            "deriveMs": 0.19016449999999963,
+            "streamMs": 43.276500000000055,
+            "streamUpdates": 301,
+            "derivations": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 8.627041666666665,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 1645354,
+            "deriveMs": 0.03561949999999996,
+            "streamMs": 13.458800000000025,
+            "streamUpdates": 301,
+            "derivations": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 44.735383333333324,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 8209354,
+            "deriveMs": 0.16206500000000004,
+            "streamMs": 39.59299999999996,
+            "streamUpdates": 301,
+            "derivations": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 8.297608333333335,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 1645354,
+            "deriveMs": 0.03362400000000008,
+            "streamMs": 13.72659999999999,
+            "streamUpdates": 301,
+            "derivations": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 42.53590833333333,
+            "rpcCallsPerRefresh": 3,
+            "rpcPayloadBytesPerRefresh": 8209354,
+            "deriveMs": 0.1462579999999997,
+            "streamMs": 37.66669999999999,
+            "streamUpdates": 301,
+            "derivations": 301
+          }
+        ]
+      ],
+      "renderer": [
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 60.899999998509884,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 77.30000000074506,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 58.099999997764826,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 83.60000000149012,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 59.900000002235174,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 77.30000000074506,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 62.899999998509884,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 79.5,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 61.399999998509884,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 79.59999999776483,
+            "panelRenders": 301,
+            "streamUpdates": 301
+          }
+        ]
+      ]
+    },
+    "after": {
+      "node": [
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 0.008649999999999972,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.02968350000000001,
+            "streamMs": 3.164500000000004,
+            "streamUpdates": 301,
+            "derivations": 1
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 0.0035083333333337428,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.09768950000000004,
+            "streamMs": 2.364999999999995,
+            "streamUpdates": 301,
+            "derivations": 1
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 0.009116666666666143,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.027915000000000027,
+            "streamMs": 3.4469999999999956,
+            "streamUpdates": 301,
+            "derivations": 1
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 0.06743333333333368,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.10730550000000001,
+            "streamMs": 2.7515999999999963,
+            "streamUpdates": 301,
+            "derivations": 1
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 0.008958333333333476,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.028354500000000015,
+            "streamMs": 2.6387,
+            "streamUpdates": 301,
+            "derivations": 1
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 0.024749999999999755,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.09149250000000002,
+            "streamMs": 2.0265999999999877,
+            "streamUpdates": 301,
+            "derivations": 1
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 0.009125000000000346,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.02651049999999998,
+            "streamMs": 2.4665000000000035,
+            "streamUpdates": 301,
+            "derivations": 1
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 0.0035249999999997783,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.09866549999999996,
+            "streamMs": 1.8322999999999894,
+            "streamUpdates": 301,
+            "derivations": 1
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "refreshMs": 0.009383333333333374,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.028749500000000018,
+            "streamMs": 2.759999999999998,
+            "streamUpdates": 301,
+            "derivations": 1
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "refreshMs": 0.006624999999999659,
+            "rpcCallsPerRefresh": 1,
+            "rpcPayloadBytesPerRefresh": 176,
+            "deriveMs": 0.09211550000000003,
+            "streamMs": 1.9900999999999982,
+            "streamUpdates": 301,
+            "derivations": 1
+          }
+        ]
+      ],
+      "renderer": [
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 3.100000001490116,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 3.5,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 3.2000000029802322,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 3.699999999254942,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 3.800000000745058,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 3.399999998509884,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 2.899999998509884,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 3.5,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          }
+        ],
+        [
+          {
+            "turns": 500,
+            "entries": 1000,
+            "streamMs": 4.300000000745058,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          },
+          {
+            "turns": 2500,
+            "entries": 5000,
+            "streamMs": 3.399999998509884,
+            "panelRenders": 1,
+            "streamUpdates": 301
+          }
+        ]
+      ]
+    }
+  },
+  "summary": {
+    "before": {
+      "node": [
+        {
+          "turns": 500,
+          "entries": 1000,
+          "refreshMs": 8.627041666666665,
+          "rpcCallsPerRefresh": 3,
+          "rpcPayloadBytesPerRefresh": 1645354,
+          "deriveMs": 0.03362400000000008,
+          "streamMs": 13.458800000000025,
+          "streamUpdates": 301,
+          "derivations": 301
+        },
+        {
+          "turns": 2500,
+          "entries": 5000,
+          "refreshMs": 44.735383333333324,
+          "rpcCallsPerRefresh": 3,
+          "rpcPayloadBytesPerRefresh": 8209354,
+          "deriveMs": 0.14880349999999964,
+          "streamMs": 38.25279999999998,
+          "streamUpdates": 301,
+          "derivations": 301
+        }
+      ],
+      "renderer": [
+        {
+          "turns": 500,
+          "entries": 1000,
+          "streamMs": 60.899999998509884,
+          "panelRenders": 301,
+          "streamUpdates": 301
+        },
+        {
+          "turns": 2500,
+          "entries": 5000,
+          "streamMs": 79.5,
+          "panelRenders": 301,
+          "streamUpdates": 301
+        }
+      ]
+    },
+    "after": {
+      "node": [
+        {
+          "turns": 500,
+          "entries": 1000,
+          "refreshMs": 0.009116666666666143,
+          "rpcCallsPerRefresh": 1,
+          "rpcPayloadBytesPerRefresh": 176,
+          "deriveMs": 0.028354500000000015,
+          "streamMs": 2.759999999999998,
+          "streamUpdates": 301,
+          "derivations": 1
+        },
+        {
+          "turns": 2500,
+          "entries": 5000,
+          "refreshMs": 0.006624999999999659,
+          "rpcCallsPerRefresh": 1,
+          "rpcPayloadBytesPerRefresh": 176,
+          "deriveMs": 0.09768950000000004,
+          "streamMs": 2.0265999999999877,
+          "streamUpdates": 301,
+          "derivations": 1
+        }
+      ],
+      "renderer": [
+        {
+          "turns": 500,
+          "entries": 1000,
+          "streamMs": 3.2000000029802322,
+          "panelRenders": 1,
+          "streamUpdates": 301
+        },
+        {
+          "turns": 2500,
+          "entries": 5000,
+          "streamMs": 3.5,
+          "panelRenders": 1,
+          "streamUpdates": 301
+        }
+      ]
+    }
+  }
+}

@@ -62,6 +62,7 @@ import { isModeTransitioning } from "./modeTransitionBarrier";
 import { useProjectStore } from "./projectStore";
 import {
   applyEntries,
+  applyModelContext,
   attentionKindForStopReason,
   claimFile,
   clearAttention,
@@ -162,12 +163,8 @@ interface SessionMetaValue {
   modelId: string | null;
   /** 当前模型输入模态（null = 未知，不拦附图）。 */
   modelInput: PiModelInputModality[] | null;
-  /** 当前会话累计用量与上下文估算。 */
-  sessionStats: PiSessionStats | null;
-  /** active 桶模型窗口（stats 未返回时的分母兜底）。 */
-  contextWindow: number | null;
-  /** active 桶自动压缩开关。 */
-  autoCompactionEnabled: boolean;
+  /** 当前会话正在压缩；独立于 agent 轮次，停止入口仍保持可用。 */
+  compacting: boolean;
   /** pi 是否就绪（版本解析成功）。 */
   piReady: boolean;
   /** 当前会话生效的工作目录。 */
@@ -249,6 +246,14 @@ interface SessionTranscriptValue {
   entries: SessionEntry[];
 }
 
+/** 独立用量订阅：统计刷新只更新用量入口与浮窗，不唤醒输入编辑器和侧栏。 */
+interface SessionContextUsageValue {
+  entries: SessionEntry[];
+  sessionStats: PiSessionStats | null;
+  contextWindow: number | null;
+  autoCompactionEnabled: boolean;
+}
+
 /**
  * 会话队列：只在快照真正变化时换引用。
  * 队列动作是用户触发的突发（重排会连清带排产生一串 queue_update），
@@ -276,9 +281,11 @@ type QueueRewrite = (
 
 /** 无队列时的稳定空快照（避免队列 context 每次渲染换引用）。 */
 const EMPTY_QUEUE: PiQueuedMessages = { steering: [], followUp: [] };
+const EMPTY_USAGE_ENTRIES: SessionEntry[] = [];
 
 const SessionMetaContext = createContext<SessionMetaValue | null>(null);
 const SessionTranscriptContext = createContext<SessionTranscriptValue | null>(null);
+const SessionContextUsageContext = createContext<SessionContextUsageValue | null>(null);
 const SessionQueueContext = createContext<SessionQueueValue | null>(null);
 
 type BucketsAction =
@@ -760,63 +767,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [claimSessionFile, rematerializeSidebar],
   );
 
-  /** 模型状态请求序号：冷启动「补发档位 → 再刷新」与切会话并发时只认最后一次。 */
-  const modelStateSeqRef = useRef(0);
-
-  const modelCatalog = useRef<readonly PiModelOption[]>([]);
-  const loadedModels = useRef(new Map<SessionId, string>());
-  const refreshModelState = useCallback(
-    async (options?: ModelRefreshOptions): Promise<void> => {
-      const seq = ++modelStateSeqRef.current;
-      const id = activeKeyRef.current;
-      const stale = () => seq !== modelStateSeqRef.current || id !== activeKeyRef.current;
-      const state = id ? await sessionService.getModelState(id) : null;
-      if (stale()) return;
-      const info = state?.modelLabel ? null : await piService.info();
-      if (stale() || (!state?.modelLabel && !info)) return;
-      if (info) setPiReady(info.version !== null);
-      const provider = state?.modelProvider ?? info?.provider ?? null;
-      const model = state?.modelId ?? info?.model ?? null;
-      const prefix = provider ? `${provider}/` : "";
-      const suffix = info?.thinkingLevel ? `:${info.thinkingLevel}` : "";
-      setModelLabel(state?.modelLabel ?? (model ? `${prefix}${model}${suffix}` : "pi"));
-      setModelProvider(provider);
-      setModelId(model);
-      setModelInput(state?.modelInput ?? null);
-      if (id && state) {
-        setState((prev) =>
-          patchBucket(prev, id, {
-            contextWindow: state.contextWindow ?? null,
-            autoCompactionEnabled: state.autoCompactionEnabled === true,
-          }),
-        );
-      }
-      if (options?.catalog) modelCatalog.current = options.catalog;
-      const current = (item: PiModelOption) => item.provider === provider && item.modelId === model;
-      let option = modelCatalog.current.find(current);
-      if (
-        options?.probe &&
-        provider &&
-        model &&
-        !state?.availableThinkingLevels.length &&
-        !option?.availableThinkingLevels?.length
-      ) {
-        const list = await sessionService.getModels({ sessionId: id ?? undefined }).catch(() => []);
-        if (stale()) return;
-        modelCatalog.current = list;
-        option = list.find(current);
-      }
-      const { level, levels } = resolveModelThinking(
-        state,
-        option,
-        getComposerThinkingLevel(),
-        THINKING_FALLBACK_LEVELS,
-      );
-      syncThinkingState(level, levels);
-    },
-    [setState, syncThinkingState],
-  );
-
   const contextUsageRefresh = useMemo(
     () =>
       createContextUsageRefresh(sessionService.getStats, (id, stats) => {
@@ -841,6 +791,62 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (id) await contextUsageRefresh.refresh(id);
     },
     [contextUsageRefresh],
+  );
+
+  /** 模型状态请求序号：冷启动「补发档位 → 再刷新」与切会话并发时只认最后一次。 */
+  const modelStateSeqRef = useRef(0);
+
+  const modelCatalog = useRef<readonly PiModelOption[]>([]);
+  const loadedModels = useRef(new Map<SessionId, string>());
+  const refreshModelState = useCallback(
+    async (options?: ModelRefreshOptions): Promise<void> => {
+      const seq = ++modelStateSeqRef.current;
+      const id = activeKeyRef.current;
+      const stale = () => seq !== modelStateSeqRef.current || id !== activeKeyRef.current;
+      const state = id ? await sessionService.getModelState(id) : null;
+      if (stale()) return;
+      const info = state?.modelLabel ? null : await piService.info();
+      if (stale() || (!state?.modelLabel && !info)) return;
+      if (info) setPiReady(info.version !== null);
+      const provider = state?.modelProvider ?? info?.provider ?? null;
+      const model = state?.modelId ?? info?.model ?? null;
+      const prefix = provider ? `${provider}/` : "";
+      const suffix = info?.thinkingLevel ? `:${info.thinkingLevel}` : "";
+      setModelLabel(state?.modelLabel ?? (model ? `${prefix}${model}${suffix}` : "pi"));
+      setModelProvider(provider);
+      setModelId(model);
+      setModelInput(state?.modelInput ?? null);
+      if (id && state) {
+        const bucket = bucketsStateRef.current.buckets.get(id);
+        const contextChanged = bucket?.contextWindow !== (state.contextWindow ?? null);
+        if (contextChanged) contextUsageRefresh.cancel(id);
+        setState((prev) => applyModelContext(prev, id, state));
+        if (contextChanged && bucket?.processAlive) void refreshContextUsage(id);
+      }
+      if (options?.catalog) modelCatalog.current = options.catalog;
+      const current = (item: PiModelOption) => item.provider === provider && item.modelId === model;
+      let option = modelCatalog.current.find(current);
+      if (
+        options?.probe &&
+        provider &&
+        model &&
+        !state?.availableThinkingLevels.length &&
+        !option?.availableThinkingLevels?.length
+      ) {
+        const list = await sessionService.getModels({ sessionId: id ?? undefined }).catch(() => []);
+        if (stale()) return;
+        modelCatalog.current = list;
+        option = list.find(current);
+      }
+      const { level, levels } = resolveModelThinking(
+        state,
+        option,
+        getComposerThinkingLevel(),
+        THINKING_FALLBACK_LEVELS,
+      );
+      syncThinkingState(level, levels);
+    },
+    [contextUsageRefresh, refreshContextUsage, setState, syncThinkingState],
   );
 
   /**
@@ -902,12 +908,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 emptyBucket(id, {
                   processAlive: true,
                   phase: src.phase === "running" ? "running" : "idle",
+                  compacting: src.compacting,
                   sessionFile: opts.sessionFile ?? src.sessionFile,
                   cwd: opts.cwd ?? src.cwd,
                   transcriptReady: src.transcriptReady,
                   switching: src.switching,
                   switchId: src.switchId,
                   entries: src.entries,
+                  contextUsageEntries: src.contextUsageEntries,
                   // 冷启动进度条随桶迁移保留，spawn 成功前不能提前消失（§3.2）
                   startPending: src.startPending,
                 }),
@@ -1522,7 +1530,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const cached = sessionIdByFileRef.current.get(file);
     if (!cached) return false;
     const bucket = st.buckets.get(cached);
-    return Boolean(bucket?.processAlive && bucket.phase === "running");
+    return Boolean(bucket?.processAlive && (bucket.phase === "running" || bucket.compacting));
   }, []);
 
   /** 删除任务：有存活实例先 dispose，再删 JSONL（结束 ≠ 删除）。 */
@@ -1660,6 +1668,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       let targetId = activeKeyRef.current;
       const cwdAtSend = cwdRef.current ?? null;
       const sourceBucket = targetId ? bucketsStateRef.current.buckets.get(targetId) : undefined;
+      if (sourceBucket?.compacting) return null;
       if (recoverySource && sourceBucket?.sessionFile === recoverySource.file) return null;
       const sourceKey = composerDraftKey(targetId, cwdRef.current ?? null, sourceBucket?.phase);
       const sourceDraft = drafts.bind(sourceKey);
@@ -2170,7 +2179,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const lastUserPayload = useMemo(() => lastUserRetryPayload(entries), [entries]);
 
-  const canRetryLastUser = lastUserPayload !== null && phase !== "running";
+  const canRetryLastUser =
+    lastUserPayload !== null && phase !== "running" && !activeBucket?.compacting;
 
   // 最新用户消息走 ref：entries 每帧变化会让闭包里的对象换身份，
   // 若作为 useCallback 依赖，meta context 就会跟着流式 delta 每帧重算。
@@ -2485,12 +2495,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       modelProvider,
       modelId,
       modelInput,
-      sessionStats: activeBucket?.sessionStats ?? null,
-      contextWindow:
-        activeBucket?.contextWindow ??
-        activeBucket?.sessionStats?.contextUsage?.contextWindow ??
-        null,
-      autoCompactionEnabled: activeBucket?.autoCompactionEnabled === true,
+      compacting: activeBucket?.compacting === true,
       piReady,
       sessionWorkingDir,
       firstUserText,
@@ -2546,9 +2551,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       modelProvider,
       modelId,
       modelInput,
-      activeBucket?.sessionStats,
-      activeBucket?.contextWindow,
-      activeBucket?.autoCompactionEnabled,
+      activeBucket?.compacting,
       piReady,
       sessionWorkingDir,
       firstUserText,
@@ -2585,6 +2588,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const transcriptValue = useMemo<SessionTranscriptValue>(() => ({ entries }), [entries]);
+  const usageValue = useMemo<SessionContextUsageValue>(
+    () => ({
+      entries: activeBucket?.contextUsageEntries ?? EMPTY_USAGE_ENTRIES,
+      sessionStats: activeBucket?.sessionStats ?? null,
+      contextWindow:
+        activeBucket?.contextWindow ??
+        activeBucket?.sessionStats?.contextUsage?.contextWindow ??
+        null,
+      autoCompactionEnabled: activeBucket?.autoCompactionEnabled === true,
+    }),
+    [
+      activeBucket?.contextUsageEntries,
+      activeBucket?.sessionStats,
+      activeBucket?.contextWindow,
+      activeBucket?.autoCompactionEnabled,
+    ],
+  );
   const queueValue = useMemo<SessionQueueValue>(
     () => ({
       queue: activeBucket?.queue ?? EMPTY_QUEUE,
@@ -2607,7 +2627,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   return (
     <SessionMetaContext.Provider value={metaValue}>
       <SessionTranscriptContext.Provider value={transcriptValue}>
-        <SessionQueueContext.Provider value={queueValue}>{children}</SessionQueueContext.Provider>
+        <SessionContextUsageContext.Provider value={usageValue}>
+          <SessionQueueContext.Provider value={queueValue}>{children}</SessionQueueContext.Provider>
+        </SessionContextUsageContext.Provider>
       </SessionTranscriptContext.Provider>
     </SessionMetaContext.Provider>
   );
@@ -2625,6 +2647,13 @@ export function useSessionEntries(): SessionEntry[] {
   const ctx = useContext(SessionTranscriptContext);
   if (!ctx) throw new Error("useSessionEntries 必须在 SessionProvider 内使用");
   return ctx.entries;
+}
+
+/** 用量只订阅统计边界；完整指标在浮窗挂载后按需派生。 */
+export function useSessionContextUsage(): SessionContextUsageValue {
+  const ctx = useContext(SessionContextUsageContext);
+  if (!ctx) throw new Error("useSessionContextUsage 必须在 SessionProvider 内使用");
+  return ctx;
 }
 
 /** 队列快照与单条动作：只在快照变化时换引用（流式 delta 不触发）。 */

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PiSessionStats } from "../../shared/ipc";
 import { createContextUsageRefresh } from "./contextUsageRefresh";
+import { applyModelContext, createBucketsState, patchBucket } from "./sessionBuckets";
 
 function stats(tokens: number | null): PiSessionStats {
   return {
@@ -95,6 +96,42 @@ describe("contextUsageRefresh", () => {
 
     expect(apply).toHaveBeenCalledExactlyOnceWith("a", stats(null));
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not restore the old model window when its stats arrive after a switch", async () => {
+    const old = deferred<PiSessionStats>();
+    const latest = deferred<PiSessionStats>();
+    const before: PiSessionStats = {
+      cost: 0.25,
+      tokens: { total: 100000 },
+      contextUsage: { tokens: 60000, contextWindow: 200000, percent: 30 },
+    };
+    const after: PiSessionStats = {
+      ...before,
+      contextUsage: { tokens: 60000, contextWindow: 100000, percent: 60 },
+    };
+    let state = patchBucket(createBucketsState(), "a", {
+      contextWindow: 200000,
+      sessionStats: before,
+    });
+    const read = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+    const refresh = createContextUsageRefresh(read, (id, stats) => {
+      state = patchBucket(state, id, {
+        sessionStats: stats,
+        contextWindow: stats.contextUsage?.contextWindow,
+      });
+    });
+
+    const oldTask = refresh.refresh("a");
+    refresh.cancel("a");
+    state = applyModelContext(state, "a", { contextWindow: 100000 });
+    const newTask = refresh.refresh("a");
+    expect(state.buckets.get("a")?.sessionStats).toEqual({ cost: 0.25, tokens: before.tokens });
+    latest.resolve(after);
+    await newTask;
+    old.resolve(before);
+    await oldTask;
+    expect(state.buckets.get("a")).toMatchObject({ contextWindow: 100000, sessionStats: after });
   });
 
   it("不同会话独立读取，后台结果仍归属原会话", async () => {

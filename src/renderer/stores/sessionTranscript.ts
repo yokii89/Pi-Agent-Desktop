@@ -464,6 +464,12 @@ function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[
       }
       if (event.message.role === "user") return receiveUserMessage(entries, event.message);
       if (event.message.role !== "assistant" || event.message.display === false) return entries;
+      const receivedAt = Date.now();
+      const timestamp = event.message.timestamp;
+      const startedAt =
+        timestamp != null && Number.isFinite(timestamp) && timestamp >= 0 && timestamp <= receivedAt
+          ? timestamp
+          : receivedAt;
       return [
         ...entries,
         {
@@ -471,7 +477,8 @@ function applyEvent(entries: SessionEntry[], event: PiAgentEvent): SessionEntry[
           id: uid(),
           blocks: blocksFromContent(event.message.content, null),
           at: null,
-          startedAt: Date.now(),
+          // pi 在响应头返回后才发 message_start；消息时间戳覆盖此前的请求等待时间。
+          startedAt,
         },
       ];
     }
@@ -809,6 +816,19 @@ function compactionLabel(reason?: string): string {
   return t("session.compact.threshold");
 }
 
+function settleCompactionNotice(entries: SessionEntry[], text: string): SessionEntry[] {
+  const next = [...entries];
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    const entry = next[i];
+    if (entry.kind === "notice" && entry.pending === true) {
+      next[i] = { ...entry, pending: false, text };
+      return next;
+    }
+    if (entry.kind === "run" || entry.kind === "assistant") break;
+  }
+  return [...entries, { kind: "notice", id: uid(), text, at: Date.now() }];
+}
+
 function appendCompactionEnd(
   entries: SessionEntry[],
   event: {
@@ -822,6 +842,7 @@ function appendCompactionEnd(
     };
   },
 ): SessionEntry[] {
+  if (event.aborted) return settleCompactionNotice(entries, t("session.compact.cancelled"));
   // 压缩失败：错误原文入流（摘掉「…中」提示），不伪装成完成
   if (event.errorMessage?.trim()) {
     const next = [...entries];
@@ -849,19 +870,7 @@ function appendCompactionEnd(
   // 扩展判定的空压缩（网关退化响应被跳过，docs/design/47/48 F2）：历史和压缩前
   // 一致，before→after 两个数字没有信息量还会误导，换成专用文案。
   if (event.result?.details?.kind === "pidesk.noop-compaction") {
-    const next = [...entries];
-    for (let i = next.length - 1; i >= 0; i -= 1) {
-      const entry = next[i];
-      if (entry.kind === "notice" && entry.pending === true) {
-        next[i] = { ...entry, pending: false, text: t("session.compact.skipped") };
-        return next;
-      }
-      if (entry.kind === "run" || entry.kind === "assistant") break;
-    }
-    return [
-      ...entries,
-      { kind: "notice", id: uid(), text: t("session.compact.skipped"), at: Date.now() },
-    ];
+    return settleCompactionNotice(entries, t("session.compact.skipped"));
   }
 
   const before = event.result?.tokensBefore;
@@ -873,29 +882,10 @@ function appendCompactionEnd(
           after: formatTokens(after),
         })
       : "";
-  // 覆盖同轮的「…中」提示，避免堆两条
-  const next = [...entries];
-  for (let i = next.length - 1; i >= 0; i -= 1) {
-    const entry = next[i];
-    if (entry.kind === "notice" && entry.pending === true) {
-      next[i] = {
-        ...entry,
-        pending: false,
-        text: `${compactionLabel(event.reason)}${t("session.compact.doneSuffix")}${detail}`,
-      };
-      return next;
-    }
-    if (entry.kind === "run" || entry.kind === "assistant") break;
-  }
-  return [
-    ...entries,
-    {
-      kind: "notice",
-      id: uid(),
-      text: `${compactionLabel(event.reason)}${t("session.compact.doneSuffix")}${detail}`,
-      at: Date.now(),
-    },
-  ];
+  return settleCompactionNotice(
+    entries,
+    `${compactionLabel(event.reason)}${t("session.compact.doneSuffix")}${detail}`,
+  );
 }
 
 function formatTokens(n: number): string {

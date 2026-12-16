@@ -9,8 +9,10 @@ import { MAX_PROMPT_IMAGES } from "../../shared/promptImages";
 
 /** 单条消息最多附图张数。 */
 export const MAX_ATTACH_IMAGES = MAX_PROMPT_IMAGES;
-/** 长边上限（对齐 pi images.autoResize 默认 2000）。 */
+/** 静态图片缩放目标（对齐 pi images.autoResize 默认 2000）。 */
 export const MAX_IMAGE_EDGE = 2000;
+/** GIF/WebP 原样透传的长边上限；单独放宽，避免 canvas 缩放丢失动图帧。 */
+export const MAX_ANIMATED_IMAGE_EDGE = 8000;
 /** 处理后单张字节上限；历史读取预算覆盖同条消息的全部八张图片。 */
 export const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 
@@ -245,11 +247,14 @@ export async function loadComposerImage(source: Blob, name?: string): Promise<Lo
     const decoded = await decodeBitmap(source);
     if (!decoded) return { ok: false, message: t("image.decodeFailed") };
     const { width, height, close } = decoded;
-    if (Math.max(width, height) > MAX_IMAGE_EDGE) {
+    if (Math.max(width, height) > MAX_ANIMATED_IMAGE_EDGE) {
       close();
       return {
         ok: false,
-        message: sniffed === "image/gif" ? t("image.gifTooBigEdge") : t("image.webpTooBigEdge"),
+        message:
+          sniffed === "image/gif"
+            ? t("image.gifTooBigEdge", { maxEdge: MAX_ANIMATED_IMAGE_EDGE })
+            : t("image.webpTooBigEdge", { maxEdge: MAX_ANIMATED_IMAGE_EDGE }),
       };
     }
     close();

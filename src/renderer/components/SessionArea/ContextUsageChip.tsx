@@ -1,7 +1,7 @@
 import { ChartBar } from "@phosphor-icons/react";
 import type { PiContextUsage } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
-import { useSessionMeta } from "../../stores/sessionStore";
+import { useSessionContextUsage, useSessionMeta } from "../../stores/sessionStore";
 import { formatCost, formatTokens } from "../../utils/formatTokens";
 import { Popover } from "../ui/Popover";
 import styles from "./ContextUsageChip.module.css";
@@ -16,14 +16,8 @@ function resolveWindow(usage: PiContextUsage | null, contextWindow: number | nul
 /** 上下文用量饼图：悬停快览，点开当前会话的用量详情。 */
 export function ContextUsageChip() {
   const t = useT();
-  const {
-    activeSessionId,
-    processAlive,
-    sessionStats,
-    contextWindow,
-    autoCompactionEnabled,
-    refreshContextUsage,
-  } = useSessionMeta();
+  const { activeSessionId, processAlive, refreshContextUsage } = useSessionMeta();
+  const { sessionStats, contextWindow, autoCompactionEnabled } = useSessionContextUsage();
 
   const contextUsage = sessionStats?.contextUsage ?? null;
   const window_ = resolveWindow(contextUsage, contextWindow);
@@ -82,7 +76,7 @@ export function ContextUsageChip() {
           aria-label={[aria, totals].filter(Boolean).join(" · ")}
           aria-expanded={open}
           onClick={() => {
-            void refreshContextUsage();
+            if (!open) void refreshContextUsage();
             onClick();
           }}
         >

@@ -64,6 +64,52 @@ describe("context usage metrics", () => {
     ).toEqual(Array.from({ length: 12 }, (_, i) => String(i + 3)));
   });
 
+  it("includes the wait for response headers in first-token latency", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(6000);
+    let entries = sessionEntriesReducer([], {
+      type: "event",
+      event: {
+        type: "message_start",
+        message: { role: "assistant", content: [], timestamp: 1000 },
+      },
+    });
+    clock.mockReturnValue(6100);
+    entries = sessionEntriesReducer(entries, {
+      type: "event",
+      event: {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", delta: "answer", contentIndex: 0 },
+      },
+    });
+    clock.mockReturnValue(7100);
+    entries = sessionEntriesReducer(entries, {
+      type: "event",
+      event: {
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "answer" }], usage },
+      },
+    });
+    expect(deriveContextUsageMetrics(entries)).toMatchObject({
+      lastRequestAt: 1000,
+      latest: { firstTokenMs: 5100, durationMs: 1000, tokensPerSecond: 200 },
+    });
+  });
+
+  it.each([undefined, -1, Number.NaN, Number.POSITIVE_INFINITY, 8000])(
+    "falls back to receipt time for an unusable request timestamp: %s",
+    (timestamp) => {
+      vi.spyOn(Date, "now").mockReturnValue(6000);
+      const entries = sessionEntriesReducer([], {
+        type: "event",
+        event: {
+          type: "message_start",
+          message: { role: "assistant", content: [], timestamp },
+        },
+      });
+      expect(entries.at(-1)).toMatchObject({ kind: "assistant", startedAt: 6000 });
+    },
+  );
+
   it("records the first actual delta once and preserves authoritative usage at message end", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
     let entries = sessionEntriesReducer([], {

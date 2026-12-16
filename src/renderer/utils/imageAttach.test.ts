@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getI18nLocale, setI18nLocale } from "../../shared/i18n";
 import {
   type ComposerImageAttachment,
   detectImageMime,
   imagesFromMessageContent,
   isSupportedPromptMime,
+  loadComposerImage,
+  MAX_IMAGE_BYTES,
   piImageFromDisplay,
   toDataUrl,
   toPiImageContent,
@@ -18,6 +21,94 @@ const JPEG_MAGIC = bytes(0xff, 0xd8, 0xff, 0xe0);
 const GIF_MAGIC = bytes(0x47, 0x49, 0x46, 0x38, 0x39, 0x61);
 const WEBP_MAGIC = bytes(0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50);
 const BMP_MAGIC = bytes(0x42, 0x4d, 0x00, 0x00);
+
+function mockImageDecode(width: number, height: number) {
+  const close = vi.fn();
+  const decode = vi.fn().mockResolvedValue({ width, height, close });
+  vi.stubGlobal("createImageBitmap", decode);
+  return { close, decode };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe.each([
+  { format: "GIF", mimeType: "image/gif", magic: GIF_MAGIC },
+  { format: "WebP", mimeType: "image/webp", magic: WEBP_MAGIC },
+])("loadComposerImage $format", ({ mimeType, magic }) => {
+  it.each([
+    { width: 2001, height: 1000 },
+    { width: 3840, height: 2160 },
+    { width: 8000, height: 4000 },
+    { width: 4000, height: 8000 },
+  ])("preserves original bytes at $width × $height", async ({ width, height }) => {
+    const { close } = mockImageDecode(width, height);
+    const result = await loadComposerImage(new Blob([Uint8Array.from(magic)]), "original");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.message);
+    const data = Buffer.from(magic).toString("base64");
+    expect(result.attachment).toMatchObject({
+      mimeType,
+      width,
+      height,
+      byteLength: magic.length,
+      data,
+      previewUrl: `data:${mimeType};base64,${data}`,
+    });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { locale: "zh-CN", width: 8001, height: 4000 },
+    { locale: "en-US", width: 4000, height: 8001 },
+  ] as const)("reports the actual limit in $locale", async ({ locale, width, height }) => {
+    const previousLocale = getI18nLocale();
+    try {
+      setI18nLocale(locale);
+      const { close } = mockImageDecode(width, height);
+      const result = await loadComposerImage(new Blob([Uint8Array.from(magic)]));
+      expect(result).toEqual({ ok: false, message: expect.stringContaining("8000") });
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      setI18nLocale(previousLocale);
+    }
+  });
+
+  it("rejects oversized files before decoding", async () => {
+    const { decode } = mockImageDecode(3840, 2160);
+    const raw = new Uint8Array(MAX_IMAGE_BYTES + 1);
+    raw.set(magic);
+    const result = await loadComposerImage(new Blob([raw]));
+    expect(result.ok).toBe(false);
+    expect(decode).not.toHaveBeenCalled();
+  });
+});
+
+describe("loadComposerImage static images", () => {
+  it("continues to scale large PNG images to the existing target", async () => {
+    const { close } = mockImageDecode(3840, 2160);
+    const drawImage = vi.fn();
+    const output = new Blob([Uint8Array.from(PNG_MAGIC)], { type: "image/png" });
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage }),
+      toBlob: (callback: BlobCallback) => callback(output),
+    };
+    vi.stubGlobal("document", { createElement: () => canvas });
+    const result = await loadComposerImage(output);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.attachment).toMatchObject({
+      mimeType: "image/png",
+      width: 2000,
+      height: 1125,
+    });
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 2000, 1125);
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
 
 describe("detectImageMime", () => {
   it("sniffs png / jpeg / gif / webp / bmp by magic", () => {

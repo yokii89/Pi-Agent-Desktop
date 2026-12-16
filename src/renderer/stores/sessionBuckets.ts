@@ -4,6 +4,7 @@
  */
 import type {
   PiChatMessage,
+  PiModelState,
   PiQueuedMessages,
   PiSessionStats,
   QueueIntent,
@@ -11,6 +12,7 @@ import type {
 } from "../../shared/ipc";
 import type { TurnFileChanges } from "../../shared/turnFileChanges";
 import { normalizeCwdKey } from "../services/slashCommandCache";
+import { changesContextUsageMetrics } from "./contextUsageSnapshot";
 import type { QueueItems } from "./sessionQueuePayloads";
 import { type SessionEntry, sessionEntriesReducer } from "./sessionTranscript";
 
@@ -39,7 +41,11 @@ export function attentionKindForStopReason(
 export interface SessionBucket {
   sessionId: SessionId;
   phase: SessionPhase;
+  /** 压缩与 agent 轮次独立，自动压缩结束不能提前收口仍在运行的轮次。 */
+  compacting: boolean;
   entries: SessionEntry[];
+  /** 最近统计边界的文档快照；流式正文与工具变化不更换引用。 */
+  contextUsageEntries: SessionEntry[];
   processAlive: boolean;
   sessionFile: string | null;
   cwd: string | null;
@@ -83,7 +89,9 @@ export function emptyBucket(
   return {
     sessionId,
     phase: patch?.phase ?? "empty",
+    compacting: patch?.compacting ?? false,
     entries: patch?.entries ?? [],
+    contextUsageEntries: patch?.contextUsageEntries ?? patch?.entries ?? [],
     processAlive: patch?.processAlive ?? false,
     sessionFile: patch?.sessionFile ?? null,
     cwd: patch?.cwd ?? null,
@@ -219,6 +227,11 @@ export function patchBucket(
   const bucket = next.buckets.get(sessionId);
   if (!bucket) return next;
   const merged: SessionBucket = { ...bucket, ...patch, sessionId };
+  // 读盘对齐等整体替换默认更新统计；流式路径由 applyEntries 显式保留旧快照。
+  if (patch.entries !== undefined) {
+    merged.contextUsageEntries = patch.contextUsageEntries ?? patch.entries;
+  }
+  if (patch.processAlive === false) merged.compacting = false;
   const buckets = new Map(next.buckets);
   buckets.set(sessionId, merged);
   let fileIndex = next.fileIndex;
@@ -231,6 +244,26 @@ export function patchBucket(
   return { ...next, buckets, fileIndex };
 }
 
+/** 模型窗口变化时废止旧上下文读数，累计费用与消耗仍保留。 */
+export function applyModelContext(
+  state: SessionBucketsState,
+  sessionId: SessionId,
+  model: Pick<PiModelState, "contextWindow" | "autoCompactionEnabled">,
+): SessionBucketsState {
+  const bucket = state.buckets.get(sessionId);
+  if (!bucket) return state;
+  const contextWindow = model.contextWindow ?? null;
+  const stats = bucket.sessionStats;
+  return patchBucket(state, sessionId, {
+    contextWindow,
+    autoCompactionEnabled: model.autoCompactionEnabled === true,
+    sessionStats:
+      stats && stats.contextUsage?.contextWindow !== contextWindow
+        ? { tokens: stats.tokens, cost: stats.cost }
+        : stats,
+  });
+}
+
 export function applyEntries(
   state: SessionBucketsState,
   sessionId: SessionId,
@@ -240,7 +273,18 @@ export function applyEntries(
   const bucket = next.buckets.get(sessionId);
   if (!bucket) return next;
   const entries = sessionEntriesReducer(bucket.entries, action);
-  return patchBucket(next, sessionId, { entries });
+  let compacting = bucket.compacting;
+  const events =
+    action.type === "events" ? action.events : action.type === "event" ? [action.event] : [];
+  for (const event of events) {
+    if (event.type === "compaction_start") compacting = true;
+    else if (event.type === "compaction_end") compacting = false;
+  }
+  return patchBucket(next, sessionId, {
+    entries,
+    compacting,
+    contextUsageEntries: changesContextUsageMetrics(action) ? entries : bucket.contextUsageEntries,
+  });
 }
 
 export function claimFile(
@@ -304,12 +348,12 @@ export function clearAttention(state: SessionBucketsState, file: string): Sessio
   return { ...state, attentionFiles };
 }
 
-/** 侧栏 running 集合：fileIndex → bucket.processAlive && phase==="running"。 */
+/** 侧栏 running 集合包含生成与压缩中的存活会话。 */
 export function deriveRunningFiles(state: SessionBucketsState): ReadonlySet<string> {
   const out = new Set<string>();
   for (const [file, id] of state.fileIndex) {
     const bucket = state.buckets.get(id);
-    if (bucket?.processAlive && bucket.phase === "running") out.add(file);
+    if (bucket?.processAlive && (bucket.phase === "running" || bucket.compacting)) out.add(file);
   }
   return out;
 }
@@ -318,7 +362,7 @@ export function isFileRunning(state: SessionBucketsState, file: string): boolean
   const id = state.fileIndex.get(file);
   if (!id) return false;
   const bucket = state.buckets.get(id);
-  return Boolean(bucket?.processAlive && bucket.phase === "running");
+  return Boolean(bucket?.processAlive && (bucket.phase === "running" || bucket.compacting));
 }
 
 export function isFileProcessAlive(state: SessionBucketsState, file: string): boolean {

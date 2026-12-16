@@ -2,7 +2,7 @@ import { ArrowsIn, Gauge, HardDrives, Info } from "@phosphor-icons/react";
 import { type ReactNode, useMemo } from "react";
 import { useT } from "../../hooks/useT";
 import { sessionService } from "../../services/sessionService";
-import { useSessionEntries, useSessionMeta } from "../../stores/sessionStore";
+import { useSessionContextUsage, useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import { deriveContextUsageMetrics } from "../../utils/contextUsageMetrics";
 import { formatCost } from "../../utils/formatTokens";
@@ -54,7 +54,7 @@ function UsageMeter({
   );
 }
 
-/** 仅在浮窗打开时订阅文档流，避免每个流式增量重绘输入栏。 */
+/** 浮窗挂载时才派生统计，正文与工具增量不触发统计重绘。 */
 export function ContextUsagePanel() {
   const t = useT();
   const { locale, showToast } = useUiStore();
@@ -62,12 +62,11 @@ export function ContextUsagePanel() {
     activeSessionId,
     activeSessionFile,
     phase,
+    compacting,
     processAlive,
-    sessionStats,
-    contextWindow,
     refreshContextUsage,
   } = useSessionMeta();
-  const entries = useSessionEntries();
+  const { entries, sessionStats, contextWindow } = useSessionContextUsage();
   const metrics = useMemo(() => deriveContextUsageMetrics(entries), [entries]);
   const usage = sessionStats?.contextUsage;
   const window_ = usage?.contextWindow ?? contextWindow;
@@ -83,8 +82,7 @@ export function ContextUsagePanel() {
       ?.replace(/\.jsonl$/, "")
       .split("_")
       .at(-1) ?? activeSessionId;
-  const busy =
-    phase === "running" || entries.some((entry) => entry.kind === "notice" && entry.pending);
+  const busy = phase === "running" || compacting;
   const maxSpeed = Math.max(1, ...metrics.recent.map((request) => request.tokensPerSecond));
   const tone = getContextUsageTone(percent);
   const contextTone = tone === "danger" ? styles.danger : tone === "warning" ? styles.warning : "";
@@ -158,7 +156,7 @@ export function ContextUsagePanel() {
             </MetricRow>
           )}
           <MetricRow label={t("session.context.cacheDuration")}>
-            <span className={styles.textValue}>{t("session.context.cacheDurationDynamic")}</span>
+            <span className={styles.textValue}>{t("session.context.notReported")}</span>
           </MetricRow>
           <MetricRow label={t("session.context.lastRequest")}>
             {metrics.lastRequestAt != null

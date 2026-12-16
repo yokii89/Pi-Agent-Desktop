@@ -32,30 +32,42 @@ export function measureRequest(entry: AssistantEntry): MeasuredRequest | null {
   };
 }
 
-function averageSpeed(requests: MeasuredRequest[]): number | null {
-  if (requests.length === 0) return null;
-  const output = requests.reduce((sum, request) => sum + request.output, 0);
-  const duration = requests.reduce((sum, request) => sum + request.durationMs, 0);
-  return (output * 1000) / duration;
+function averageSpeed(output: number, duration: number): number | null {
+  return duration > 0 ? (output * 1000) / duration : null;
 }
 
 /** 派生最近请求的缓存与实测速度；输入口径包含未缓存输入、缓存读取和缓存写入。 */
 export function deriveContextUsageMetrics(entries: SessionEntry[]) {
   let latestUsage: PiUsage | null = null;
   let lastRequestAt: number | null = null;
-  const measured: MeasuredRequest[] = [];
-  let turnMeasured: MeasuredRequest[] = [];
+  // 曲线只消费最近 12 次请求；累计速度用标量，避免为整段历史保留计时对象。
+  const recent: MeasuredRequest[] = [];
+  let measuredCount = 0;
+  let latest: MeasuredRequest | null = null;
+  let sessionOutput = 0;
+  let sessionDuration = 0;
+  let turnOutput = 0;
+  let turnDuration = 0;
   for (const entry of entries) {
-    if (entry.kind === "user" && !entry.continuesTurn) turnMeasured = [];
+    if (entry.kind === "user" && !entry.continuesTurn) {
+      turnOutput = 0;
+      turnDuration = 0;
+    }
     if (entry.kind !== "assistant" || !entry.usage) continue;
     latestUsage = entry.usage;
     lastRequestAt = entry.startedAt ?? entry.at ?? null;
     const request = measureRequest(entry);
     if (request) {
-      measured.push(request);
-      turnMeasured.push(request);
+      latest = request;
+      recent[measuredCount % 12] = request;
+      measuredCount += 1;
+      sessionOutput += request.output;
+      sessionDuration += request.durationMs;
+      turnOutput += request.output;
+      turnDuration += request.durationMs;
     }
   }
+  const oldest = measuredCount % 12;
   const promptTokens = latestUsage
     ? latestUsage.input + latestUsage.cacheRead + latestUsage.cacheWrite
     : null;
@@ -67,9 +79,9 @@ export function deriveContextUsageMetrics(entries: SessionEntry[]) {
       latestUsage && promptTokens != null && promptTokens > 0
         ? Math.min(100, Math.max(0, (latestUsage.cacheRead / promptTokens) * 100))
         : null,
-    latest: measured.at(-1) ?? null,
-    recent: measured.slice(-12),
-    turnSpeed: averageSpeed(turnMeasured),
-    sessionSpeed: averageSpeed(measured),
+    latest,
+    recent: measuredCount > 12 ? [...recent.slice(oldest), ...recent.slice(0, oldest)] : recent,
+    turnSpeed: averageSpeed(turnOutput, turnDuration),
+    sessionSpeed: averageSpeed(sessionOutput, sessionDuration),
   };
 }

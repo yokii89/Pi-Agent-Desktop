@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { PiChatMessage } from "../../shared/ipc";
+import type { PiChatMessage, PiSessionStats } from "../../shared/ipc";
 import {
   applyEntries,
+  applyModelContext,
   attentionKindForStopReason,
   claimFile,
   clearAttention,
@@ -97,6 +98,84 @@ describe("sessionBuckets dual index", () => {
     expect(b.phase).toBe("empty");
     expect(b.queue).toEqual({ steering: [], followUp: [] });
     expect(b.queueClearing).toBe(false);
+  });
+});
+
+describe("context window changes", () => {
+  const stats: PiSessionStats = {
+    tokens: { total: 100000, input: 60000, output: 40000 },
+    cost: 0.25,
+    contextUsage: { tokens: 60000, contextWindow: 200000, percent: 30 },
+    breakdown: [{ bucket: "other", ratioPercent: 100 }],
+    otherPercent: 100,
+  };
+
+  it("invalidates the previous window and breakdown while preserving billed totals", () => {
+    let state = patchBucket(createBucketsState(), "s1", {
+      contextWindow: 200000,
+      sessionStats: stats,
+    });
+    state = applyModelContext(state, "s1", { contextWindow: 100000, autoCompactionEnabled: true });
+    expect(state.buckets.get("s1")).toMatchObject({
+      contextWindow: 100000,
+      autoCompactionEnabled: true,
+      sessionStats: { tokens: stats.tokens, cost: stats.cost },
+    });
+    expect(state.buckets.get("s1")?.sessionStats?.contextUsage).toBeUndefined();
+    expect(state.buckets.get("s1")?.sessionStats?.breakdown).toBeUndefined();
+  });
+
+  it("keeps a matching snapshot and does not create a removed session", () => {
+    let state = patchBucket(createBucketsState(), "s1", {
+      contextWindow: 200000,
+      sessionStats: stats,
+    });
+    state = applyModelContext(state, "s1", { contextWindow: 200000 });
+    expect(state.buckets.get("s1")?.sessionStats).toBe(stats);
+    expect(applyModelContext(state, "removed", { contextWindow: 100000 })).toBe(state);
+    state = applyModelContext(state, "s1", { contextWindow: null });
+    expect(state.buckets.get("s1")?.sessionStats?.contextUsage).toBeUndefined();
+  });
+});
+
+describe("compaction activity", () => {
+  it("keeps a background manual compaction stoppable without opening an agent turn", () => {
+    let state = claimFile(createBucketsState(), "s1", "a.jsonl");
+    state = patchBucket(state, "s1", { processAlive: true, phase: "idle" });
+    state = setActiveKey(state, "s2");
+    state = applyEntries(state, "s1", {
+      type: "event",
+      event: { type: "compaction_start", reason: "manual" },
+    });
+    expect(state.buckets.get("s1")).toMatchObject({ compacting: true, phase: "idle" });
+    expect(deriveRunningFiles(state).has("a.jsonl")).toBe(true);
+    expect(isFileRunning(state, "a.jsonl")).toBe(true);
+    state = applyEntries(state, "s1", { type: "userStop" });
+    expect(state.buckets.get("s1")?.compacting).toBe(true);
+    state = applyEntries(state, "s1", {
+      type: "event",
+      event: { type: "compaction_end", reason: "manual", aborted: true },
+    });
+    expect(state.buckets.get("s1")).toMatchObject({ compacting: false, phase: "idle" });
+    expect(isFileRunning(state, "a.jsonl")).toBe(false);
+  });
+
+  it("does not settle an active agent when automatic compaction ends", () => {
+    let state = patchBucket(createBucketsState(), "s1", { processAlive: true, phase: "running" });
+    state = applyEntries(state, "s1", {
+      type: "events",
+      events: [
+        { type: "compaction_start", reason: "threshold" },
+        { type: "compaction_end", reason: "threshold", aborted: false },
+      ],
+    });
+    expect(state.buckets.get("s1")).toMatchObject({ compacting: false, phase: "running" });
+  });
+
+  it("clears compaction activity when the process exits before its end event", () => {
+    let state = patchBucket(createBucketsState(), "s1", { processAlive: true, compacting: true });
+    state = patchBucket(state, "s1", { processAlive: false });
+    expect(state.buckets.get("s1")?.compacting).toBe(false);
   });
 });
 

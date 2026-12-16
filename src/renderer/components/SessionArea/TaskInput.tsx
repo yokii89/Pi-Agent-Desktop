@@ -104,6 +104,7 @@ export function TaskInput({
   const t = useT();
   const {
     phase,
+    compacting,
     send,
     stop,
     getSlashCommands,
@@ -168,7 +169,7 @@ export function TaskInput({
   );
   const prevLenRef = useRef(0);
   const composerRef = useRef<ComposerHandle | null>(null);
-  const running = phase === "running";
+  const running = phase === "running" || compacting;
   /** 顶档 = 当前模型可用档位的最高档；单档（模型不支持思考）不算顶档。 */
   const thinkingAtTop =
     thinkingLevels.length > 1 && thinkingLevel === thinkingLevels[thinkingLevels.length - 1];
@@ -185,7 +186,8 @@ export function TaskInput({
   const sendPreparation = useRef(new ComposerSendPreparation());
   const sendStateRef = useRef({ record, blocked: false, mounted: true });
   sendStateRef.current.record = record;
-  sendStateRef.current.blocked = hasBlockingView || switchingTo !== null || modeTransitioning;
+  sendStateRef.current.blocked =
+    hasBlockingView || switchingTo !== null || modeTransitioning || compacting;
   useLayoutEffect(() => {
     sendStateRef.current.mounted = true;
     return () => {
@@ -213,6 +215,7 @@ export function TaskInput({
     !hasBlockingView &&
     !switching &&
     !modeTransitioning &&
+    !compacting &&
     !sending &&
     pendingAttachments === 0;
 
@@ -220,12 +223,14 @@ export function TaskInput({
     ? t("session.restoring")
     : modeTransitioning
       ? (sendBlockedReason ?? t("session.input.placeholder.switchingMode"))
-      : running
-        ? // running 可编辑草稿的外显（docs/design/12 P1-1 / 13 P2-2）：能力不靠 toast 才被发现
-          t("session.input.placeholder.runningDraft")
-        : variant === "empty"
-          ? t("session.input.placeholder.ask")
-          : t("session.input.placeholder.followUp");
+      : compacting
+        ? t("session.context.compacting")
+        : running
+          ? // running 可编辑草稿的外显（docs/design/12 P1-1 / 13 P2-2）：能力不靠 toast 才被发现
+            t("session.input.placeholder.runningDraft")
+          : variant === "empty"
+            ? t("session.input.placeholder.ask")
+            : t("session.input.placeholder.followUp");
 
   useEffect(() => {
     if (chatElements.length > prevLenRef.current) setFocusSeq((n) => n + 1);
@@ -511,6 +516,7 @@ export function TaskInput({
       hasBlockingView ||
       switching ||
       modeTransitioning ||
+      compacting ||
       draft.sending ||
       draft.pendingAttachments > 0
     ) {

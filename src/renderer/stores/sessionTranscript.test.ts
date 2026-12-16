@@ -570,6 +570,55 @@ describe("run usage accumulation on message_end", () => {
   });
 });
 
+describe("compaction outcomes", () => {
+  it.each(["manual", "overflow", "threshold"] as const)(
+    "settles a cancelled %s compaction without claiming success",
+    (reason) => {
+      let entries = sessionEntriesReducer([], {
+        type: "event",
+        event: { type: "compaction_start", reason },
+      });
+      entries = sessionEntriesReducer(entries, {
+        type: "event",
+        event: { type: "compaction_end", reason, aborted: true },
+      });
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        kind: "notice",
+        pending: false,
+        text: t("session.compact.cancelled"),
+      });
+    },
+  );
+
+  it("renders cancellation even if the start event was missed", () => {
+    const entries = sessionEntriesReducer([], {
+      type: "event",
+      event: { type: "compaction_end", reason: "manual", aborted: true },
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "notice", text: t("session.compact.cancelled") });
+  });
+
+  it("keeps an actual compaction failure distinct from cancellation", () => {
+    let entries = sessionEntriesReducer([], {
+      type: "event",
+      event: { type: "compaction_start", reason: "manual" },
+    });
+    entries = sessionEntriesReducer(entries, {
+      type: "event",
+      event: {
+        type: "compaction_end",
+        reason: "manual",
+        aborted: false,
+        errorMessage: "Compaction failed: unavailable",
+      },
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "error", message: "Compaction failed: unavailable" });
+  });
+});
+
 describe("noop compaction notice (docs/design/47/48 F2)", () => {
   it("renders the skipped copy without token numbers when the extension marks a degenerate response", () => {
     let entries: SessionEntry[] = [];

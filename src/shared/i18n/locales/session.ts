@@ -237,16 +237,12 @@ export const sessionMessages = defineMessages({
   "session.context.cacheRead": { "zh-CN": "缓存读取", "en-US": "Cache read" },
   "session.context.uncachedInput": { "zh-CN": "未缓存输入", "en-US": "Uncached input" },
   "session.context.cacheDuration": { "zh-CN": "缓存时长", "en-US": "Cache duration" },
-  "session.context.cacheDurationDynamic": {
-    "zh-CN": "动态时长",
-    "en-US": "Dynamic",
-  },
   "session.context.notReported": { "zh-CN": "未上报", "en-US": "Not reported" },
   "session.context.lastRequest": { "zh-CN": "上次请求", "en-US": "Last request" },
   "session.context.cacheNote": {
-    "zh-CN": "该模型的缓存生命周期由服务端动态管理，没有固定倒计时。",
+    "zh-CN": "当前未上报缓存保留时长，无法确认到期时间。缓存策略取决于提供商和请求配置。",
     "en-US":
-      "This model's cache lifetime is managed dynamically by the server, with no fixed countdown.",
+      "Cache retention is not reported, so its expiry is unknown. Policies depend on the provider and request settings.",
   },
   "session.context.outputSpeed": { "zh-CN": "输出速度", "en-US": "Output speed" },
   "session.context.recentRequests": {
@@ -372,6 +368,10 @@ export const sessionMessages = defineMessages({
   "session.compact.runningSuffix": { "zh-CN": "中…", "en-US": "…" },
   "session.compact.failedSuffix": { "zh-CN": "失败", "en-US": " failed" },
   "session.compact.doneSuffix": { "zh-CN": "完成", "en-US": " done" },
+  "session.compact.cancelled": {
+    "zh-CN": "已取消上下文压缩，历史已保留",
+    "en-US": "Context compaction cancelled; history kept",
+  },
   "session.compact.tokenDetail": {
     "zh-CN": "（{before} → 约 {after}）",
     "en-US": " ({before} → ~{after})",
@@ -428,12 +428,14 @@ export const sessionMessages = defineMessages({
     "en-US": "WebP is over 6MB; compress it first",
   },
   "image.gifTooBigEdge": {
-    "zh-CN": "GIF 过大，请先压缩到长边 2000 以内（缩放会丢动图）",
-    "en-US": "GIF is too large; compress to ≤2000px on the long edge (scaling drops animation)",
+    "zh-CN": "GIF 过大，请先压缩到长边 {maxEdge} 像素以内（缩放会丢动图）",
+    "en-US":
+      "GIF is too large; compress to ≤{maxEdge}px on the long edge (scaling drops animation)",
   },
   "image.webpTooBigEdge": {
-    "zh-CN": "WebP 过大，请先压缩到长边 2000 以内（缩放会丢动图）",
-    "en-US": "WebP is too large; compress to ≤2000px on the long edge (scaling drops animation)",
+    "zh-CN": "WebP 过大，请先压缩到长边 {maxEdge} 像素以内（缩放会丢动图）",
+    "en-US":
+      "WebP is too large; compress to ≤{maxEdge}px on the long edge (scaling drops animation)",
   },
   "image.decodeFailed": {
     "zh-CN": "图片无法解码",
