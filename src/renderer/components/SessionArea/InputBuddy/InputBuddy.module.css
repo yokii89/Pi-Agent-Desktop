@@ -40,12 +40,20 @@
   visibility: visible;
 }
 
-.buddy[data-status="running"]::after {
+.buddy:is(
+  [data-status="running"],
+  [data-status="feeding"],
+  [data-status="reading"],
+  [data-status="editing"],
+  [data-status="working"],
+  [data-status="compacting"],
+  [data-status="preparing"]
+)::after {
   background: var(--color-accent);
   box-shadow: 0 0 0 2px var(--color-accent-soft);
 }
 
-.buddy[data-status="alert"]::after {
+.buddy:is([data-status="alert"], [data-status="retrying"], [data-status="toolError"])::after {
   background: var(--color-warning);
   box-shadow: 0 0 0 2px var(--color-warning-soft);
 }

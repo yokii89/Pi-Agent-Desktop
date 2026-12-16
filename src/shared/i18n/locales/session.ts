@@ -487,6 +487,26 @@ export const sessionMessages = defineMessages({
   "session.input.buddy.status.success": { "zh-CN": "本轮已完成", "en-US": "Turn completed" },
   "session.input.buddy.status.error": { "zh-CN": "本轮遇到问题", "en-US": "Turn failed" },
   "session.input.buddy.status.interrupted": { "zh-CN": "本轮已中断", "en-US": "Turn interrupted" },
+  "session.input.buddy.status.feeding": { "zh-CN": "收到新消息", "en-US": "New message received" },
+  "session.input.buddy.status.reading": {
+    "zh-CN": "正在查阅资料",
+    "en-US": "Reading and searching",
+  },
+  "session.input.buddy.status.editing": { "zh-CN": "正在修改文件", "en-US": "Editing files" },
+  "session.input.buddy.status.working": { "zh-CN": "正在执行工具", "en-US": "Running a tool" },
+  "session.input.buddy.status.retrying": { "zh-CN": "正在等待重试", "en-US": "Waiting to retry" },
+  "session.input.buddy.status.compacting": {
+    "zh-CN": "正在整理上下文",
+    "en-US": "Compacting context",
+  },
+  "session.input.buddy.status.preparing": {
+    "zh-CN": "正在准备消息与附件",
+    "en-US": "Preparing message and attachments",
+  },
+  "session.input.buddy.status.toolError": {
+    "zh-CN": "刚才的工具遇到问题",
+    "en-US": "A tool encountered a problem",
+  },
   "session.input.maxImages": {
     "zh-CN": "最多附 {count} 张图片",
     "en-US": "Attach at most {count} images",

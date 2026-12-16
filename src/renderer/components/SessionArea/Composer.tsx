@@ -105,6 +105,8 @@ interface ComposerProps {
   onContentChange?: (hasContent: boolean) => void;
   /** 纯文本变化（含触发 @ / 建议）；contenteditable 的 input 文本。 */
   onTextChange?: (text: string) => void;
+  /** 只报告聚焦与实际编辑，不把移动光标、读取草稿当作编辑动作。 */
+  onInteraction?: (kind: "focus" | "edit") => void;
   /** 外部要求在光标处插入触发字符（+ 菜单）；seq 变化触发一次。 */
   insertTrigger?: { kind: "@" | "/"; seq: number } | null;
   /** 建议列表打开时拦截 Enter（选中建议而非发送）；返回 true 表示已处理。 */
@@ -184,6 +186,7 @@ export function Composer({
   onFiles,
   onContentChange,
   onTextChange,
+  onInteraction,
   insertTrigger,
   onEnterIntercept,
   onSuggestKey,
@@ -786,6 +789,7 @@ export function Composer({
         onContextMenu={onContextMenu}
         onPaste={onPaste}
         onDrop={onDrop}
+        onFocus={() => onInteraction?.("focus")}
         onCompositionStart={() => {
           composingRef.current = true;
         }}
@@ -806,6 +810,7 @@ export function Composer({
           }
         }}
         onInput={(event) => {
+          onInteraction?.("edit");
           // 组合期的 input 不排 URL 装饰：compositionend 统一补排
           if (!event.nativeEvent.isComposing) {
             // 程序化插入（含粘贴）可能直接提交组词而不派发 compositionend。

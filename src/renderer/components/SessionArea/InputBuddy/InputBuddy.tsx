@@ -1,120 +1,205 @@
-import { type Ref, useEffect, useImperativeHandle, useState } from "react";
+import { type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { InputBuddyKind } from "../../../../shared/inputBuddy";
 import type { SessionId } from "../../../../shared/ipc";
 import { useT } from "../../../hooks/useT";
 import { BuddyArt } from "./BuddyArt";
-import { BUDDY_POSES, type BuddyPose, type BuddyStatus } from "./buddyPose";
+import {
+  BUDDY_FEEDBACK_MS,
+  type BuddyFeedback,
+  type BuddyRest,
+  resolveBuddyFeedback,
+} from "./buddyFeedback";
+import { BUDDY_POSES, type BuddyPose } from "./buddyPose";
 import styles from "./InputBuddy.module.css";
 import { useBuddyMood } from "./useBuddyMood";
 
-/** 点击彩蛋 / 误触提示：随机姿态展示时长，结束后回到当前会话状态对应的姿态。 */
-const POKE_MS = 1800;
-/** 闲置多久没人理就委屈巴巴。够长，不会在读完一段回答时突然变脸。 */
-const LONELY_MS = 240_000;
-/** 点击可抽到的姿态；idle 是默认态，抽到等于没反应，故不参与。 */
 const POKE_POSES = BUDDY_POSES.filter((pose) => pose !== "idle");
 
 export interface InputBuddyHandle {
   /** 一次性情绪（误触发送、点到被禁用的按钮）：不改业务状态，到点自动收回。 */
   nudge: (pose: BuddyPose) => void;
+  /** 编辑器的真实聚焦/编辑动作；空闲时打招呼或开心，不替换运行反馈。 */
+  interact: (kind: "focus" | "edit") => void;
 }
 
 interface InputBuddyProps {
   kind: InputBuddyKind;
-  /** 会话正在生成时思考。 */
   running: boolean;
-  /** 切换会话 / 切换访问模式时歪头等待。 */
   switching: boolean;
-  /** 需要用户注意（阻断浮层、待确认）时警觉竖耳。 */
   alert: boolean;
-  /** 当前会话运行时 id：伙伴只对当前会话的收口做表情。 */
+  compacting: boolean;
+  preparing: boolean;
+  /** 当前会话运行时 id：伙伴只对当前会话做表情。 */
   sessionId: SessionId | null;
   ref?: Ref<InputBuddyHandle>;
 }
 
-/**
- * 输入栏右上角的伙伴形象：装饰 + 点击彩蛋。
- * 常态姿态跟随会话状态（生成中思考、收口时庆祝/头晕/委屈、投喂时进食）；
- * 点一下随机换个表情，误触发送时生气一下，都不写回任何业务 store。
- */
-export function InputBuddy({ kind, running, switching, alert, sessionId, ref }: InputBuddyProps) {
+interface BuddyInteraction {
+  sessionId: SessionId | null;
+  feedback: BuddyFeedback;
+  poke: boolean;
+}
+
+/** 输入栏伙伴：运行反馈与空闲互动共享插画，优先级由 buddyFeedback 统一决定。 */
+export function InputBuddy({
+  kind,
+  running,
+  switching,
+  alert,
+  compacting,
+  preparing,
+  sessionId,
+  ref,
+}: InputBuddyProps) {
   const t = useT();
-  const [poke, setPoke] = useState<BuddyPose | null>(null);
-  const [lonely, setLonely] = useState(false);
+  const [interaction, setInteraction] = useState<BuddyInteraction | null>(null);
+  const [rest, setRest] = useState<{ sessionId: SessionId | null; value: BuddyRest }>({
+    sessionId,
+    value: "awake",
+  });
+  const interactionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastGreeting = useRef<{ sessionId: SessionId | null; at: number } | null>(null);
   const mood = useBuddyMood(sessionId);
+  const busy = running || switching || alert || compacting || preparing;
+
+  const clearInteraction = useCallback((): void => {
+    if (interactionTimer.current !== null) clearTimeout(interactionTimer.current);
+    interactionTimer.current = null;
+    setInteraction(null);
+  }, []);
+
+  const showInteraction = useCallback(
+    (pose: BuddyPose, poke: boolean, ms: number): void => {
+      if (interactionTimer.current !== null) clearTimeout(interactionTimer.current);
+      // 连续输入只续期，不让同一表情随着每个按键重新渲染。
+      setInteraction((previous) =>
+        previous?.sessionId === sessionId &&
+        previous.feedback.pose === pose &&
+        previous.poke === poke
+          ? previous
+          : { sessionId, feedback: { pose, status: null }, poke },
+      );
+      interactionTimer.current = setTimeout(() => {
+        interactionTimer.current = null;
+        setInteraction(null);
+      }, ms);
+    },
+    [sessionId],
+  );
+
+  const interact = useCallback(
+    (action: "focus" | "edit"): void => {
+      if (busy) return;
+      if (action === "focus") {
+        const now = Date.now();
+        if (
+          lastGreeting.current?.sessionId === sessionId &&
+          now - lastGreeting.current.at < BUDDY_FEEDBACK_MS.greetingCooldown
+        )
+          return;
+        lastGreeting.current = { sessionId, at: now };
+        showInteraction("wave", false, BUDDY_FEEDBACK_MS.greeting);
+      } else {
+        showInteraction("happy", false, BUDDY_FEEDBACK_MS.drafting);
+      }
+    },
+    [busy, sessionId, showInteraction],
+  );
 
   useImperativeHandle(
     ref,
     () => ({
       nudge: (pose) => {
-        if (!alert) setPoke(pose);
+        if (!alert && !switching && !compacting) {
+          showInteraction(pose, true, BUDDY_FEEDBACK_MS.poke);
+        }
       },
+      interact,
     }),
-    [alert],
+    [alert, switching, compacting, showInteraction, interact],
   );
 
   useEffect(() => {
-    if (alert) setPoke(null);
-  }, [alert]);
+    if (busy) clearInteraction();
+  }, [busy, clearInteraction]);
 
-  // 点击 / 误触抽到的姿态到点自动收回；每次触发换新值，effect 重跑即重置计时
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId 切换必须清掉互动和旧计时器
   useEffect(() => {
-    if (!poke) return;
-    const timer = window.setTimeout(() => setPoke(null), POKE_MS);
-    return () => window.clearTimeout(timer);
-  }, [poke]);
+    clearInteraction();
+    return clearInteraction;
+  }, [sessionId, clearInteraction]);
 
-  // 闲置超时：一段时间没有任何输入就委屈巴巴，一动就恢复；生成中不算闲置
   useEffect(() => {
-    if (running) {
-      setLonely(false);
-      return;
-    }
-    let timer = window.setTimeout(() => setLonely(true), LONELY_MS);
-    const wake = (): void => {
-      setLonely(false);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => setLonely(true), LONELY_MS);
+    setRest({ sessionId, value: "awake" });
+    if (busy || kind === "none") return;
+    let resting = false;
+    let lonelyTimer: ReturnType<typeof setTimeout>;
+    let sleepTimer: ReturnType<typeof setTimeout>;
+    const schedule = (): void => {
+      lonelyTimer = setTimeout(() => {
+        resting = true;
+        setRest({ sessionId, value: "lonely" });
+      }, BUDDY_FEEDBACK_MS.lonely);
+      sleepTimer = setTimeout(() => {
+        resting = true;
+        setRest({ sessionId, value: "asleep" });
+      }, BUDDY_FEEDBACK_MS.sleep);
     };
+    const wake = (): void => {
+      if (resting) interact("focus");
+      resting = false;
+      setRest((previous) =>
+        previous.sessionId === sessionId && previous.value === "awake"
+          ? previous
+          : { sessionId, value: "awake" },
+      );
+      clearTimeout(lonelyTimer);
+      clearTimeout(sleepTimer);
+      schedule();
+    };
+    const onVisibility = (): void => {
+      if (!document.hidden) wake();
+    };
+    schedule();
     window.addEventListener("pointerdown", wake, { passive: true });
     window.addEventListener("keydown", wake);
+    window.addEventListener("focus", wake);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.clearTimeout(timer);
+      clearTimeout(lonelyTimer);
+      clearTimeout(sleepTimer);
       window.removeEventListener("pointerdown", wake);
       window.removeEventListener("keydown", wake);
+      window.removeEventListener("focus", wake);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [running]);
+  }, [busy, kind, sessionId, interact]);
 
   if (kind === "none") return null;
 
-  // 优先级：需要用户注意 > 一次性情绪 > 切换等待 > 生成中 > 闲到发慌 > 常态
-  const basePose: BuddyPose = alert
-    ? "alert"
-    : mood
-      ? mood.pose
-      : switching
-        ? "tilt"
-        : running
-          ? "thinking"
-          : lonely
-            ? "sad"
-            : "idle";
-  const pose = alert ? "alert" : (poke ?? basePose);
-  const status: BuddyStatus | null = alert
-    ? "alert"
-    : (mood?.status ?? (switching ? "switching" : running ? "running" : null));
+  const currentInteraction = interaction?.sessionId === sessionId ? interaction : null;
+  const { pose, status } = resolveBuddyFeedback({
+    running,
+    switching,
+    alert,
+    compacting,
+    preparing,
+    mood,
+    interaction: currentInteraction?.poke ? null : (currentInteraction?.feedback ?? null),
+    poke: currentInteraction?.poke ? currentInteraction.feedback.pose : null,
+    rest: rest.sessionId === sessionId ? rest.value : "awake",
+  });
   const label = status
     ? t("session.input.buddy.greetWithStatus", {
         status: t(`session.input.buddy.status.${status}`),
       })
     : t("session.input.buddy.greet");
 
-  /** 随机抽一个与当前不同的姿态，避免点下去看不出变化。 */
   const pokeBuddy = (): void => {
-    if (alert) return;
+    if (alert || switching || compacting) return;
     const pool = POKE_POSES.filter((candidate) => candidate !== pose);
     const next = pool[Math.floor(Math.random() * pool.length)] ?? "happy";
-    setPoke(next);
+    showInteraction(next, true, BUDDY_FEEDBACK_MS.poke);
   };
 
   return (

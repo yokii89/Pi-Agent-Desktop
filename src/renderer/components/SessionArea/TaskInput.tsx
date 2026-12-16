@@ -19,6 +19,7 @@ import { useComposerStore } from "../../stores/composerStore";
 import { useExtensionViewStore } from "../../stores/extensionViewStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { useSessionMeta, useSessionQueue } from "../../stores/sessionStore";
+import { usePendingUiSessionIds } from "../../stores/sessionUiStore";
 import { useUiStore } from "../../stores/uiStore";
 import { useComposerDraft } from "../../stores/useComposerDraft";
 import { prepareBrowserImages } from "../../utils/browserImages";
@@ -183,6 +184,8 @@ export function TaskInput({
   const queueOccupied = queue.steering.length + queue.followUp.length > 0;
   // 仅阻断「当前会话」的 floating 表单；新建空态（activeSessionId=null）不因后台问卷禁用输入
   const hasBlockingView = hasBlockingViewFor(activeSessionId);
+  const pendingUiSessionIds = usePendingUiSessionIds();
+  const awaitingAnswer = activeSessionId !== null && pendingUiSessionIds.has(activeSessionId);
   const sendPreparation = useRef(new ComposerSendPreparation());
   const sendStateRef = useRef({ record, blocked: false, mounted: true });
   sendStateRef.current.record = record;
@@ -878,16 +881,17 @@ export function TaskInput({
         ].join(" ")}
         data-effect={auraActive ? inputEffect : undefined}
       >
-        {/* 伙伴形象：骑在输入卡右上沿，纯装饰；姿态只跟随会话状态（设置 → 个性化）。
-            排队托盘展开时收起，避免压住托盘右侧动作。 */}
-        {!queueOccupied && (
+        {/* 排队托盘展开时收起，避免压住托盘右侧动作；关闭伙伴时不订阅运行反馈。 */}
+        {!queueOccupied && inputBuddy !== "none" && (
           <InputBuddy
             ref={buddyRef}
             kind={inputBuddy}
             sessionId={activeSessionId}
             running={running}
             switching={switching || modeTransitioning}
-            alert={staleConfirm || hasBlockingView}
+            compacting={compacting}
+            preparing={sending || pendingAttachments > 0}
+            alert={staleConfirm || hasBlockingView || awaitingAnswer}
           />
         )}
 
@@ -931,6 +935,7 @@ export function TaskInput({
             onFiles={onAttachFiles}
             onContentChange={setHasContent}
             onTextChange={onComposerTextChange}
+            onInteraction={(action) => buddyRef.current?.interact(action)}
             insertTrigger={insertTrigger}
             onEnterIntercept={onEnterIntercept}
             onSuggestKey={onSuggestKey}

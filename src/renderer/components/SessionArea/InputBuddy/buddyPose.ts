@@ -1,6 +1,6 @@
 /**
- * 角色姿态：六个基础姿态来自 docs/动物形象，另外六个是输入栏的互动与反馈动画。
- * 会话生成中使用 thinking；其余互动姿态可由点击彩蛋预览，不侵入业务状态。
+ * 角色姿态：六个基础姿态来自 docs/动物形象，另外六个用于输入栏互动与运行反馈。
+ * 自动姿态由 buddyFeedback 与 buddyActivity 派生；点击彩蛋可以预览全部非 idle 姿态。
  */
 export const BUDDY_POSES = [
   "idle",
@@ -19,4 +19,18 @@ export const BUDDY_POSES = [
 
 export type BuddyPose = (typeof BUDDY_POSES)[number];
 
-export type BuddyStatus = "running" | "switching" | "alert" | "success" | "error" | "interrupted";
+export type BuddyStatus =
+  | "running"
+  | "switching"
+  | "alert"
+  | "success"
+  | "error"
+  | "interrupted"
+  | "feeding"
+  | "reading"
+  | "editing"
+  | "working"
+  | "retrying"
+  | "compacting"
+  | "preparing"
+  | "toolError";
