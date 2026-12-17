@@ -180,17 +180,6 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
                 }
                 onOpen={() => openFile(file, hit)}
               />
-              {file.status && (
-                <span className={styles.sourceHint}>
-                  {t(
-                    file.status === "added" || file.status === "untracked"
-                      ? "session.fileEdits.added"
-                      : file.status === "deleted"
-                        ? "session.fileEdits.deleted"
-                        : "session.fileEdits.modified",
-                  )}
-                </span>
-              )}
               <span className={styles.stats}>
                 {file.additions > 0 && <span className={styles.add}>+{file.additions}</span>}
                 {file.deletions > 0 && <span className={styles.del}>-{file.deletions}</span>}
