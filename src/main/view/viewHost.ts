@@ -54,7 +54,11 @@ import {
 import { showSystemToast } from "../notification/toastService";
 import { getSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
-import { acceptLocalViewEvent, removeInteractionView, updateInteractionView } from "./interactionViews";
+import {
+  acceptLocalViewEvent,
+  removeInteractionView,
+  updateInteractionView,
+} from "./interactionViews";
 import {
   applyPatch,
   buildOpenedPayload,
@@ -264,7 +268,13 @@ function sendEnvelope(conn: ViewConnection, envelope: Omit<ViewEnvelope, "v">): 
 }
 
 function syncInteraction(view: OpenView, conn: ViewConnection): void {
-  if (!conn.authenticated || conn.role === "worker" || !conn.sessionId || conn.sessionId !== view.sessionId) return;
+  if (
+    !conn.authenticated ||
+    conn.role === "worker" ||
+    !conn.sessionId ||
+    conn.sessionId !== view.sessionId
+  )
+    return;
   updateInteractionView(view, (event) => {
     if (views.get(view.id) !== view || connections.get(conn.id) !== conn) return false;
     return deliverViewEvent(view, conn, event);
@@ -1177,7 +1187,11 @@ export function closeSessionViews(
 /** SDK 弹窗与 RPC extension_ui_request 分属两个通道，自动回收必须同时保护。 */
 export function hasSessionModal(sessionId: string): boolean {
   for (const view of views.values()) {
-    if (view.sessionId === sessionId && (view.placement === "modal" || (view.placement === "widget" && view.placementHint?.floating))) return true;
+    if (
+      view.sessionId === sessionId &&
+      (view.placement === "modal" || (view.placement === "widget" && view.placementHint?.floating))
+    )
+      return true;
   }
   return false;
 }
