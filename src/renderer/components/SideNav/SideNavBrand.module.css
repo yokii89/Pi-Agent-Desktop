@@ -1,0 +1,57 @@
+.brand,
+.mini {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-lg);
+  line-height: inherit;
+  text-align: left;
+  -webkit-app-region: no-drag;
+}
+
+.brand {
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-sm) var(--spacing-md);
+}
+
+/* 与 IconButton 共用尺寸，折叠后仍对齐导航图标的中轴。 */
+.mini {
+  justify-content: center;
+  width: calc(var(--spacing-lg) + var(--spacing-xs));
+  height: calc(var(--spacing-lg) + var(--spacing-xs));
+  margin: var(--spacing-xs) 0 var(--spacing-sm);
+}
+
+.brand:focus-visible,
+.mini:focus-visible {
+  outline: 2px solid var(--color-accent-border);
+  outline-offset: 2px;
+}
+
+.name {
+  color: var(--color-text-strong);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.name,
+.letter {
+  transform-origin: 50% 75%;
+}
+
+.brand .name {
+  letter-spacing: 0.5px;
+}
+
+.letter {
+  display: inline-block;
+}
+
+.beta {
+  padding: 0 calc(var(--spacing-xs) * 1.5);
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-accent-fg);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}

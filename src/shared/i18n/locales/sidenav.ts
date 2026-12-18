@@ -2,6 +2,10 @@ import { defineMessages } from "../types";
 
 export const sidenavMessages = defineMessages({
   "sidenav.aria.main": { "zh-CN": "主导航", "en-US": "Main navigation" },
+  "sidenav.brand.replay": {
+    "zh-CN": "播放 PiDesk 动画",
+    "en-US": "Play the PiDesk animation",
+  },
   "sidenav.newTask": { "zh-CN": "新建任务", "en-US": "New task" },
   "sidenav.newTask.title": {
     "zh-CN": "新建任务 ({shortcut})",
