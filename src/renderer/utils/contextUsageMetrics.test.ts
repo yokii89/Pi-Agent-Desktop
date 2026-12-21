@@ -17,7 +17,7 @@ const response = (id: string, output = 200, durationMs = 1000): AssistantEntry =
   usage: { ...usage, output },
   startedAt: 1000,
   firstTokenAt: 1200,
-  at: 1200 + durationMs,
+  at: 1000 + durationMs,
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -38,7 +38,7 @@ describe("context usage metrics", () => {
       measureRequest({ ...response("history"), startedAt: undefined, firstTokenAt: undefined }),
     ).toBeNull();
     expect(measureRequest({ ...response("incomplete"), at: null })).toBeNull();
-    expect(measureRequest({ ...response("zero"), at: 1200 })).toBeNull();
+    expect(measureRequest({ ...response("zero"), at: 1000 })).toBeNull();
     expect(
       deriveContextUsageMetrics([
         { ...response("history"), startedAt: undefined, firstTokenAt: undefined },
@@ -47,7 +47,7 @@ describe("context usage metrics", () => {
     expect(deriveContextUsageMetrics([]).cacheHitPercent).toBeNull();
   });
 
-  it("weights speed by generation time and resets turn metrics at a new user message", () => {
+  it("weights request speed by full request time and resets turn metrics at a new user message", () => {
     const metrics = deriveContextUsageMetrics([
       response("one", 100, 1000),
       { kind: "user", id: "user", text: "next" },
@@ -64,7 +64,7 @@ describe("context usage metrics", () => {
     ).toEqual(Array.from({ length: 12 }, (_, i) => String(i + 3)));
   });
 
-  it("includes the wait for response headers in first-token latency", () => {
+  it("includes the wait for response headers in first-token latency and request speed", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(6000);
     let entries = sessionEntriesReducer([], {
       type: "event",
@@ -89,10 +89,10 @@ describe("context usage metrics", () => {
         message: { role: "assistant", content: [{ type: "text", text: "answer" }], usage },
       },
     });
-    expect(deriveContextUsageMetrics(entries)).toMatchObject({
-      lastRequestAt: 1000,
-      latest: { firstTokenMs: 5100, durationMs: 1000, tokensPerSecond: 200 },
-    });
+    const metrics = deriveContextUsageMetrics(entries);
+    expect(metrics.lastRequestAt).toBe(1000);
+    expect(metrics.latest).toMatchObject({ firstTokenMs: 5100, durationMs: 6100 });
+    expect(metrics.latest?.tokensPerSecond).toBeCloseTo(200 / 6.1);
   });
 
   it.each([undefined, -1, Number.NaN, Number.POSITIVE_INFINITY, 8000])(
@@ -157,8 +157,8 @@ describe("context usage metrics", () => {
     });
     expect(deriveContextUsageMetrics(entries).latest).toMatchObject({
       firstTokenMs: 200,
-      durationMs: 1000,
-      tokensPerSecond: 200,
+      durationMs: 1200,
+      tokensPerSecond: 200000 / 1200,
     });
     const restored = sessionEntriesReducer([], {
       type: "loadMessages",

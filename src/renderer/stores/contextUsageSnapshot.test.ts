@@ -74,8 +74,8 @@ describe("context usage snapshots", () => {
     expect(bucket?.contextUsageEntries).toBe(bucket?.entries);
     expect(deriveContextUsageMetrics(bucket?.contextUsageEntries ?? [])).toMatchObject({
       latestUsage: usage,
-      latest: { firstTokenMs: 200, tokensPerSecond: 200 },
-      turnSpeed: 200,
+      latest: { firstTokenMs: 200, tokensPerSecond: 200000 / 1200 },
+      turnSpeed: 200000 / 1200,
     });
   });
 
@@ -93,7 +93,7 @@ describe("context usage snapshots", () => {
     state = applyEntries(state, "a", { type: "userMessage", text: "steer", continuesTurn: true });
     expect(
       deriveContextUsageMetrics(state.buckets.get("a")?.contextUsageEntries ?? []).turnSpeed,
-    ).toBe(200);
+    ).toBe(200000 / 1200);
     state = applyEntries(state, "a", {
       type: "events",
       events: [
@@ -115,7 +115,7 @@ describe("context usage snapshots", () => {
     });
     expect(
       deriveContextUsageMetrics(state.buckets.get("a")?.contextUsageEntries ?? []),
-    ).toMatchObject({ turnSpeed: null, sessionSpeed: 200 });
+    ).toMatchObject({ turnSpeed: null, sessionSpeed: 200000 / 1200 });
   });
 
   it("publishes disk reconciliation, optimistic rollback and clear without crossing sessions", () => {
