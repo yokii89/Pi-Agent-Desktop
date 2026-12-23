@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, shell, type WebContents, WebContentsView } from "electron";
 import { MAX_BROWSER_INSTANCES } from "../../shared/browserLimits";
+import { type BrowserViewport, normalizeBrowserViewport } from "../../shared/browserViewport";
 import { t } from "../../shared/i18n";
 import type {
   BrowserBoundsRequest,
@@ -25,7 +26,7 @@ import type {
 import { getSettings, updateSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import { broadcastBrowserOutput } from "../window/inspectorWindow";
-import { rendererBoundsToDip } from "./browserBounds";
+import { browserViewLayout } from "./browserBounds";
 import { assertBrowserDocumentCurrent, captureBrowserDocument } from "./browserDocument";
 import {
   bindDebugger,
@@ -90,6 +91,9 @@ interface BrowserInstance {
   errors: BrowserConsoleError[];
   errorSeq: number;
   zoomFactor: number;
+  frameReady: boolean;
+  appliedViewport: BrowserViewport | null;
+  emulationScale: number | null;
   favicon: string | null;
 }
 
@@ -104,7 +108,7 @@ function invalidateBrowserOperations(): void {
   switchVersion += 1;
   for (const cancel of reviewReloads) cancel();
 }
-let viewportWidth: number | null | undefined;
+let viewport: BrowserViewport | undefined;
 /**
  * 面板宿主区域最近一次 bounds（渲染层 RO / 显隐同步）。
  * 各页面实例共用同一宿主区，新建/切换实例时直接沿用，避免新实例
@@ -200,6 +204,9 @@ export function createBrowserInstance(): string {
     errors: [],
     errorSeq: 0,
     zoomFactor: 1,
+    frameReady: false,
+    appliedViewport: null,
+    emulationScale: null,
     favicon: null,
   };
   instances.set(id, entry);
@@ -367,7 +374,16 @@ function ensureView(entry: BrowserInstance): WebContentsView {
 
   wc.on("did-start-loading", () => push(entry.id, { type: "loading", payload: true }));
   wc.on("did-stop-loading", () => push(entry.id, { type: "loading", payload: false }));
+  wc.on("render-process-gone", () => {
+    entry.frameReady = false;
+    entry.appliedViewport = null;
+    entry.emulationScale = null;
+  });
   wc.on("did-navigate", (_event, url) => {
+    // 新文档可能换掉底层渲染进程；首个主帧提交前调用设备模拟会导致 Electron 崩溃。
+    entry.frameReady = true;
+    entry.appliedViewport = null;
+    if (entry.id === activeId && (viewport?.height || entry.emulationScale)) applyBoundsFor(entry);
     if (/^https?:\/\//i.test(url)) recordRecentUrl(url);
     // 旧站的 favicon 不能带进新导航；新图标由 page-favicon-updated 异步补推
     entry.favicon = null;
@@ -454,6 +470,10 @@ function ensureView(entry: BrowserInstance): WebContentsView {
     onPickState: (active: boolean, mode: BrowserPickMode) =>
       push(activeId, { type: "pick", payload: { active, mode } }),
     onPickError: (message: string) => push(activeId, { type: "error", payload: message }),
+    getEmulationScale: (target) => {
+      const current = getActive();
+      return current?.view?.webContents === target ? current.emulationScale : null;
+    },
     getRecentErrors: () => {
       const current = getActive();
       if (!current) return [];
@@ -573,18 +593,36 @@ function applyBoundsFor(entry: BrowserInstance): void {
     view.setVisible(false);
     return;
   }
-  const dipBounds = rendererBoundsToDip(bounds, win.webContents.getZoomFactor());
-  // 首次显示才读取，避免在启动重试设置文件之前缓存兜底宽度。
-  if (viewportWidth === undefined) viewportWidth = getSettings().browserViewportWidth;
-  // 响应式视口（P1-4）：按预设宽度收缩视图，余下区域透出面板底色
-  const width =
-    viewportWidth !== null ? Math.min(Math.round(viewportWidth), dipBounds.width) : dipBounds.width;
-  view.setBounds({
-    x: dipBounds.x,
-    y: dipBounds.y,
-    width,
-    height: dipBounds.height,
-  });
+  // 首次显示才读取，避免在启动重试设置文件之前缓存兜底尺寸。
+  if (!viewport) {
+    const settings = getSettings();
+    viewport = normalizeBrowserViewport(
+      settings.browserViewportWidth,
+      settings.browserViewportHeight,
+    );
+  }
+  const layout = browserViewLayout(bounds, win.webContents.getZoomFactor(), viewport);
+  view.setBounds(layout.bounds);
+  if (entry.frameReady && layout.phone) {
+    const { size, scale } = layout.phone;
+    // 侧栏平移、菜单开合只改变合成层位置，不要反复重置同一文档的设备参数。
+    if (entry.appliedViewport !== viewport || entry.emulationScale !== scale) {
+      view.webContents.enableDeviceEmulation({
+        screenPosition: "mobile",
+        screenSize: size,
+        viewPosition: { x: 0, y: 0 },
+        deviceScaleFactor: 0,
+        viewSize: size,
+        scale,
+      });
+      entry.appliedViewport = viewport;
+      entry.emulationScale = scale;
+    }
+  } else if (entry.emulationScale !== null) {
+    view.webContents.disableDeviceEmulation();
+    entry.appliedViewport = null;
+    entry.emulationScale = null;
+  }
   // 先摆好 bounds 再挂回/显示，避免以错误坐标闪一帧
   if (!entry.addedToWindow) {
     win.contentView.addChildView(view);
@@ -1008,8 +1046,11 @@ export function stylePatchExport(req: StylePatchExportRequest): StylePatchExport
   return exportOverrideCss(req?.host ?? "");
 }
 
-export async function setBrowserViewport(width: number | null): Promise<void> {
-  viewportWidth = width;
+/** 视口为浏览器面板偏好，未显示的页面在下次挂回窗口时使用最新尺寸。 */
+export function setBrowserViewport(width: number | null, height?: number | null): void {
+  const next = normalizeBrowserViewport(width, height);
+  if (viewport?.width === next.width && viewport.height === next.height) return;
+  viewport = next;
   applyBoundsAll();
 }
 
@@ -1060,6 +1101,7 @@ export function destroyBrowser(): void {
   instances.clear();
   activeId = "";
   panelBounds = null;
+  viewport = undefined;
   overlaySuppressedReasons.clear();
 }
 

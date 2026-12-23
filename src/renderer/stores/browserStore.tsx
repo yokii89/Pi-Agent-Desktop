@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { MAX_BROWSER_INSTANCES } from "../../shared/browserLimits";
+import { type BrowserViewport, normalizeBrowserViewport } from "../../shared/browserViewport";
 import { t } from "../../shared/i18n";
 import type {
   BrowserConsoleError,
@@ -79,7 +80,7 @@ interface BrowserState {
   lastPicked: BrowserContextItem | null;
   /** 已进入中央输入框的元素芯片（发送后清空）。 */
   chatElements: BrowserContextItem[];
-  viewportWidth: number | null;
+  viewport: BrowserViewport;
   /** 页面缩放因子（1 = 100%），与主进程 setZoomFactor 对齐。 */
   zoomFactor: number;
   /** 区域截图会话；非 null 时页面视图被抑制，宿主区展示冻结帧供框选。 */
@@ -118,7 +119,7 @@ type BrowserAction =
   | { type: "chatAddFromLastPicked" }
   | { type: "chatRemove"; id: string }
   | { type: "chatClear" }
-  | { type: "setViewport"; width: number | null }
+  | { type: "setViewport"; viewport: BrowserViewport }
   | { type: "setZoom"; factor: number }
   | { type: "regionCaptureStart"; session: RegionCaptureSession }
   | { type: "regionCaptureEnd" }
@@ -139,7 +140,7 @@ const initialState: BrowserState = {
   errors: [],
   lastPicked: null,
   chatElements: [],
-  viewportWidth: null,
+  viewport: { width: null, height: null },
   zoomFactor: 1,
   regionCapture: null,
   overlayFreeze: null,
@@ -291,7 +292,7 @@ function browserReducer(state: BrowserState, action: BrowserAction): BrowserStat
     case "chatClear":
       return { ...state, chatElements: [] };
     case "setViewport":
-      return { ...state, viewportWidth: action.width };
+      return { ...state, viewport: action.viewport };
     case "setZoom":
       return { ...state, zoomFactor: action.factor };
     case "regionCaptureStart":
@@ -369,7 +370,8 @@ interface BrowserStoreValue extends BrowserState {
   }) => Promise<void>;
   /** 刷新并等待加载完成，返回清除临时覆盖后的视口截图。 */
   reloadAndCapture: (expectedPageId: string) => Promise<BrowserScreenshotResult | null>;
-  setViewport: (width: number | null) => void;
+  /** 只传宽度时退出手机尺寸预设，null 恢复跟随面板。 */
+  setViewport: (width: number | null, height?: number) => void;
   /** 忽略缓存强制刷新。 */
   forceReload: () => Promise<void>;
   /** 打开页面 DevTools（独立窗口）。 */
@@ -535,10 +537,12 @@ export function BrowserProvider({
     settingsService.get().then((settings) => {
       if (!settings) return;
       dispatch({ type: "setRecentUrls", urls: settings.browserRecentUrls ?? [] });
-      dispatch({ type: "setViewport", width: settings.browserViewportWidth ?? null });
-      if (settings.browserViewportWidth) {
-        browserService.setViewport(settings.browserViewportWidth);
-      }
+      const viewport = normalizeBrowserViewport(
+        settings.browserViewportWidth,
+        settings.browserViewportHeight,
+      );
+      // 主进程首次显示时自行读取设置；检查器浮窗挂载不能把旧快照写回当前网页。
+      dispatch({ type: "setViewport", viewport });
     });
     void browserService.listInstances().then((pages) => {
       if (pages.length === 0) return;
@@ -979,10 +983,14 @@ export function BrowserProvider({
   );
 
   const setViewport = useCallback(
-    (width: number | null): void => {
-      dispatch({ type: "setViewport", width });
-      browserService.setViewport(width);
-      settingsService.set({ browserViewportWidth: width });
+    (width: number | null, height?: number): void => {
+      const viewport = normalizeBrowserViewport(width, height);
+      dispatch({ type: "setViewport", viewport });
+      browserService.setViewport(viewport);
+      void settingsService.set({
+        browserViewportWidth: viewport.width,
+        browserViewportHeight: viewport.height,
+      });
     },
     [dispatch],
   );

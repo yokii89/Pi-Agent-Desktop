@@ -4,8 +4,10 @@
 
 .panel {
   composes: shell from "../../../ui/overlayShell.module.css";
-  width: 220px;
-  max-width: calc(100vw - 16px);
+  width: 268px;
+  max-width: calc(100vw - var(--spacing-md));
+  max-height: calc(100vh - var(--spacing-md));
+  overflow-y: auto;
 }
 
 /* 轨道 + 行 + 药丸全部复用 ui/GlideList（docs/design/51）：
@@ -14,7 +16,7 @@
   composes: track from "../../../ui/GlideList.module.css";
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(var(--spacing-xs) / 2);
 }
 
 .action {
@@ -44,7 +46,7 @@
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);
-  padding: 4px var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
 }
 
 .zoomLabel {
@@ -84,25 +86,42 @@
   cursor: default;
 }
 
+.viewportControls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs) var(--spacing-sm);
+}
+
+.phoneField {
+  composes: field from "../../../ui/Select.module.css";
+  --field-font-size: var(--font-size-sm);
+  --field-min-height: 28px;
+  --field-padding: var(--spacing-xs) var(--spacing-sm);
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.phonePanel {
+  --row-font-size: var(--font-size-sm);
+  max-height: 50vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-variant-numeric: tabular-nums;
+}
+
 .viewportRow {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 4px var(--spacing-sm);
+  gap: var(--spacing-xs);
 }
 
 .viewportLabel {
-  flex-basis: 100%;
-  margin-bottom: 2px;
+  flex: 1;
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
 }
 
-/* 预设条：24×24 纯图标格子，不铺轨道也不描边（菜单底色就是原来的行底）。
-   旧的选中描边画不出来——滑块是被 clip-path 裁开的副本，边框会被同一次裁剪切掉，
-   落点靠 accent-soft 底 + accent 墨色表达。
-   类名写两遍是为了在与原语 .root/.sm 的 --seg-* 同名声明之争里稳定胜出。 */
 .viewportSeg {
   --seg-h: 24px;
   --seg-inset: 0px;
@@ -119,10 +138,9 @@
 .viewportInput {
   width: 48px;
   height: 24px;
-  margin-left: 2px;
   padding: 0 var(--spacing-xs);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-overlay-item);
   background: var(--color-bg);
   color: var(--color-text);
   font-size: var(--font-size-sm);

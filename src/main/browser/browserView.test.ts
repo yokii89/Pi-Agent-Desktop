@@ -1,10 +1,12 @@
 import type { WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserPushMessage } from "../../shared/ipc";
+import { getSettings } from "../settings/settings";
 import { getBrowserDocumentVersion } from "./browserDocument";
 
 const f = vi.hoisted(() => ({
   contents: [] as WebContents[],
+  bounds: vi.fn(),
   push: vi.fn<(message: BrowserPushMessage) => void>(),
   retire: vi.fn<(...args: unknown[]) => Promise<void>>(),
   clearRetired: vi.fn<(...args: unknown[]) => Promise<void>>(),
@@ -23,6 +25,8 @@ vi.mock("electron", async () => {
       let destroyed = false;
       const contents = Object.assign(new EventEmitter(), {
         debugger: new EventEmitter(),
+        enableDeviceEmulation: vi.fn(),
+        disableDeviceEmulation: vi.fn(),
         getURL: () => url,
         getTitle: () => "test page",
         isDestroyed: () => destroyed,
@@ -41,15 +45,21 @@ vi.mock("electron", async () => {
       this.webContents = contents as unknown as WebContents;
       f.contents.push(this.webContents);
     }
+    setBounds = f.bounds;
     setVisible() {}
   }
   return { app: {}, shell: {}, WebContentsView: View };
 });
 vi.mock("../settings/settings", () => ({
-  getSettings: () => ({ browserViewportWidth: null, browserRecentUrls: [] }),
+  getSettings: vi.fn(() => ({ browserViewportWidth: null, browserRecentUrls: [] })),
   updateSettings: vi.fn(),
 }));
-vi.mock("../window/createMainWindow", () => ({ getMainWindow: () => null }));
+vi.mock("../window/createMainWindow", () => ({
+  getMainWindow: () => ({
+    webContents: { getZoomFactor: () => 1 },
+    contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+  }),
+}));
 vi.mock("../window/inspectorWindow", () => ({ broadcastBrowserOutput: f.push }));
 vi.mock("./browserPolicy", () => ({
   getBrowserSession: () => ({ on: vi.fn(), setPermissionRequestHandler: vi.fn() }),
@@ -87,6 +97,9 @@ import {
   readBrowserPageMetadata,
   reloadBrowserForReview,
   setActiveBrowserInstance,
+  setBrowserBounds,
+  setBrowserOverlaySuppressed,
+  setBrowserViewport,
 } from "./browserView";
 
 function deferred<T>() {
@@ -127,6 +140,86 @@ beforeEach(() => {
     url: "https://b.test/",
     at: 1,
     viewport: { width: 800, height: 600 },
+  });
+});
+
+describe("browser viewport lifecycle", () => {
+  const host = { x: 50, y: 20, width: 300, height: 700, visible: true };
+
+  it("restores the saved phone on first show and distinguishes phones of the same width", async () => {
+    vi.mocked(getSettings).mockReturnValueOnce({
+      ...getSettings(),
+      browserViewportWidth: 375,
+      browserViewportHeight: 667,
+    });
+    setBrowserBounds(host);
+    await navigateBrowser("https://a.test/");
+    const wc = f.contents[0];
+    wc.emit("did-navigate", {}, wc.getURL());
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledWith(
+      expect.objectContaining({ viewSize: { width: 375, height: 667 } }),
+    );
+    setBrowserViewport(375, 667);
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledOnce();
+    setBrowserViewport(375, 812);
+    expect(wc.enableDeviceEmulation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ viewSize: { width: 375, height: 812 } }),
+    );
+  });
+
+  it("waits for the first committed frame, reapplies after navigation and exits on width-only requests", async () => {
+    setBrowserBounds(host);
+    setBrowserViewport(390, 844);
+    await navigateBrowser("https://a.test/");
+    const wc = f.contents[0];
+    expect(wc.enableDeviceEmulation).not.toHaveBeenCalled();
+    wc.emit("did-navigate", {}, wc.getURL());
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        screenPosition: "mobile",
+        screenSize: { width: 390, height: 844 },
+        viewSize: { width: 390, height: 844 },
+      }),
+    );
+    setBrowserBounds({ ...host, x: 80 });
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledOnce();
+    wc.emit("render-process-gone");
+    setBrowserBounds({ ...host, width: 200 });
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledOnce();
+    wc.emit("did-navigate", {}, wc.getURL());
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledTimes(2);
+    setBrowserBounds({ ...host, width: 195 });
+    expect(wc.enableDeviceEmulation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ scale: 0.5 }),
+    );
+    setBrowserViewport(390);
+    expect(wc.disableDeviceEmulation).toHaveBeenCalledOnce();
+    expect(f.bounds).toHaveBeenLastCalledWith({ x: 50, y: 20, width: 195, height: 700 });
+  });
+
+  it("applies the final menu choice only when visible and reconciles inactive tabs on return", async () => {
+    const { a, b } = await pages();
+    setBrowserBounds(host);
+    const [first, second] = f.contents;
+    for (const wc of f.contents) wc.emit("did-navigate", {}, wc.getURL());
+    setBrowserOverlaySuppressed(true, "moreMenu");
+    setBrowserViewport(375, 667);
+    setBrowserViewport(412, 915);
+    expect(second.enableDeviceEmulation).not.toHaveBeenCalled();
+    setBrowserOverlaySuppressed(false, "moreMenu");
+    expect(second.enableDeviceEmulation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        viewSize: { width: 412, height: 915 },
+      }),
+    );
+    expect(first.enableDeviceEmulation).not.toHaveBeenCalled();
+    await setActiveBrowserInstance(a);
+    expect(first.enableDeviceEmulation).toHaveBeenCalledOnce();
+    setBrowserViewport(null);
+    expect(first.disableDeviceEmulation).toHaveBeenCalledOnce();
+    expect(second.disableDeviceEmulation).not.toHaveBeenCalled();
+    await setActiveBrowserInstance(b);
+    expect(second.disableDeviceEmulation).toHaveBeenCalledOnce();
   });
 });
 

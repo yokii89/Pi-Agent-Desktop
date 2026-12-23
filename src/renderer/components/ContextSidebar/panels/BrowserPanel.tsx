@@ -19,6 +19,7 @@ import { useBrowserStore } from "../../../stores/browserStore";
 import { useUiStore } from "../../../stores/uiStore";
 import { IconButton } from "../../ui/IconButton";
 import styles from "./BrowserPanel.module.css";
+import { BrowserFrozenFrame } from "./browser/BrowserFrozenFrame";
 import { BrowserInspector } from "./browser/BrowserInspector";
 import { BrowserMoreMenu } from "./browser/BrowserMoreMenu";
 import { BrowserNewPageButton } from "./browser/BrowserNewPageButton";
@@ -184,6 +185,9 @@ export function BrowserPanel() {
 
   // 页面区高亮边框只表示「圈选中」：浏览子模式下 overlay 已关闭，页面可正常交互
   const selecting = store.pickActive && store.pickMode === "select";
+  const frozenImage = store.regionCapture
+    ? `data:image/png;base64,${store.regionCapture.base64}`
+    : store.overlayFreeze;
 
   return (
     <div className={[styles.panel, selecting ? styles.picking : ""].join(" ")}>
@@ -402,16 +406,15 @@ export function BrowserPanel() {
             <p className={styles.emptyHint}>{t("browser.empty.hint")}</p>
           </div>
         )}
-        {/* 浮层抑制时的冻结帧：菜单打开期间垫在宿主区，避免 WebContentsView 摘掉后露黑底 */}
-        {store.overlayFreeze && !store.regionCapture && (
-          <img
-            className={styles.overlayFreeze}
-            src={store.overlayFreeze}
-            alt=""
-            draggable={false}
-          />
+        {frozenImage && (
+          <BrowserFrozenFrame
+            key={store.regionCapture ? "capture" : "menu"}
+            viewport={store.viewport}
+            src={frozenImage}
+          >
+            {store.regionCapture && <RegionCaptureOverlay session={store.regionCapture} />}
+          </BrowserFrozenFrame>
         )}
-        {store.regionCapture && <RegionCaptureOverlay session={store.regionCapture} />}
       </div>
 
       <BrowserInspector />

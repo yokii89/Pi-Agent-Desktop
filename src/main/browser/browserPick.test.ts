@@ -104,13 +104,14 @@ function collectCalls(): Array<unknown[]> {
   });
 }
 
-function defaultCdp(): void {
+function defaultCdp(collected: unknown = info): void {
   fakes.send.mockReset();
   fakes.send.mockImplementation(async (_wc: WebContents, method: string) => {
     if (method === "Runtime.evaluate") return { result: { objectId: "target" } };
     if (method === "DOM.describeNode") return { node: { backendNodeId: 123 } };
     if (method === "DOM.resolveNode") return { object: { objectId: "target" } };
-    if (method === "Runtime.callFunctionOn") return { result: { type: "object", value: info } };
+    if (method === "Runtime.callFunctionOn")
+      return { result: { type: "object", value: collected } };
     return {};
   });
 }
@@ -124,6 +125,30 @@ afterEach(() => {
 });
 
 describe("browser picker async generation", () => {
+  it("maps the selected element to the scaled phone surface, including the page's own scale", async () => {
+    defaultCdp({
+      ...info,
+      rect: { x: 128, y: 148, width: 80, height: 40 },
+      visualViewport: { x: 20, y: 40, width: 600, height: 900, scale: 0.5 },
+    });
+    const { wc, debugger: emitter } = fakeWebContents();
+    const capture = vi.spyOn(wc, "capturePage");
+    setPickCallbacks({
+      onPicked: vi.fn(),
+      onPickState: vi.fn(),
+      onPickError: vi.fn(),
+      getRecentErrors: () => [],
+      getEmulationScale: () => 0.5,
+    });
+    await startPick(wc);
+    emitHit(emitter);
+    await vi.waitFor(() =>
+      expect(capture).toHaveBeenCalledWith({ x: 25, y: 25, width: 24, height: 14 }),
+    );
+    await stopPick(wc);
+    detachDebugger(wc);
+  });
+
   it("does not publish a hit after stopPick", async () => {
     defaultCdp();
     const capture = deferred<{ result: { type: string; value: typeof info } }>();

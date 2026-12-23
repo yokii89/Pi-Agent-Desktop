@@ -40,7 +40,8 @@ function fakeSettings(): PideskSettings {
     archivedSessions: { "C:/s/b.jsonl": 1 },
     sessionOrder: { p1: ["C:/s/a.jsonl"] },
     browserRecentUrls: [],
-    browserViewportWidth: null,
+    browserViewportWidth: 390,
+    browserViewportHeight: 844,
     defaultProjectDir: "C:/projects",
     showInTray: true,
     closeAction: "ask",
@@ -82,6 +83,8 @@ describe("settingsSync whitelist", () => {
     expect(picked).not.toHaveProperty("projects");
     expect(picked).not.toHaveProperty("projectFolders");
     expect(picked).not.toHaveProperty("piExecutablePath");
+    expect(picked).not.toHaveProperty("browserViewportWidth");
+    expect(picked).not.toHaveProperty("browserViewportHeight");
     // 标识图片是本机资产，不进 Gist；其余开屏偏好可同步
     expect(picked).not.toHaveProperty("splashLogoImage");
     // 壁纸路径 / 遮罩都是本机素材的附属状态，同样不进 Gist

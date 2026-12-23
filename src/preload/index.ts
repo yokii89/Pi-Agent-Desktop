@@ -720,7 +720,7 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 同步面板宿主区域 bounds 与可见性（WebContentsView 主进程定位）。 */
     setBounds: (req: BrowserBoundsRequest): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(BROWSER_IPC.setBounds, req),
-    /** 响应式视口宽度（null=跟随面板宽度）。 */
+    /** 响应式视口：手机预设传宽高，仅传宽度保持原行为，width 为 null 时跟随面板。 */
     setViewport: (req: BrowserViewportRequest): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(BROWSER_IPC.setViewport, req),
     /** 忽略缓存强制刷新。 */

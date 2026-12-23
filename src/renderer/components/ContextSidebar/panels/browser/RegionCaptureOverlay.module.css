@@ -7,17 +7,7 @@
   cursor: crosshair;
   user-select: none;
   touch-action: none;
-  background: var(--color-bg);
   overflow: hidden;
-}
-
-.frame {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: fill;
-  pointer-events: none;
 }
 
 .hint {
@@ -25,13 +15,15 @@
   top: var(--spacing-sm);
   left: 50%;
   transform: translateX(-50%);
-  padding: 4px var(--spacing-sm);
+  width: max-content;
+  max-width: calc(100% - var(--spacing-md));
+  padding: var(--spacing-xs) var(--spacing-sm);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--color-bg-surface) 92%, transparent);
   border: 1px solid var(--color-border);
   color: var(--color-text);
   font-size: var(--font-size-sm);
-  white-space: nowrap;
+  text-align: center;
   pointer-events: none;
   box-shadow: var(--shadow-overlay);
 }

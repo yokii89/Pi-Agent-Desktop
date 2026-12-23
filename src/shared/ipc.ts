@@ -217,6 +217,8 @@ export interface PideskSettings {
   browserRecentUrls: BrowserRecentUrl[];
   /** 浏览器面板响应式视口宽度（px）；null 表示跟随面板宽度。 */
   browserViewportWidth: number | null;
+  /** 仅手机预设保存高度；null 保留旧的自定义宽度 / 跟随面板行为。 */
+  browserViewportHeight: number | null;
   /** 添加/新建项目时文件夹选择器的默认起始目录；null 时落到用户目录下 PiDeskProjects。 */
   defaultProjectDir: string | null;
   /** 是否常驻系统托盘图标；关窗行为由 closeAction 决定。 */
@@ -2415,8 +2417,10 @@ export interface BrowserBoundsRequest {
   visible: boolean;
 }
 
+/** 高度与宽度命中手机预设时按该尺寸排版；旧调用只传 width。 */
 export interface BrowserViewportRequest {
   width: number | null;
+  height?: number | null;
 }
 
 export interface BrowserZoomRequest {

@@ -7,6 +7,7 @@ import type {
   BrowserPickMode,
   BrowserPushMessage,
   BrowserScreenshotResult,
+  BrowserViewportRequest,
   InspectorBoxModel,
   InspectorDomTree,
   InspectorStyleData,
@@ -167,9 +168,10 @@ export const browserService = {
       ?.browser.setBounds(req)
       .catch(() => {});
   },
-  setViewport(width: number | null): void {
+  /** 应用整个面板的视口偏好，旧的仅宽度请求仍可用。 */
+  setViewport(viewport: BrowserViewportRequest): void {
     pideskApi()
-      ?.browser.setViewport({ width })
+      ?.browser.setViewport(viewport)
       .catch(() => {});
   },
 

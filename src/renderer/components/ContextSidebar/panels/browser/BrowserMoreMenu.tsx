@@ -1,13 +1,10 @@
 import {
   ArrowsClockwise,
   Cookie,
-  DeviceMobile,
-  DeviceTablet,
   DotsThree,
   Files,
   MagnifyingGlassMinus,
   MagnifyingGlassPlus,
-  Monitor,
   Toolbox,
 } from "@phosphor-icons/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -17,12 +14,11 @@ import { useGlidePill } from "../../../../hooks/useGlidePill";
 import { useT } from "../../../../hooks/useT";
 import { browserService } from "../../../../services/browserService";
 import { useBrowserStore, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from "../../../../stores/browserStore";
-import { GLIDE_MOTION } from "../../../../utils/motionTokens";
 import { prepareOverlayFreeze, releaseOverlayFreeze } from "../../../../utils/overlayFreeze";
 import glideStyles from "../../../ui/GlideList.module.css";
 import { IconButton } from "../../../ui/IconButton";
-import { Segmented } from "../../../ui/Segmented";
 import styles from "./BrowserMoreMenu.module.css";
+import { BrowserViewportControls } from "./BrowserViewportControls";
 
 /** 面板与触发按钮的垂直间隔。 */
 const GAP = 6;
@@ -30,20 +26,6 @@ const GAP = 6;
 const VIEWPORT_MARGIN = 8;
 /** 菜单自身的抑制来源。 */
 const SUPPRESS_REASON = "moreMenu";
-/** 导入对话框的抑制来源（与 ImportLoginDialog 保持一致）。 */
-
-/** 视口预设（P1-4）；desktop = 跟随面板宽度。 */
-const VIEWPORT_PRESETS = [
-  { key: "mobile", label: "Mobile", width: 390, icon: DeviceMobile },
-  { key: "tablet", label: "Tablet", width: 768, icon: DeviceTablet },
-  { key: "desktop", label: "Desktop", width: null, icon: Monitor },
-] as const;
-
-type ViewportPresetKey = (typeof VIEWPORT_PRESETS)[number]["key"];
-
-/** 当前宽度落在哪个预设上；自定义宽度谁都不落（滑块收拢）。 */
-const presetForWidth = (width: number | null): ViewportPresetKey | null =>
-  VIEWPORT_PRESETS.find((preset) => preset.width === width)?.key ?? null;
 
 /**
  * 「更多」菜单：触发按钮 + 真正的浮层（portal + fixed）。
@@ -57,40 +39,38 @@ const presetForWidth = (width: number | null): ViewportPresetKey | null =>
  */
 export function BrowserMoreMenu() {
   const t = useT();
-  const store = useBrowserStore();
+  const { setOverlayFreeze } = useBrowserStore();
   const [phase, setPhase] = useState<"closed" | "open" | "closing">("closed");
   const openingRef = useRef(false);
-  const hadPanelRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const open = phase === "open";
 
-  // 仅在面板真正落地到 closed 时恢复；不把 store 放进依赖，避免无关重渲染误清冻结帧
-  // biome-ignore lint/correctness/useExhaustiveDependencies: setOverlayFreeze 稳定；此 effect 只关心面板卸载边沿
+  const mounted = phase !== "closed";
+  // 退场结束或切走侧栏导致整个菜单卸载时，才能让原生视图重新盖上来。
   useEffect(() => {
-    if (phase !== "closed") {
-      hadPanelRef.current = true;
+    if (!mounted) return;
+    return () => {
+      void releaseOverlayFreeze(SUPPRESS_REASON, setOverlayFreeze);
+    };
+  }, [mounted, setOverlayFreeze]);
+
+  const openMenu = async (): Promise<void> => {
+    if (mounted || openingRef.current) return;
+    openingRef.current = true;
+    try {
+      await prepareOverlayFreeze(SUPPRESS_REASON, setOverlayFreeze);
+    } catch {
+      await browserService.setOverlaySuppressed(true, SUPPRESS_REASON);
+    } finally {
+      openingRef.current = false;
+    }
+    // 截帧期间侧栏也可能被快捷键关闭，此时没有 mounted 阶段可执行清理。
+    if (!triggerRef.current) {
+      void releaseOverlayFreeze(SUPPRESS_REASON, setOverlayFreeze);
       return;
     }
-    if (!hadPanelRef.current) return;
-    hadPanelRef.current = false;
-    void releaseOverlayFreeze(SUPPRESS_REASON, store.setOverlayFreeze);
-  }, [phase]);
-
-  const openMenu = (): void => {
-    if (phase !== "closed" || openingRef.current) return;
-    openingRef.current = true;
-    void (async () => {
-      try {
-        await prepareOverlayFreeze(SUPPRESS_REASON, store.setOverlayFreeze);
-        setPhase("open");
-      } catch {
-        browserService.setOverlaySuppressed(true, SUPPRESS_REASON);
-        setPhase("open");
-      } finally {
-        openingRef.current = false;
-      }
-    })();
+    setPhase("open");
   };
 
   const beginClose = useCallback((): void => {
@@ -107,10 +87,15 @@ export function BrowserMoreMenu() {
     const onPointerDown = (event: MouseEvent): void => {
       const target = event.target as Node;
       if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      // 手机列表由 Select 单独 portal 到 body，按下选项不能先卸载外层菜单。
+      if (target instanceof Element && target.closest(`.${styles.phonePanel}`)) return;
       beginClose();
     };
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") beginClose();
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      beginClose();
+      triggerRef.current?.focus();
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -126,23 +111,27 @@ export function BrowserMoreMenu() {
         ref={triggerRef}
         title={t("browser.moreTrigger")}
         active={open}
-        aria-expanded={phase !== "closed"}
+        aria-expanded={mounted}
         aria-haspopup="menu"
         onClick={() => {
-          if (phase !== "closed") beginClose();
-          else openMenu();
+          if (mounted) beginClose();
+          else void openMenu();
         }}
       >
         <DotsThree size={16} weight="regular" />
       </IconButton>
-      {phase !== "closed" &&
+      {mounted &&
         createPortal(
           <MoreMenuPanel
             panelRef={panelRef}
             anchor={triggerRef.current}
             closing={phase === "closing"}
             onClosedNow={() => setPhase("closed")}
-            onClose={() => beginClose()}
+            onClose={() => {
+              // 选项在独立 portal 中；在它卸载前交还焦点，不打断点击菜单外部的焦点转移。
+              triggerRef.current?.focus({ preventScroll: true });
+              beginClose();
+            }}
           />,
           document.body,
         )}
@@ -199,6 +188,7 @@ function MoreMenuPanel({
 
     overlay.prime();
     overlay.enter();
+    panel.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
   }, [anchor, overlay, panelRef]);
 
   // 出场只演一次：动画期间父级可能因 store 更新重渲染，重演会把淡到一半的面板拉回去
@@ -231,17 +221,6 @@ function MenuBody({ onClose }: { onClose: () => void }) {
   /** 可点行的动作，下标与 data-glide-index 对齐（缩放/视口是控件行，不占行序）。 */
   const picks = useRef<(() => void)[]>([]);
   const pill = useGlidePill(listRef, { onPick: (index) => picks.current[index]?.() });
-  /**
-   * 入场期间面板根节点带着 `scale(0.95)` 的内联变换，而分段器的滑块是按屏幕像素量槽位的：
-   * 在那一拍里量到的槽位是被缩放过的一份，变换又不会改变盒子尺寸（ResizeObserver 不触发），
-   * 动画演完也留着那份过期值。所以入场演完重挂一次，让它按 1:1 重新对位。
-   */
-  const [measured, setMeasured] = useState(false);
-  useEffect(() => {
-    // 两帧余量：定帧时间轴的收尾可能比标称时长晚一点
-    const timer = window.setTimeout(() => setMeasured(true), GLIDE_MOTION.pop * 1000 + 32);
-    return () => window.clearTimeout(timer);
-  }, []);
   picks.current = [
     () => {
       void store.forceReload();
@@ -300,71 +279,36 @@ function MenuBody({ onClose }: { onClose: () => void }) {
 
       <div className={styles.zoomRow}>
         <span className={styles.zoomLabel}>{t("browser.zoom")}</span>
-        <button
-          type="button"
-          className={styles.zoomButton}
-          title={t("browser.zoom.out")}
-          aria-label={t("browser.zoom.out")}
-          disabled={store.zoomFactor <= ZOOM_MIN + 1e-6}
-          onClick={() => store.stepZoom(-ZOOM_STEP)}
-        >
-          <MagnifyingGlassMinus size={16} weight="regular" />
-        </button>
-        <span className={styles.zoomValue}>{zoomPercent}%</span>
-        <button
-          type="button"
-          className={styles.zoomButton}
-          title={t("browser.zoom.in")}
-          aria-label={t("browser.zoom.in")}
-          disabled={store.zoomFactor >= ZOOM_MAX - 1e-6}
-          onClick={() => store.stepZoom(ZOOM_STEP)}
-        >
-          <MagnifyingGlassPlus size={16} weight="regular" />
-        </button>
+        {store.viewport.height !== null ? (
+          <span className={styles.zoomValue}>{t("browser.viewport.fit")}</span>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={styles.zoomButton}
+              title={t("browser.zoom.out")}
+              aria-label={t("browser.zoom.out")}
+              disabled={store.zoomFactor <= ZOOM_MIN + 1e-6}
+              onClick={() => store.stepZoom(-ZOOM_STEP)}
+            >
+              <MagnifyingGlassMinus size={16} weight="regular" />
+            </button>
+            <span className={styles.zoomValue}>{zoomPercent}%</span>
+            <button
+              type="button"
+              className={styles.zoomButton}
+              title={t("browser.zoom.in")}
+              aria-label={t("browser.zoom.in")}
+              disabled={store.zoomFactor >= ZOOM_MAX - 1e-6}
+              onClick={() => store.stepZoom(ZOOM_STEP)}
+            >
+              <MagnifyingGlassPlus size={16} weight="regular" />
+            </button>
+          </>
+        )}
       </div>
 
-      {/* 行本身不标 role=group（Biome a11y：无对应原生元素）：预设条自带 radiogroup 语义与组名 */}
-      <div className={styles.viewportRow}>
-        <span className={styles.viewportLabel}>{t("browser.viewport.width")}</span>
-        <Segmented
-          key={measured ? "measured" : "entering"}
-          ariaLabel={t("browser.viewport.presetsLabel")}
-          className={styles.viewportSeg}
-          semantics="radio"
-          size="sm"
-          value={presetForWidth(store.viewportWidth)}
-          items={VIEWPORT_PRESETS.map((preset) => {
-            const Icon = preset.icon;
-            return {
-              value: preset.key,
-              label: null,
-              icon: <Icon size={14} weight="regular" />,
-              title: preset.width
-                ? t("browser.viewport.preset", { width: preset.width })
-                : t("browser.viewport.followPanel"),
-            };
-          })}
-          onChange={(key) => {
-            const preset = VIEWPORT_PRESETS.find((item) => item.key === key);
-            if (preset) store.setViewport(preset.width);
-          }}
-        />
-        <input
-          key={store.viewportWidth ?? "follow"}
-          className={styles.viewportInput}
-          title={t("browser.viewport.custom")}
-          inputMode="numeric"
-          placeholder={t("browser.viewport.widthPlaceholder")}
-          defaultValue={store.viewportWidth ?? ""}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter") return;
-            const raw = (event.target as HTMLInputElement).value.trim();
-            const width = Number.parseInt(raw, 10);
-            store.setViewport(Number.isFinite(width) && width >= 200 ? width : null);
-            (event.target as HTMLInputElement).blur();
-          }}
-        />
-      </div>
+      <BrowserViewportControls onClose={onClose} />
 
       <hr className={styles.divider} />
 

@@ -72,6 +72,7 @@ interface CollectedInfo {
   text: string;
   rect: { x: number; y: number; width: number; height: number };
   viewport: { width: number; height: number; dpr: number };
+  visualViewport?: { x: number; y: number; width: number; height: number; scale: number };
   styles: Record<string, string>;
   role: string | null;
   name: string | null;
@@ -116,6 +117,8 @@ interface PickCallbacks {
   onPicked: (element: BrowserPickedElement) => void;
   /** 拾取会话状态变化（进入 / 退出 / 子模式切换，含主进程侧 ESC 触发的场景）。 */
   onPickState: (active: boolean, mode: BrowserPickMode) => void;
+  /** 手机视口在原生视图中的显示比例；普通页面由 Chromium 的页面缩放决定。 */
+  getEmulationScale?: (wc: WebContents) => number | null;
   /** 最近控制台错误（格式化后的单行摘要）。 */
   getRecentErrors: () => string[];
   /** 点选采集失败（用户可见提示；细节只进终端）。 */
@@ -541,6 +544,7 @@ const COLLECT_FN = `function collect() {
   let role = null;
   let name = null;
   try { role = el.computedRole || null; name = el.computedName || null; } catch (e) { /* 旧内核无此属性 */ }
+  const visual = window.visualViewport;
   return {
     tag: el.tagName.toLowerCase(),
     id: el.id || null,
@@ -550,6 +554,9 @@ const COLLECT_FN = `function collect() {
     text: (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 300),
     rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
     viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
+    visualViewport: visual && {
+      x: visual.offsetLeft, y: visual.offsetTop, width: visual.width, height: visual.height, scale: visual.scale
+    },
     styles: styles,
     role: role,
     name: name
@@ -602,19 +609,24 @@ async function collectElement(
  * 用 `capturePage(rect)` 而非 CDP `Page.captureScreenshot` 的裁剪截图：
  * 后者带 `clip` 时会让 WebContentsView 闪一帧空白（Windows 实测每次必现），
  * 用户点选元素时肉眼可见；capturePage 只拷当前合成帧，不触发视图尺寸变更。
- * rect 单位是 DIP：页面缩放后 `getBoundingClientRect` 的 CSS px 需按 zoomFactor 换算。
+ * rect 单位是 DIP：CSS px 需按页面缩放或手机视口的实际显示比例换算。
  */
 async function captureElementScreenshot(
   wc: WebContents,
   info: CollectedInfo,
 ): Promise<BrowserPickedElement["screenshot"]> {
   const { rect, viewport } = info;
-  const x = Math.max(0, rect.x - SHOT_MARGIN);
-  const y = Math.max(0, rect.y - SHOT_MARGIN);
-  const width = Math.min(viewport.width - x, rect.width + SHOT_MARGIN * 2 + (rect.x - x));
-  const height = Math.min(viewport.height - y, rect.height + SHOT_MARGIN * 2 + (rect.y - y));
+  // 手机模式下还要计入网页自身的初始缩放（例如没有 viewport meta 的页面）。
+  const emulation = callbacks?.getEmulationScale?.(wc);
+  const visual = emulation ? info.visualViewport : undefined;
+  const left = rect.x - (visual?.x ?? 0);
+  const top = rect.y - (visual?.y ?? 0);
+  const x = Math.max(0, left - SHOT_MARGIN);
+  const y = Math.max(0, top - SHOT_MARGIN);
+  const width = Math.min(visual?.width ?? viewport.width, left + rect.width + SHOT_MARGIN) - x;
+  const height = Math.min(visual?.height ?? viewport.height, top + rect.height + SHOT_MARGIN) - y;
   if (width < 1 || height < 1) return null;
-  const zoom = wc.getZoomFactor() || 1;
+  const zoom = emulation ? emulation * (visual?.scale ?? 1) : wc.getZoomFactor() || 1;
   try {
     let image = await wc.capturePage({
       x: Math.round(x * zoom),

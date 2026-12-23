@@ -457,6 +457,13 @@ export const browserMessages = defineMessages({
   "browser.box.right": { "zh-CN": "右", "en-US": "Right" },
   "browser.box.bottom": { "zh-CN": "下", "en-US": "Bottom" },
   "browser.box.left": { "zh-CN": "左", "en-US": "Left" },
+  "browser.viewport.phone": { "zh-CN": "手机尺寸", "en-US": "Phone size" },
+  "browser.viewport.phoneSize": {
+    "zh-CN": "{model} · {width} × {height}",
+    "en-US": "{model} · {width} × {height}",
+  },
+  "browser.viewport.fit": { "zh-CN": "等比适应面板", "en-US": "Fit to panel" },
+  "browser.viewport.widthOnly": { "zh-CN": "仅限制宽度", "en-US": "Width only" },
   "browser.viewport.width": { "zh-CN": "视口宽度", "en-US": "Viewport width" },
   "browser.viewport.presetsLabel": {
     "zh-CN": "视口宽度预设",

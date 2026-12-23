@@ -220,7 +220,7 @@ export function registerBrowserIpc(): void {
     BROWSER_IPC.setViewport,
     (_event, req: BrowserViewportRequest): IpcResult<null> =>
       envelope(() => {
-        setBrowserViewport(req?.width ?? null);
+        setBrowserViewport(req?.width ?? null, req?.height);
         return null;
       }),
   );

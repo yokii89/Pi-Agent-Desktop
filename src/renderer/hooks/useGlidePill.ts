@@ -259,7 +259,8 @@ export function useGlidePill(
 
   const follow = (target: EventTarget | null, instant: boolean): void => {
     const row = target instanceof Element ? target.closest<HTMLElement>(ROW_SELECTOR) : null;
-    if (!row) return;
+    // 子下拉的 portal 事件仍会沿 React 树冒泡，不能把子列表的行序当成本列表的落点。
+    if (!row || !listRef.current?.contains(row)) return;
     if (!instant && Number(row.dataset.glideIndex) === state.current.index) return;
     moveTo(row, instant);
   };

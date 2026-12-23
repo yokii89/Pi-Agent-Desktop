@@ -340,14 +340,32 @@
   text-align: center;
 }
 
-/* 浮层抑制期间的页面冻结帧（更多菜单等）：铺满宿主区，视觉上等同原页面 */
-.overlayFreeze {
+/* 手机截图和原生视图使用同一居中区域，不能把取景框拉伸到整个侧栏。 */
+.frozenFrame {
   position: absolute;
   inset: 0;
+  margin: auto;
+}
+
+/* 仅限宽模式下原生视图左对齐且占满高度，按截图比例反推宽度可兼容主窗口缩放。 */
+.frozenFrame[data-width-only] {
+  width: fit-content;
+  max-width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+.overlayFreeze {
+  display: block;
   width: 100%;
   height: 100%;
-  /* 与宿主区 1:1 铺满，避免 cover 裁切导致与真实页面错位闪烁 */
-  object-fit: fill;
+  /* 冻结截图可能因 DPI 舍入与预设比例略有差异，显示时不得拉伸。 */
+  object-fit: contain;
   pointer-events: none;
   user-select: none;
+}
+
+.frozenFrame[data-width-only] .overlayFreeze {
+  width: auto;
+  max-width: 100%;
 }
