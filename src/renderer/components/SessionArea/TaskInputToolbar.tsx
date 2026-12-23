@@ -253,11 +253,7 @@ function AccessModeChip({ running }: { running: boolean }) {
       key: "full",
       title: t("session.access.full"),
       desc:
-        accessModeSelection === "confirmed-full"
-          ? t("session.access.fullDesc")
-          : accessModeSelection === "unresolved"
-            ? t("session.access.unresolved")
-            : t("session.access.fullDesc"),
+        accessModeSelection === "unresolved" ? "" : t("session.access.fullDesc"),
       icon: <ShieldCheck size={18} weight="regular" />,
       active: accessModeSelection === "confirmed-full",
       onSelect: accessModeSelection === "confirmed-extension" ? selectFull : undefined,
@@ -324,7 +320,7 @@ function AccessModeChip({ running }: { running: boolean }) {
                 <span className={styles.modeIcon}>{item.icon}</span>
                 <span className={styles.modeText}>
                   <span className={styles.modeTitle}>{item.title}</span>
-                  <span className={styles.modeDesc}>{item.desc}</span>
+                  {item.desc && <span className={styles.modeDesc}>{item.desc}</span>}
                 </span>
                 {item.active && <Check size={16} weight="regular" className={styles.check} />}
               </>

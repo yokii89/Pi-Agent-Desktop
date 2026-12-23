@@ -586,10 +586,6 @@ export const sessionMessages = defineMessages({
     "zh-CN": "本轮文件改动未能完整统计",
     "en-US": "File changes could not be fully counted this turn",
   },
-  "session.fileEdits.snapshotHint": {
-    "zh-CN": "按本轮开始与结束时的文件内容核对。",
-    "en-US": "Compared file contents at the start and end of this turn.",
-  },
   "session.fileEdits.partialHint": {
     "zh-CN":
       "完整快照不可用；仅列出成功的文件工具调用，命令或脚本改动可能遗漏，行数为工具记录估算。",
@@ -977,10 +973,6 @@ export const sessionMessages = defineMessages({
   "session.access.fullDesc": {
     "zh-CN": "pi 默认运行方式",
     "en-US": "pi's default run mode",
-  },
-  "session.access.unresolved": {
-    "zh-CN": "未解析（进程未就绪）",
-    "en-US": "Unresolved (process not ready)",
   },
   "session.access.notConnected": {
     "zh-CN": "未连接 · 点击启用",

@@ -74,7 +74,7 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
       ? t("session.fileEdits.agent", { count: files.length })
       : t("session.fileEdits.incompleteTitle");
   const hint = usingGitRound
-    ? t("session.fileEdits.snapshotHint")
+    ? null
     : entry.git?.reason === "overlap"
       ? t("session.fileEdits.overlapHint")
       : entry.git?.reason === "lateBaseline"
@@ -165,7 +165,7 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
           </div>
         )}
       </div>
-      <p className={styles.hint}>{hint}</p>
+      {hint && <p className={styles.hint}>{hint}</p>}
       {files.length > 0 && (
         <ul className={styles.list}>
           {rows.map(({ file, hit }) => (
@@ -180,17 +180,6 @@ export function FileEditsSummary({ entry, isLatest }: FileEditsSummaryProps) {
                 }
                 onOpen={() => openFile(file, hit)}
               />
-              {file.status && (
-                <span className={styles.sourceHint}>
-                  {t(
-                    file.status === "added" || file.status === "untracked"
-                      ? "session.fileEdits.added"
-                      : file.status === "deleted"
-                        ? "session.fileEdits.deleted"
-                        : "session.fileEdits.modified",
-                  )}
-                </span>
-              )}
               <span className={styles.stats}>
                 {file.additions > 0 && <span className={styles.add}>+{file.additions}</span>}
                 {file.deletions > 0 && <span className={styles.del}>-{file.deletions}</span>}

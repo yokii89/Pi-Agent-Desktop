@@ -23,6 +23,7 @@ import { IconButton } from "../ui/IconButton";
 import { PinnedList } from "./PinnedList";
 import { ProjectList } from "./ProjectList";
 import styles from "./SideNav.module.css";
+import { SideNavBrand } from "./SideNavBrand";
 import { TaskList } from "./TaskList";
 import { UpdateButton } from "./UpdateButton";
 
@@ -107,7 +108,7 @@ export function SideNav() {
           aria-label={t("sidenav.aria.main")}
         >
           <div className={styles.scrollArea}>
-            <div className={styles.brandMini}>P</div>
+            <SideNavBrand collapsed />
             <IconButton
               title={t("sidenav.newTask.title", { shortcut: shortcuts.newTask })}
               onClick={newSession}
@@ -189,10 +190,7 @@ export function SideNav() {
         <span ref={pillRef} className={styles.selectionPill} aria-hidden="true" />
         <div ref={setScrollEl} className={styles.scrollArea} data-side-nav-scroll="">
           <div className={styles.scrollContent}>
-            <div className={styles.brand}>
-              <span className={styles.brandName}>PiDesk</span>
-              <span className={styles.beta}>{t("common.beta")}</span>
-            </div>
+            <SideNavBrand />
 
             <button
               type="button"

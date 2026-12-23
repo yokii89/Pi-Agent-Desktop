@@ -66,6 +66,8 @@ const query = (phrase: string, extra = {}) =>
 
 beforeEach(async () => {
   root = await fsp.mkdtemp(path.join(os.tmpdir(), "pidesk-body-search-"));
+  // Match the canonical paths used by search when Windows TEMP uses a short user name.
+  root = await fsp.realpath(root);
   sessionDir = path.join(root, "sessions", "not-the-cwd-encoding");
   await fsp.mkdir(sessionDir, { recursive: true });
   process.env.PI_CODING_AGENT_DIR = root;

@@ -9,7 +9,7 @@ export interface MeasuredRequest {
   tokensPerSecond: number;
 }
 
-/** 只对有完整实时边界的请求计算速度，历史消息时间戳不代表生成耗时。 */
+/** 只对有完整实时边界的请求计算速度；分母覆盖首 token 等待和后续生成时间。 */
 export function measureRequest(entry: AssistantEntry): MeasuredRequest | null {
   if (
     !entry.usage ||
@@ -18,11 +18,12 @@ export function measureRequest(entry: AssistantEntry): MeasuredRequest | null {
     entry.firstTokenAt == null ||
     entry.at == null ||
     entry.firstTokenAt < entry.startedAt ||
-    entry.at <= entry.firstTokenAt
+    entry.at <= entry.startedAt ||
+    entry.firstTokenAt > entry.at
   ) {
     return null;
   }
-  const durationMs = entry.at - entry.firstTokenAt;
+  const durationMs = entry.at - entry.startedAt;
   return {
     id: entry.id,
     output: entry.usage.output,
@@ -36,7 +37,7 @@ function averageSpeed(output: number, duration: number): number | null {
   return duration > 0 ? (output * 1000) / duration : null;
 }
 
-/** 派生最近请求的缓存与实测速度；输入口径包含未缓存输入、缓存读取和缓存写入。 */
+/** 派生最近请求的缓存与速度；速度覆盖首 token 等待及生成时间。 */
 export function deriveContextUsageMetrics(entries: SessionEntry[]) {
   let latestUsage: PiUsage | null = null;
   let lastRequestAt: number | null = null;

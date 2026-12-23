@@ -29,6 +29,17 @@ export const NAV_MOTION = {
   easeBack: "back.out(1.6)",
 } as const;
 
+/** 侧栏品牌轻盈波浪：复用 HTML 方案 3，逐字抬起后回到基线。 */
+export const BRAND_WAVE_MOTION = {
+  rise: 0.17,
+  fall: 0.4,
+  stagger: 0.06,
+  lift: 0.19,
+  rotation: -5,
+  easeRise: "sine.out",
+  easeFall: NAV_MOTION.easeBack,
+} as const;
+
 /** 协作画布：布局过渡与单次状态传递，单位秒。 */
 export const AGENT_GRAPH_MOTION = {
   transfer: NAV_MOTION.quoteFlash,

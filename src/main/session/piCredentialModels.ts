@@ -24,12 +24,45 @@ export interface FetchCredentialModelsOptions {
   ) => Promise<unknown>;
 }
 
+/** 保留本地供应商包相对于原 agent 目录的位置；包内的资源筛选仍由 pi 解释。 */
+function copyProbeSettings(sourceDir: string, targetDir: string): void {
+  const source = path.join(sourceDir, "settings.json");
+  if (!fs.existsSync(source)) return;
+  const raw = fs.readFileSync(source, "utf8");
+  const settings: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
+  if (
+    !settings ||
+    typeof settings !== "object" ||
+    !("packages" in settings) ||
+    !Array.isArray(settings.packages)
+  ) {
+    fs.writeFileSync(path.join(targetDir, "settings.json"), raw);
+    return;
+  }
+
+  const packages = settings.packages.map((entry: unknown) => {
+    const record = entry && typeof entry === "object" && "source" in entry ? entry : null;
+    const source = typeof entry === "string" ? entry : record?.source;
+    if (typeof source !== "string") return entry;
+    const value = source.trim();
+    // npm / Git / file URL、绝对路径和 home 路径不依赖 agent 目录。
+    if (!value || /^(?:[a-z][a-z\d+.-]*:|~(?:[/\\]|$))/i.test(value) || path.isAbsolute(value)) {
+      return entry;
+    }
+    const resolved = path.resolve(sourceDir, value);
+    return record ? { ...record, source: resolved } : resolved;
+  });
+  fs.writeFileSync(
+    path.join(targetDir, "settings.json"),
+    JSON.stringify({ ...settings, packages }, null, 2),
+  );
+}
+
 /** 仅复用 pi 加载模型和供应商扩展所需的资源，不复制登录、历史或网关缓存。 */
 function prepareAgentDir(sourceDir: string, targetDir: string): void {
-  for (const name of ["settings.json", "models.json"]) {
-    const source = path.join(sourceDir, name);
-    if (fs.existsSync(source)) fs.copyFileSync(source, path.join(targetDir, name));
-  }
+  copyProbeSettings(sourceDir, targetDir);
+  const models = path.join(sourceDir, "models.json");
+  if (fs.existsSync(models)) fs.copyFileSync(models, path.join(targetDir, "models.json"));
   for (const name of ["npm", "git", "extensions"]) {
     const source = path.join(sourceDir, name);
     if (!fs.existsSync(source)) continue;

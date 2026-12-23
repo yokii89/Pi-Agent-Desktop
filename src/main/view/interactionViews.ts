@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { PiAgentEvent } from "../../shared/ipc";
-import { ControlError, fail, parseQuestionnaireReply, type QuestionnaireReply, type RemoteQuestion } from "../../shared/remote";
+import {
+  ControlError,
+  fail,
+  parseQuestionnaireReply,
+  type QuestionnaireReply,
+  type RemoteQuestion,
+} from "../../shared/remote";
 import type { ExtensionViewState, ViewEvent, ViewResult } from "../../shared/view";
-import { projectQuestionnaire, questionnaireValues, questionFingerprint } from "./questionnaire";
+import { projectQuestionnaire, questionFingerprint, questionnaireValues } from "./questionnaire";
 
 interface Entry {
   id: string;
@@ -53,18 +59,30 @@ export function observeQuestionTool(sessionId: string, event: PiAgentEvent): voi
 export function updateInteractionView(view: ExtensionViewState, send: Entry["send"]): void {
   const previous = entries.get(view.id);
   if (previous?.submitted) return;
-  if (!view.sessionId || !(view.placement === "modal" || (view.placement === "widget" && view.placementHint?.floating))) {
+  if (
+    !view.sessionId ||
+    !(view.placement === "modal" || (view.placement === "widget" && view.placementHint?.floating))
+  ) {
     removeInteractionView(view.id);
     return;
   }
   const active = calls.get(view.sessionId);
-  const projection = active && view.placement === "widget" && view.placementHint?.side === "aboveEditor"
-    ? projectQuestionnaire(view.root, view.actions) : null;
-  const verified = projection && active && [...active.values()].includes(projection.fingerprint) ? projection : null;
+  const projection =
+    active && view.placement === "widget" && view.placementHint?.side === "aboveEditor"
+      ? projectQuestionnaire(view.root, view.actions)
+      : null;
+  const verified =
+    projection && active && [...active.values()].includes(projection.fingerprint)
+      ? projection
+      : null;
   // Tab, review and local input updates change neither the question nor the mobile request.
   if (previous && previous.view === view && previous.fingerprint === verified?.fingerprint) return;
   entries.set(view.id, {
-    id: `view_${randomUUID()}`, sessionId: view.sessionId, view, send, ...verified,
+    id: `view_${randomUUID()}`,
+    sessionId: view.sessionId,
+    view,
+    send,
+    ...verified,
   });
   changed();
 }
@@ -100,15 +118,30 @@ export function acceptLocalViewEvent(viewId: string, event: ViewEvent): boolean 
 
 /** A desktop-only reminder never includes the extension title, controls or actions. */
 export function pendingInteractionViews(sessionId: string) {
-  return [...entries.values()].filter((entry) => entry.sessionId === sessionId && !entry.submitted)
-    .map(({ id, questions }) => questions
-      ? { id, kind: "questionnaire" as const, questions, title: questions[0].header, description: "" }
-      : { id, kind: "desktop" as const, title: "", description: "" });
+  return [...entries.values()]
+    .filter((entry) => entry.sessionId === sessionId && !entry.submitted)
+    .map(({ id, questions }) =>
+      questions
+        ? {
+            id,
+            kind: "questionnaire" as const,
+            questions,
+            title: questions[0].header,
+            description: "",
+          }
+        : { id, kind: "desktop" as const, title: "", description: "" },
+    );
 }
 
 /** The only remotely executable events are a complete validated submission and explicit dismissal. */
-export async function answerInteractionView(sessionId: string, id: string, raw: QuestionnaireReply): Promise<boolean> {
-  const entry = [...entries.values()].find((item) => item.sessionId === sessionId && item.id === id);
+export async function answerInteractionView(
+  sessionId: string,
+  id: string,
+  raw: QuestionnaireReply,
+): Promise<boolean> {
+  const entry = [...entries.values()].find(
+    (item) => item.sessionId === sessionId && item.id === id,
+  );
   if (!entry?.questions || entry.submitted) return false;
   const reply = parseQuestionnaireReply(raw, entry.questions);
   if ("cancelled" in reply) {
