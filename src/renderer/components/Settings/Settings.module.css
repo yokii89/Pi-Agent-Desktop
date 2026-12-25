@@ -649,15 +649,6 @@
   font-size: var(--font-size-sm);
 }
 
-.authKey {
-  margin-top: var(--spacing-xs);
-  color: var(--color-text-strong);
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-sm);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .authHint {
   margin: var(--spacing-sm) 0;
   color: var(--color-text-muted);
