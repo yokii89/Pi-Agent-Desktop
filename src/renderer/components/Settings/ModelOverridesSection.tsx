@@ -35,7 +35,6 @@ const COLLAPSED_ROWS = 10;
 interface ModelOverridesSectionProps {
   /** 未经过滤的全部行（排序已在 utils 内完成）。 */
   rows: ModelOverrideRow[];
-  loading: boolean;
   savingKey: string | null;
   onSave: (row: ModelOverrideRow, patch: PiModelOverridePatch) => Promise<void>;
 }
@@ -49,7 +48,6 @@ interface ModelOverridesSectionProps {
  */
 export const ModelOverridesSection = memo(function ModelOverridesSection({
   rows,
-  loading,
   savingKey,
   onSave,
 }: ModelOverridesSectionProps) {
@@ -70,6 +68,9 @@ export const ModelOverridesSection = memo(function ModelOverridesSection({
   const visible = useMemo(() => filterModelOverrideRows(rows, query, mode), [rows, query, mode]);
   const shown = expanded ? visible : visible.slice(0, COLLAPSED_ROWS);
 
+  // 空目录、加载中和失败都由上层的共享状态行提示，保留筛选和展开状态。
+  if (!rows.length) return null;
+
   const modes: { key: OverrideFilterMode; label: string }[] = [
     { key: "all", label: t("settings.models.overrides.filterAll") },
     { key: "modified", label: t("settings.models.overrides.filterModified") },
@@ -77,7 +78,7 @@ export const ModelOverridesSection = memo(function ModelOverridesSection({
   ];
 
   return (
-    <section className={styles.section}>
+    <section className={styles.ovSection}>
       <h2 className={styles.sectionTitle}>{t("settings.models.overrides.title")}</h2>
       <p className={styles.ovHint}>{t("settings.models.overrides.sectionHint")}</p>
 
@@ -114,33 +115,27 @@ export const ModelOverridesSection = memo(function ModelOverridesSection({
         />
       </div>
 
-      {rows.length > 0 ? (
-        <div className={styles.ovTbl}>
-          <div className={[styles.ovRow, styles.ovRowHead].join(" ")}>
-            <span>{t("settings.models.overrides.modelField")}</span>
-            <span>{t("settings.models.overrides.windowField")}</span>
-            <span>{t("settings.models.overrides.maxTokensField")}</span>
-            <span>{t("settings.models.overrides.inputField")}</span>
-            <span>{t("settings.models.overrides.thinkingField")}</span>
-          </div>
-          {shown.map((row) => (
-            <OverrideRow
-              key={`${row.provider}/${row.modelId}`}
-              row={row}
-              saving={savingKey === `${row.provider}/${row.modelId}`}
-              onSave={onSave}
-              t={t}
-            />
-          ))}
-          {shown.length === 0 && (
-            <p className={styles.ovEmpty}>{t("settings.models.overrides.noMatch")}</p>
-          )}
+      <div className={styles.ovTbl}>
+        <div className={[styles.ovRow, styles.ovRowHead].join(" ")}>
+          <span>{t("settings.models.overrides.modelField")}</span>
+          <span>{t("settings.models.overrides.windowField")}</span>
+          <span>{t("settings.models.overrides.maxTokensField")}</span>
+          <span>{t("settings.models.overrides.inputField")}</span>
+          <span>{t("settings.models.overrides.thinkingField")}</span>
         </div>
-      ) : (
-        <p className={styles.ovEmpty}>
-          {loading ? t("settings.models.loading") : t("settings.models.overrides.empty")}
-        </p>
-      )}
+        {shown.map((row) => (
+          <OverrideRow
+            key={`${row.provider}/${row.modelId}`}
+            row={row}
+            saving={savingKey === `${row.provider}/${row.modelId}`}
+            onSave={onSave}
+            t={t}
+          />
+        ))}
+        {shown.length === 0 && (
+          <p className={styles.ovEmpty}>{t("settings.models.overrides.noMatch")}</p>
+        )}
+      </div>
 
       {visible.length > COLLAPSED_ROWS && (
         <button

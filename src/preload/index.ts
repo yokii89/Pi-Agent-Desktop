@@ -369,6 +369,9 @@ contextBridge.exposeInMainWorld("pidesk", {
     auth: {
       /** 读取命名凭据列表（密钥掩码；同 provider 可多条）。 */
       list: (): Promise<IpcResult<PiAuthSnapshot>> => ipcRenderer.invoke(AUTH_IPC.list),
+      /** 用户主动查看单条已保存的 API Key。 */
+      revealApiKey: (id: string): Promise<IpcResult<string>> =>
+        ipcRenderer.invoke(AUTH_IPC.revealApiKey, { id }),
       /** 常见 API Key provider 选项。 */
       listApiKeyProviders: (): Promise<IpcResult<PiApiKeyProviderOption[]>> =>
         ipcRenderer.invoke(AUTH_IPC.listApiKeyProviders),

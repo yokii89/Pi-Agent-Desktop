@@ -649,10 +649,13 @@
   font-size: var(--font-size-sm);
 }
 
-.modelSelectHint {
-  flex-shrink: 0;
-  color: var(--color-text-muted);
+.authKey {
+  margin-top: var(--spacing-xs);
+  color: var(--color-text-strong);
+  font-family: var(--font-family-mono);
   font-size: var(--font-size-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .authHint {
@@ -864,6 +867,11 @@
 }
 
 /* ---------- 模型能力（docs/design/50：三列表 + 值即控件） ---------- */
+
+.ovSection {
+  border-top: 1px solid var(--color-border);
+  padding: var(--spacing-xs) 0 var(--spacing-sm);
+}
 
 .ovHint {
   margin: 0 0 var(--spacing-sm);

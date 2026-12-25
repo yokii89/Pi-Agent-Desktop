@@ -41,7 +41,7 @@ interface StoredCredential {
    */
   origin: "pidesk" | "pi";
   kind: "api_key" | "oauth" | "unknown";
-  /** 明文密钥，只存主进程侧文件（0600）。 */
+  /** 明文密钥由主进程保存（0600），不进入凭据快照。 */
   secret: string | null;
   baseUrl: string | null;
   api: string | null;
@@ -207,6 +207,30 @@ function describeAuthRecord(record: Record<string, unknown>): {
   };
 }
 
+function savedApiKey(credential: StoredCredential): string | null {
+  // New API 把用户填写的 Key 投影为 oauth.access；不能因此放开真正的 OAuth 登录。
+  if (credential.origin !== "pidesk") return null;
+  if (
+    credential.kind !== "api_key" &&
+    !(credential.kind === "oauth" && isGatewayProvider(credential.provider))
+  )
+    return null;
+  return typeof credential.secret === "string" && credential.secret.trim()
+    ? credential.secret
+    : null;
+}
+
+/** 只读指定的已保存凭据，不迁移、激活或回退到 auth.json 中的登录。 */
+export function revealCredentialApiKey(id: unknown): string {
+  const credential =
+    typeof id === "string" && id.trim()
+      ? readRegistry().credentials.find((item) => item.id === id)
+      : undefined;
+  const apiKey = credential && savedApiKey(credential);
+  if (!apiKey) throw new Error(t("settings.models.credential.apiKeyUnavailable"));
+  return apiKey;
+}
+
 /**
  * 映射为渲染层状态。`active` 只表示「全局当前激活」——
  * 即 settings.defaultProvider 指向的那一条，而不是各 provider 自己的候选指针。
@@ -232,6 +256,7 @@ function mapCredential(
     origin: stored.origin,
     kind,
     maskedCredential: sourceMissing ? null : secret ? maskSecret(secret) : null,
+    canRevealApiKey: savedApiKey(stored) !== null,
     baseUrl: stored.baseUrl,
     api: stored.api,
     preferredModel: stored.preferredModel,

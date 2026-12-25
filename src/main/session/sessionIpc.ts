@@ -1,5 +1,5 @@
 import path from "node:path";
-import { ipcMain } from "electron";
+import { type IpcMainInvokeEvent, ipcMain } from "electron";
 import { t } from "../../shared/i18n";
 import type {
   IpcResult,
@@ -45,6 +45,7 @@ import {
   reassertActiveCredential,
   removeCredential,
   resolveCredentialAuthForModelProbe,
+  revealCredentialApiKey,
   syncPreferredModelForActive,
   upsertCredential,
 } from "./piCredentials";
@@ -95,6 +96,18 @@ import { readSessionTranscript } from "./sessionTranscriptRead";
 const DEFAULT_THINKING_LEVEL: ThinkingLevelId = "medium";
 
 const QUEUE_INTENTS = new Set<string>(["steer", "followUp"]);
+
+function requireMainFrame(event: IpcMainInvokeEvent): void {
+  const window = getMainWindow();
+  if (
+    !window ||
+    window.isDestroyed() ||
+    event.sender !== window.webContents ||
+    event.senderFrame !== window.webContents.mainFrame
+  ) {
+    throw new Error("UNTRUSTED_SENDER");
+  }
+}
 
 function requireSessionId(raw: unknown): SessionId {
   if (typeof raw === "string" && raw.length > 0) return raw;
@@ -281,15 +294,7 @@ export function registerSessionIpc(): void {
     SESSION_IPC.compact,
     (event, req: { sessionId?: unknown }): Promise<IpcResult<null>> =>
       envelopeAsync(async () => {
-        const window = getMainWindow();
-        if (
-          !window ||
-          window.isDestroyed() ||
-          event.sender !== window.webContents ||
-          event.senderFrame !== window.webContents.mainFrame
-        ) {
-          throw new Error("UNTRUSTED_SENDER");
-        }
+        requireMainFrame(event);
         const sessionId = requireSessionId(req?.sessionId);
         assertNoModeTransition(sessionId);
         await compactSession(sessionId);
@@ -570,18 +575,19 @@ export function registerSessionIpc(): void {
   ipcMain.handle(AUTH_IPC.list, (): IpcResult<PiAuthSnapshot> => envelope(() => listCredentials()));
 
   ipcMain.handle(
+    AUTH_IPC.revealApiKey,
+    (event, req: { id?: unknown }): IpcResult<string> =>
+      envelope(() => {
+        requireMainFrame(event);
+        return revealCredentialApiKey(req?.id);
+      }),
+  );
+
+  ipcMain.handle(
     AUTH_IPC.getModels,
     (event, req: PiCredentialModelsRequest): Promise<IpcResult<PiModelOption[]>> =>
       envelopeAsync(async () => {
-        const window = getMainWindow();
-        if (
-          !window ||
-          window.isDestroyed() ||
-          event.sender !== window.webContents ||
-          event.senderFrame !== window.webContents.mainFrame
-        ) {
-          throw new Error("UNTRUSTED_SENDER");
-        }
+        requireMainFrame(event);
         const credential = resolveCredentialAuthForModelProbe(req);
         try {
           return await fetchModelsForCredential(credential);

@@ -1,4 +1,4 @@
-import { Lightning, PencilSimple, Trash } from "@phosphor-icons/react";
+import { ArrowClockwise } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   PiApiKeyProviderOption,
@@ -12,7 +12,6 @@ import type {
 } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
 import { authService } from "../../services/authService";
-import { fsService } from "../../services/fsService";
 import { modelOverridesService } from "../../services/modelOverridesService";
 import { sessionService } from "../../services/sessionService";
 import { useSessionMeta } from "../../stores/sessionStore";
@@ -28,9 +27,11 @@ import { ModelPicker } from "../ModelPicker/ModelPicker";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { GlideChevron } from "../ui/GlideChevron";
+import { IconButton } from "../ui/IconButton";
 import { Popover } from "../ui/Popover";
 import { CredentialDialog } from "./CredentialDialog";
 import { ModelOverridesSection } from "./ModelOverridesSection";
+import { SavedCredentialsSection } from "./SavedCredentialsSection";
 import { SettingRow, SettingsSection } from "./SettingRow";
 import styles from "./Settings.module.css";
 
@@ -46,7 +47,7 @@ export function ModelsPanel() {
   const [auth, setAuth] = useState<PiAuthSnapshot | null>(null);
   const [apiKeyProviders, setApiKeyProviders] = useState<PiApiKeyProviderOption[]>([]);
   const [models, setModels] = useState<PiModelOption[]>([]);
-  const [loadingModels, setLoadingModels] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(true);
   const [modelHint, setModelHint] = useState("");
   const [applying, setApplying] = useState(false);
   const selectedKey = modelKey(modelProvider, modelId);
@@ -61,6 +62,7 @@ export function ModelsPanel() {
   const [savingOverrideKey, setSavingOverrideKey] = useState<string | null>(null);
 
   const activeProviderId = auth?.activeProvider ?? null;
+  const activeCredentialId = auth?.activeCredentialId ?? null;
 
   /** provider id → 是否网关类：静态表说了算，注册表里的历史凭据按有无 baseUrl 兜底。 */
   const providerGatewayMap = useMemo(() => {
@@ -76,28 +78,36 @@ export function ModelsPanel() {
 
   const catalogSeq = useRef(0);
   const refreshModelsForActive = useCallback(
-    async (force = true): Promise<void> => {
+    async (force = true, updatedAuth?: PiAuthSnapshot | null): Promise<void> => {
       const seq = ++catalogSeq.current;
-      if (force) setLoadingModels(true);
+      if (force) {
+        setLoadingModels(true);
+        setModelHint("");
+        // 同一厂商换 Key 也可能切换模型分组，旧目录不能再供选择或编辑。
+        setModels([]);
+      }
       try {
-        const snapshot = await authService.list();
+        const snapshot = updatedAuth ?? (await authService.list());
         if (seq !== catalogSeq.current) return;
         if (!snapshot) {
           setModels([]);
           return;
         }
         setAuth(snapshot);
-        const list = await sessionService.getModels({ force });
+        // 默认模型与能力表消费同一份目录。覆盖保存后已有新快照，只需后台对账生效值。
+        const [list, savedOverrides] = await Promise.all([
+          sessionService.getModels({ force }),
+          force ? modelOverridesService.get().catch(() => null) : null,
+        ]);
         if (seq !== catalogSeq.current) return;
         const active = snapshot.activeProvider;
         const filtered = active ? list.filter((model) => model.provider === active) : list;
+        if (savedOverrides) setOverrides(savedOverrides);
         setModels(filtered);
         setModelHint("");
         void refreshModelState({ catalog: filtered });
       } catch (error) {
         if (seq !== catalogSeq.current) return;
-        // 写入覆盖后的后台刷新失败时保留旧表。
-        if (force) setModels([]);
         setModelHint(error instanceof Error ? error.message : "");
       } finally {
         if (seq === catalogSeq.current) setLoadingModels(false);
@@ -109,10 +119,6 @@ export function ModelsPanel() {
   useEffect(() => {
     void authService.listApiKeyProviders().then(setApiKeyProviders);
     void refreshModelsForActive();
-    void modelOverridesService
-      .get()
-      .then(setOverrides)
-      .catch(() => {});
     return () => {
       catalogSeq.current += 1;
     };
@@ -124,6 +130,19 @@ export function ModelsPanel() {
       try {
         const key = `${model.provider}/${model.modelId}`;
         const next = await sessionService.setModel(model.provider, model.modelId);
+        // 主进程已回写偏好模型；下拉不再重读凭据，编辑表单也不能沿用旧偏好。
+        setAuth((current) => {
+          if (!current || !activeCredentialId || current.activeCredentialId !== activeCredentialId)
+            return current;
+          return {
+            ...current,
+            providers: current.providers.map((credential) =>
+              credential.id === activeCredentialId
+                ? { ...credential, preferredModel: model.modelId }
+                : credential,
+            ),
+          };
+        });
         await refreshModelState({ catalog: models });
         if (processAlive && next.sessionApplied === false) {
           showToast(t("settings.models.applied.deferred", { key }));
@@ -138,17 +157,15 @@ export function ModelsPanel() {
         setApplying(false);
       }
     },
-    [models, processAlive, refreshModelState, showToast, t],
+    [activeCredentialId, models, processAlive, refreshModelState, showToast, t],
   );
 
-  const activateCredential = async (credentialId: string, name: string): Promise<void> => {
+  const activateCredential = async ({ id, name }: PiAuthProviderStatus): Promise<void> => {
     try {
-      const snapshot = await authService.setActive(credentialId);
-      if (snapshot) setAuth(snapshot);
-      setModels([]);
-      void refreshModelsForActive();
+      const snapshot = await authService.setActive(id);
+      void refreshModelsForActive(true, snapshot);
       await refreshModelState({ catalog: [] });
-      const activated = snapshot?.providers.find((p) => p.id === credentialId);
+      const activated = snapshot?.providers.find((p) => p.id === id);
       // 无偏好模型时（尤其是跨厂商）提示用户选一次，避免会话仍挂在旧模型上
       if (activated && !activated.preferredModel) {
         showToast(t("settings.models.credential.activatedNeedModel", { name }));
@@ -170,7 +187,6 @@ export function ModelsPanel() {
     setRemoving(true);
     try {
       const snapshot = await authService.remove(credential.id);
-      if (snapshot) setAuth(snapshot);
       if (dialogCredential?.id === credential.id) setDialogOpen(false);
       setPendingRemove(null);
       showToast(
@@ -182,7 +198,7 @@ export function ModelsPanel() {
         ),
       );
       // 顶上了新的激活项时模型列表要跟着变
-      void refreshModelsForActive();
+      void refreshModelsForActive(true, snapshot);
     } catch (err) {
       showToast(err instanceof Error ? err.message : t("settings.models.credential.removeFailed"));
     } finally {
@@ -218,14 +234,13 @@ export function ModelsPanel() {
     setDialogSaving(true);
     try {
       const snapshot = await authService.upsert(req);
-      if (snapshot) setAuth(snapshot);
       setDialogOpen(false);
       showToast(
         req.id
           ? t("settings.models.credential.updated", { name: req.name })
           : t("settings.models.credential.added", { name: req.name }),
       );
-      void refreshModelsForActive();
+      void refreshModelsForActive(true, snapshot);
     } catch (err) {
       showToast(err instanceof Error ? err.message : t("settings.models.credential.saveFailed"));
     } finally {
@@ -265,8 +280,6 @@ export function ModelsPanel() {
         // 生效值来自 pi（主进程已重载存活会话）；存活路径极快，后台静默刷新。
         // 不能 await：无存活会话时 getModels 会短连 pi（实测 ~1s），会拖到浮层关闭之后。
         void refreshModelsForActive(false);
-        // 存活会话以 pi 的 get_state 为准（可能 clamp 当前档位）
-        void refreshModelState();
       } catch (error) {
         showToast(
           error instanceof Error && error.message
@@ -277,9 +290,12 @@ export function ModelsPanel() {
         setSavingOverrideKey(null);
       }
     },
-    [t, refreshModelsForActive, showToast, refreshModelState],
+    [t, refreshModelsForActive, showToast],
   );
 
+  const catalogStatus = loadingModels
+    ? t("settings.models.loading")
+    : modelHint || (!models.length ? t("settings.models.empty") : "");
   const selected = models.find(
     (model) => model.provider === modelProvider && model.modelId === modelId,
   );
@@ -292,174 +308,13 @@ export function ModelsPanel() {
     <div className={styles.panel}>
       <h2 className={styles.panelTitle}>{t("settings.section.models")}</h2>
 
-      <SettingsSection title={t("settings.models.defaultModel")}>
-        <SettingRow
-          label={t("settings.models.defaultModel")}
-          description={
-            processAlive
-              ? t("settings.models.defaultModel.descriptionActive")
-              : t("settings.models.defaultModel.descriptionIdle")
-          }
-          control={
-            <Popover
-              direction="bottom"
-              align="right"
-              trigger={({ onClick, open }) => (
-                <button
-                  type="button"
-                  className={styles.modelSelectBtn}
-                  disabled={applying}
-                  onClick={() => {
-                    if (!open) void refreshModelsForActive();
-                    onClick();
-                  }}
-                >
-                  {activeProviderId && <AiProviderLogo providerId={activeProviderId} size={16} />}
-                  <span className={styles.modelSelectText}>{modelTriggerLabel}</span>
-                  {loadingModels ? (
-                    <span className={styles.modelSelectHint}>
-                      {t("settings.models.refreshing")}
-                    </span>
-                  ) : (
-                    <GlideChevron size={14} />
-                  )}
-                </button>
-              )}
-            >
-              {(close) => (
-                <ModelPicker
-                  models={models}
-                  selectedIdentity={modelIdentity(modelProvider, modelId)}
-                  close={close}
-                  empty={
-                    loadingModels
-                      ? t("settings.models.loading")
-                      : modelHint || t("settings.models.empty")
-                  }
-                  onSelect={applyModel}
-                />
-              )}
-            </Popover>
-          }
-        />
-        {modelHint && (
-          <p className={styles.modelEmpty} role="status" data-selectable-text>
-            {modelHint}
-          </p>
-        )}
-      </SettingsSection>
-
-      <SettingsSection title={t("settings.models.group.credentials")}>
-        <div className={styles.authSectionBar}>
-          <p className={styles.authHint}>
-            {t("settings.models.credentials.hintBefore")} <code>~/.pi/agent/auth.json</code>
-            {t("settings.models.credentials.hintAfter")}
-          </p>
-          <Button onClick={openCreateForm}>{t("settings.models.credential.create")}</Button>
-        </div>
-
-        {auth && auth.providers.length > 0 ? (
-          <div className={styles.authList}>
-            {auth.providers.map((credential) => (
-              <div
-                key={credential.id}
-                className={[styles.authRow, credential.active ? styles.authRowActive : ""]
-                  .join(" ")
-                  .trim()}
-              >
-                <AiProviderLogo providerId={credential.provider} size={22} />
-                <div className={styles.authRowMain}>
-                  <div className={styles.authIdLine}>
-                    <span className={styles.authId}>{credential.name}</span>
-                    {credential.active && (
-                      <span className={styles.authActiveBadge}>
-                        {t("settings.models.credential.activeBadge")}
-                      </span>
-                    )}
-                    {credential.origin === "pi" && (
-                      <span className={styles.authOriginBadge}>
-                        {t("settings.models.credential.originPiBadge")}
-                      </span>
-                    )}
-                    {credential.sourceMissing && (
-                      <span className={styles.authMissingBadge}>
-                        {t("settings.models.credential.sourceMissingBadge")}
-                      </span>
-                    )}
-                    {credential.expired && (
-                      <span className={styles.authExpiredBadge}>
-                        {t("settings.models.credential.expired")}
-                      </span>
-                    )}
-                  </div>
-                  <span className={styles.authMeta}>
-                    {credential.provider}
-                    {credential.kind === "api_key"
-                      ? " · API Key"
-                      : credential.kind === "oauth"
-                        ? " · OAuth"
-                        : ""}
-                    {credential.maskedCredential ? ` · ${credential.maskedCredential}` : ""}
-                    {credential.baseUrl ? ` · ${credential.baseUrl}` : ""}
-                    {credential.api ? ` · ${credential.api}` : ""}
-                    {credential.preferredModel
-                      ? ` · ${t("settings.models.credential.preferred", {
-                          model: credential.preferredModel,
-                        })}`
-                      : ""}
-                  </span>
-                </div>
-                <div className={styles.authActions}>
-                  {!credential.active && (
-                    <Button
-                      className={styles.authIconBtn}
-                      disabled={credential.sourceMissing}
-                      title={t("settings.models.credential.activate")}
-                      aria-label={t("settings.models.credential.activate")}
-                      onClick={() => void activateCredential(credential.id, credential.name)}
-                    >
-                      <Lightning size={16} weight="regular" />
-                    </Button>
-                  )}
-                  {credential.origin !== "pi" && (
-                    <Button
-                      className={styles.authIconBtn}
-                      title={t("settings.models.credential.edit")}
-                      aria-label={t("settings.models.credential.edit")}
-                      onClick={() => openEditForm(credential)}
-                    >
-                      <PencilSimple size={16} weight="regular" />
-                    </Button>
-                  )}
-                  <Button
-                    className={styles.authIconBtn}
-                    variant="danger"
-                    title={t("common.remove")}
-                    aria-label={t("common.remove")}
-                    onClick={() => setPendingRemove(credential)}
-                  >
-                    <Trash size={16} weight="regular" />
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className={styles.modelEmpty}>{t("settings.models.credential.empty")}</p>
-        )}
-
-        {auth?.file && (
-          <p className={styles.authFilePath}>
-            {t("settings.models.credential.registry", { path: auth.file })}
-            <Button
-              className={styles.authOpenBtn}
-              onClick={() => void fsService.openPath(auth.file)}
-            >
-              {t("common.open")}
-            </Button>
-          </p>
-        )}
-      </SettingsSection>
+      <SavedCredentialsSection
+        auth={auth}
+        onCreate={openCreateForm}
+        onActivate={activateCredential}
+        onEdit={openEditForm}
+        onRemove={setPendingRemove}
+      />
 
       {auth && auth.importable.length > 0 && (
         <SettingsSection title={t("settings.models.inherit.title")}>
@@ -501,12 +356,64 @@ export function ModelsPanel() {
         </SettingsSection>
       )}
 
-      <ModelOverridesSection
-        rows={overrideRows}
-        loading={loadingModels}
-        savingKey={savingOverrideKey}
-        onSave={saveOverride}
-      />
+      <SettingsSection>
+        <SettingRow
+          label={t("settings.models.defaultModel")}
+          description={
+            processAlive
+              ? t("settings.models.defaultModel.descriptionActive")
+              : t("settings.models.defaultModel.descriptionIdle")
+          }
+          control={
+            <div className={styles.controlWithBadge}>
+              <Popover
+                direction="bottom"
+                align="right"
+                trigger={({ onClick, open }) => (
+                  <button
+                    type="button"
+                    className={styles.modelSelectBtn}
+                    disabled={applying || loadingModels || !models.length}
+                    aria-expanded={open}
+                    aria-haspopup="listbox"
+                    onClick={onClick}
+                  >
+                    {activeProviderId && <AiProviderLogo providerId={activeProviderId} size={16} />}
+                    <span className={styles.modelSelectText}>{modelTriggerLabel}</span>
+                    <GlideChevron size={14} />
+                  </button>
+                )}
+              >
+                {(close) => (
+                  <ModelPicker
+                    models={models}
+                    selectedIdentity={modelIdentity(modelProvider, modelId)}
+                    close={close}
+                    onSelect={applyModel}
+                  />
+                )}
+              </Popover>
+              <IconButton
+                title={t("settings.models.refresh")}
+                disabled={loadingModels || applying || savingOverrideKey !== null}
+                onClick={() => void refreshModelsForActive()}
+              >
+                <ArrowClockwise size={16} weight="regular" />
+              </IconButton>
+            </div>
+          }
+        />
+        {catalogStatus && (
+          <p className={styles.modelEmpty} role="status" data-selectable-text>
+            {catalogStatus}
+          </p>
+        )}
+        <ModelOverridesSection
+          rows={overrideRows}
+          savingKey={savingOverrideKey}
+          onSave={saveOverride}
+        />
+      </SettingsSection>
 
       <CredentialDialog
         open={dialogOpen}

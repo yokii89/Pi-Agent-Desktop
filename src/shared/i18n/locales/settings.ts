@@ -1421,29 +1421,31 @@ export const settingsMessages = defineMessages({
     "en-US": "Default model",
   },
   "settings.models.defaultModel.descriptionActive": {
-    "zh-CN": "打开下拉时刷新激活凭据的可用模型；选择后立即对当前会话生效并写入 pi 配置。",
-    "en-US":
-      "Opening the menu refreshes models for the active credential. Choosing one applies to the current session and saves to pi config.",
+    "zh-CN": "选择后立即切换当前会话的模型，并保存为默认模型。",
+    "en-US": "Your selection applies to the current session and is saved as the default.",
   },
   "settings.models.defaultModel.descriptionIdle": {
-    "zh-CN": "打开下拉时刷新激活凭据的可用模型；选择后写入 pi 的 defaultProvider / defaultModel。",
+    "zh-CN": "从激活凭据的可用模型中选择新会话的默认模型。",
     "en-US":
-      "Opening the menu refreshes models for the active credential. Choosing one saves pi's defaultProvider / defaultModel.",
+      "Choose a default for new sessions from the models available to the active credential.",
   },
   "settings.models.selectModel": {
     "zh-CN": "选择模型",
     "en-US": "Select model",
   },
   "settings.models.loading": {
-    "zh-CN": "正在探测可用模型…",
-    "en-US": "Probing available models…",
+    "zh-CN": "正在加载可用模型和模型能力…",
+    "en-US": "Loading available models and their capabilities…",
   },
   "settings.models.empty": {
     "zh-CN": "暂无可用模型，请检查激活凭据",
     "en-US": "No models available. Check the active credential",
   },
   "settings.models.current": { "zh-CN": "当前", "en-US": "Current" },
-  "settings.models.refreshing": { "zh-CN": "刷新中…", "en-US": "Refreshing…" },
+  "settings.models.refresh": {
+    "zh-CN": "刷新可用模型和模型能力",
+    "en-US": "Refresh available models and their capabilities",
+  },
   "settings.models.applied.deferred": {
     "zh-CN": "已保存默认模型：{key}（当前会话未加载，新会话生效）",
     "en-US":
@@ -1462,8 +1464,8 @@ export const settingsMessages = defineMessages({
     "en-US": "Failed to switch model",
   },
   "settings.models.group.credentials": {
-    "zh-CN": "凭据",
-    "en-US": "Credentials",
+    "zh-CN": "已保存的凭据",
+    "en-US": "Saved credentials",
   },
   "settings.models.credentials.hintBefore": {
     "zh-CN": "同一厂商可添加多份命名凭据（如公司 / 个人），激活后密钥写入",
@@ -1655,6 +1657,14 @@ export const settingsMessages = defineMessages({
     "zh-CN": "必填",
     "en-US": "required",
   },
+  "settings.models.credential.apiKeyKeep": {
+    "zh-CN": "{mask}（留空保留原密钥）",
+    "en-US": "{mask} (leave blank to keep the saved key)",
+  },
+  "settings.models.credential.apiKeyUnavailable": {
+    "zh-CN": "无法查看这份凭据的 API Key。",
+    "en-US": "The API key for this credential is unavailable.",
+  },
   "settings.models.credential.apiKeyReveal": {
     "zh-CN": "显示密钥",
     "en-US": "Show key",
@@ -1746,10 +1756,6 @@ export const settingsMessages = defineMessages({
   "settings.models.overrides.collapse": {
     "zh-CN": "收起",
     "en-US": "Collapse",
-  },
-  "settings.models.overrides.empty": {
-    "zh-CN": "暂无可用模型，请检查激活凭据",
-    "en-US": "No models available. Check the active credential",
   },
   "settings.models.overrides.noMatch": {
     "zh-CN": "没有匹配的模型",

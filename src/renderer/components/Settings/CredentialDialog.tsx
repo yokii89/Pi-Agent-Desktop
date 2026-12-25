@@ -1,5 +1,5 @@
 import { Eye, EyeSlash, X } from "@phosphor-icons/react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import type {
   PiApiKeyProviderOption,
   PiAuthProviderStatus,
@@ -14,6 +14,7 @@ import { Modal } from "../ui/Modal";
 import { Select } from "../ui/Select";
 import styles from "./CredentialDialog.module.css";
 import { CredentialModelField } from "./CredentialModelField";
+import { useSavedApiKey } from "./useSavedApiKey";
 
 interface CredentialDialogProps {
   open: boolean;
@@ -77,23 +78,34 @@ export function CredentialDialog({
   const [name, setName] = useState("");
   const [provider, setProvider] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [revealKey, setRevealKey] = useState(false);
+  const [showDraftKey, setShowDraftKey] = useState(false);
+  const { visible, toggle, hide } = useSavedApiKey();
+  const keyVisible = showDraftKey || visible !== null;
   const [baseUrl, setBaseUrl] = useState("");
   const [apiType, setApiType] = useState("openai-completions");
   const [preferredModel, setPreferredModel] = useState("");
   const [errors, setErrors] = useState<FieldErrors>({});
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    hide();
+    setApiKey("");
+    setShowDraftKey(false);
     if (!open) return;
     setName(credential?.name ?? "");
     setProvider(credential?.provider ?? providers[0]?.id ?? "anthropic");
-    setApiKey("");
-    setRevealKey(false);
     setBaseUrl(credential?.baseUrl ?? "");
     setApiType(credential?.api === "openai-responses" ? "openai-responses" : "openai-completions");
     setPreferredModel(credential?.preferredModel ?? "");
     setErrors({});
-  }, [open, credential, providers]);
+  }, [open, credential, providers, hide]);
+
+  const toggleKey = (): void => {
+    if (!apiKey && !showDraftKey && credential?.canRevealApiKey) {
+      void toggle(credential);
+    } else {
+      setShowDraftKey((current) => !current);
+    }
+  };
 
   const isGateway = gatewayByProvider.get(provider) === true;
 
@@ -123,6 +135,7 @@ export function CredentialDialog({
     }
   };
 
+  // 查看旧密钥不是重新输入：保存及换址探测仍按「未填新密钥」处理。
   const draft = useMemo<PiCredentialModelsRequest>(
     () => ({
       id: credential?.id ?? null,
@@ -205,7 +218,7 @@ export function CredentialDialog({
               <AiProviderLogo providerId={credential.provider} size={16} />
               <span className={styles.mono}>{credential.provider}</span>
               <span className={styles.fixedKind}>
-                {credential.kind === "oauth" ? "OAuth" : "API Key"}
+                {credential.kind === "oauth" && !credential.canRevealApiKey ? "OAuth" : "API Key"}
               </span>
             </span>
           )}
@@ -221,26 +234,41 @@ export function CredentialDialog({
             <input
               id="credential-key"
               className={[styles.input, styles.keyInput].join(" ")}
-              type={revealKey ? "text" : "password"}
+              type={keyVisible ? "text" : "password"}
               autoComplete="off"
-              placeholder={t("settings.models.credential.apiKeyPlaceholder")}
-              value={apiKey}
+              spellCheck={false}
+              placeholder={
+                credential?.canRevealApiKey && credential.maskedCredential
+                  ? t("settings.models.credential.apiKeyKeep", {
+                      mask: credential.maskedCredential,
+                    })
+                  : t("settings.models.credential.apiKeyPlaceholder")
+              }
+              value={visible?.value ?? apiKey}
               disabled={busy}
               onChange={(event) => {
-                setApiKey(event.target.value);
+                const next = event.target.value;
+                if (visible) {
+                  if (next.trim() === visible.value) return;
+                  hide();
+                  setShowDraftKey(true);
+                }
+                setApiKey(next);
                 setErrors((current) => ({ ...current, apiKey: undefined }));
               }}
             />
             <IconButton
               className={styles.keyToggle}
               title={
-                revealKey
+                keyVisible
                   ? t("settings.models.credential.apiKeyHide")
                   : t("settings.models.credential.apiKeyReveal")
               }
-              onClick={() => setRevealKey((current) => !current)}
+              aria-pressed={keyVisible}
+              disabled={busy && !keyVisible}
+              onClick={toggleKey}
             >
-              {revealKey ? (
+              {keyVisible ? (
                 <EyeSlash size={16} weight="regular" />
               ) : (
                 <Eye size={16} weight="regular" />

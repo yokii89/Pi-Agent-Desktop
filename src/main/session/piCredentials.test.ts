@@ -9,7 +9,10 @@ vi.mock("electron", () => ({ app: { getPath: () => bag.userData } }));
 
 import {
   activateCredential,
+  listCredentials,
+  removeCredential,
   resolveCredentialAuthForModelProbe,
+  revealCredentialApiKey,
   upsertCredential,
 } from "./piCredentials";
 
@@ -31,6 +34,89 @@ afterEach(() => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe("revealCredentialApiKey", () => {
+  it("快照只带掩码，按 id 查看非激活凭据不改写文件或切换密钥", () => {
+    const first = upsertCredential({ name: "工作", provider: "openai", apiKey: "work-test-1111" });
+    const snapshot = upsertCredential({
+      name: "个人",
+      provider: "openai",
+      apiKey: "home-test-2222",
+    });
+    const [work, home] = snapshot.providers;
+    expect(snapshot.activeCredentialId).toBe(first.activeCredentialId);
+    expect(home).toMatchObject({
+      active: false,
+      canRevealApiKey: true,
+      maskedCredential: "home...2222",
+    });
+    expect(JSON.stringify(snapshot)).not.toContain("home-test-2222");
+    expect(JSON.stringify(listCredentials())).not.toContain("work-test-1111");
+    const auth = path.join(root, "agent", "auth.json");
+    const registry = path.join(bag.userData, "credentials.json");
+    const before = [auth, registry].map((file) => fs.readFileSync(file, "utf8"));
+    expect(revealCredentialApiKey(home.id)).toBe("home-test-2222");
+    expect(revealCredentialApiKey(work.id)).toBe("work-test-1111");
+    expect([auth, registry].map((file) => fs.readFileSync(file, "utf8"))).toEqual(before);
+    removeCredential(home.id);
+    expect(() => revealCredentialApiKey(home.id)).toThrow();
+  });
+
+  it("可查看本机保存的 New API 密钥，不能把查看当作显式输入带到新网关", () => {
+    const {
+      providers: [gateway],
+    } = upsertCredential({
+      name: "网关",
+      provider: "newapi",
+      apiKey: "gateway-test-1111",
+      baseUrl: "https://old.example",
+    });
+    expect(gateway).toMatchObject({ kind: "oauth", canRevealApiKey: true });
+    expect(revealCredentialApiKey(gateway.id)).toBe("gateway-test-1111");
+    expect(() =>
+      resolveCredentialAuthForModelProbe({
+        id: gateway.id,
+        provider: gateway.provider,
+        apiKey: null,
+        baseUrl: "https://new.example",
+      }),
+    ).toThrow();
+  });
+
+  it("拒绝非法 id、继承的 pi 登录和普通 OAuth，既不迁移也不回退到当前激活项", () => {
+    fs.writeFileSync(
+      path.join(root, "agent", "auth.json"),
+      JSON.stringify({
+        openai: { type: "api_key", key: "inherited-test-key" },
+        newapi: { type: "oauth", access: "inherited-gateway-key" },
+      }),
+    );
+    for (const id of [null, {}, "", "openai"]) expect(() => revealCredentialApiKey(id)).toThrow();
+    const registry = path.join(bag.userData, "credentials.json");
+    expect(fs.existsSync(registry)).toBe(false);
+    const snapshot = listCredentials();
+    expect(snapshot.providers).toHaveLength(2);
+    for (const credential of snapshot.providers) {
+      expect(credential.canRevealApiKey).toBe(false);
+      expect(() => revealCredentialApiKey(credential.id)).toThrow();
+    }
+    fs.writeFileSync(
+      registry,
+      JSON.stringify({
+        credentials: [
+          {
+            id: "legacy",
+            provider: "openai-codex",
+            origin: "pidesk",
+            kind: "oauth",
+            secret: "fake-token",
+          },
+        ],
+      }),
+    );
+    expect(() => revealCredentialApiKey("legacy")).toThrow();
+  });
 });
 
 describe("resolveCredentialAuthForModelProbe", () => {

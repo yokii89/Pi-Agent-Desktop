@@ -822,7 +822,7 @@ export interface PiModelOverrideSetResult {
 export type PiAuthKind = "api_key" | "oauth" | "unknown";
 
 /**
- * 单条命名凭据（密钥只回传掩码，永不出渲染层明文）。
+ * 单条命名凭据（快照只含掩码，查看已保存的 API Key 需单独按 id 请求）。
  * 同一 provider 可有多条（如公司/个人两把 DeepSeek key），激活时写入 auth.json 标准键。
  */
 export interface PiAuthProviderStatus {
@@ -840,6 +840,8 @@ export interface PiAuthProviderStatus {
   kind: PiAuthKind;
   /** 掩码凭据；无凭据为 null。 */
   maskedCredential: string | null;
+  /** 仅 PiDesk 本机保存的 API Key 可按需查看，含以 OAuth 格式投影的网关密钥。 */
+  canRevealApiKey: boolean;
   baseUrl: string | null;
   /** 网关协议（目前仅 newapi：openai-completions | openai-responses）。 */
   api: string | null;
@@ -919,6 +921,8 @@ export type PiCredentialModelsRequest = Pick<
 export const AUTH_IPC = {
   /** 读取 auth.json 中已配置的 provider 列表（掩码）。 */
   list: "pidesk:pi:authList",
+  /** 仅主窗口按凭据 id 单条查看本机保存的 API Key。 */
+  revealApiKey: "pidesk:pi:authRevealApiKey",
   /** 新增 / 更新某 provider 凭据。 */
   upsert: "pidesk:pi:authUpsert",
   /** 移除某 provider 凭据。 */

@@ -8,11 +8,17 @@ import type {
 import { unwrap } from "./ipc";
 import { pideskApi } from "./pideskApi";
 
-/** 命名凭据（同 provider 可多条）：读写走主进程，渲染层只见掩码。 */
+/** 命名凭据（同 provider 可多条）：读写走主进程，列表始终只含掩码。 */
 export const authService = {
   list(): Promise<PiAuthSnapshot | null> {
     const api = pideskApi();
     return api ? unwrap(api.pi.auth.list()).catch(() => null) : Promise.resolve(null);
+  },
+  /** 仅供用户主动查看，不缓存或并入列表快照。 */
+  revealApiKey(id: string): Promise<string> {
+    const api = pideskApi();
+    if (!api) return Promise.reject(new Error("preload 未就绪"));
+    return unwrap(api.pi.auth.revealApiKey(id));
   },
   listApiKeyProviders(): Promise<PiApiKeyProviderOption[]> {
     const api = pideskApi();

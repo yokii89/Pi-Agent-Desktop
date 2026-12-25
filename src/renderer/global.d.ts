@@ -244,6 +244,8 @@ export interface PideskGlobalApi {
     };
     auth: {
       list(): Promise<IpcResult<PiAuthSnapshot>>;
+      /** 用户主动查看单条已保存的 API Key。 */
+      revealApiKey(id: string): Promise<IpcResult<string>>;
       listApiKeyProviders(): Promise<IpcResult<PiApiKeyProviderOption[]>>;
       /** 拉取当前正在配置的凭据的模型列表（不改激活项）。 */
       getModels(req: PiCredentialModelsRequest): Promise<IpcResult<PiModelOption[]>>;
