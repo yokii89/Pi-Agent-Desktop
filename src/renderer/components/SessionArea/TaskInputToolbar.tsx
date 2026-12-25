@@ -252,8 +252,7 @@ function AccessModeChip({ running }: { running: boolean }) {
     {
       key: "full",
       title: t("session.access.full"),
-      desc:
-        accessModeSelection === "unresolved" ? "" : t("session.access.fullDesc"),
+      desc: accessModeSelection === "unresolved" ? "" : t("session.access.fullDesc"),
       icon: <ShieldCheck size={18} weight="regular" />,
       active: accessModeSelection === "confirmed-full",
       onSelect: accessModeSelection === "confirmed-extension" ? selectFull : undefined,
@@ -363,6 +362,8 @@ function ThinkingChip({
     <Popover
       direction="top"
       align="right"
+      // 输入栏独立停靠，侧栏调宽引起的正文换行和自动跟底不会滚走触发器。
+      closeOnScroll={false}
       trigger={({ onClick, open }) => (
         <button
           type="button"

@@ -57,8 +57,8 @@ interface PopoverProps {
  * **面板 portal 到 body、用 fixed 定位**：侧栏 `.nav` 与折叠容器都是 `overflow: hidden`
  * 的裁剪容器，面板留在原地会被裁掉——表现是"菜单看得见、点不到"，点击还会穿透到下层条目。
  * 坐标在首帧前（useLayoutEffect）按触发器矩形算好，方向放不下就翻到另一侧，再夹进视口。
- * 代价是面板不再随容器滚动，因此打开期间外部滚动一律收起（滚动后锚点已经错位）；
- * 面板自身（菜单列表）的内部滚动除外。
+ * 打开期间随锚点所在容器的尺寸变化重新定位；外部滚动默认收起，面板内部滚动除外。
+ * 独立停靠、不会被正文滚走的触发器可用 `closeOnScroll={false}` 保持展开。
  *
  * **开合走浮层定帧时间轴**（docs/design/51，帧率见 GLIDE_MOTION.fps）：弹出/收起与箭头翻转、按压回弹共用
  * cubic-bezier(0.23, 1, 0.32, 1)。收起要先演动画再卸载，所以 `open`（逻辑开合）与
@@ -258,16 +258,19 @@ export function Popover({
 
     place();
     overlay.enter();
-    // 模型列表等异步灌入会改变面板高度：不重算的话 fixed 坐标仍是「打开瞬间」的小面板
+    // 异步内容会改变面板尺寸；侧栏调宽时，居中的输入栏可能只平移、不变宽，
+    // 因此还要观察触发器的布局祖先，在同一帧绘制前按实际锚点重新定位。
     const observer = new ResizeObserver(place);
     observer.observe(panel);
-    if (!closeOnScroll && root.parentElement) observer.observe(root.parentElement);
-    if (!closeOnScroll) window.addEventListener("resize", place);
+    for (let el: HTMLElement | null = root; el; el = el.parentElement) {
+      observer.observe(el);
+    }
+    window.addEventListener("resize", place);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [open, mounted, align, direction, overlay, matchTriggerWidth, closeOnScroll]);
+  }, [open, mounted, align, direction, overlay, matchTriggerWidth]);
 
   useEffect(
     () => () => {
