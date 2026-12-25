@@ -97,8 +97,10 @@ export const browserMessages = defineMessages({
     "en-US": "No element picked yet",
   },
   "browser.pick.idle": {
-    "zh-CN": "点上方「选择元素」进入拾取会话，然后点击页面里的元素。",
-    "en-US": "Click “Pick element” above, then click an element on the page.",
+    "zh-CN":
+      "点上方「选择元素」，再点击页面元素。要保留失焦会关闭的弹窗，请在网页内按 Ctrl+Shift+C 开始圈选。",
+    "en-US":
+      "Click “Pick element”, then click on the page. For popups that close on blur, press Ctrl+Shift+C while the page has focus.",
   },
   "browser.pick.idleHint": {
     "zh-CN": "选中后按 Enter 把元素加入对话（默认不带截图），或切到「样式 / 盒模型 / 结构」深看。",
@@ -114,9 +116,9 @@ export const browserMessages = defineMessages({
   },
   "browser.pick.mode.browse": { "zh-CN": "浏览", "en-US": "Browse" },
   "browser.pick.mode.browseHint": {
-    "zh-CN": "高亮层已关闭，可自由滚动 / 点击页面；检查器保留上一个元素的数据。",
+    "zh-CN": "可自由滚动、点击页面。在网页内按 Ctrl+Shift+C 可直接恢复圈选，不用移开鼠标。",
     "en-US":
-      "Highlight layer is off. Scroll and click freely; the inspector keeps the last element.",
+      "Scroll or click freely. Press Ctrl+Shift+C on the page to resume picking without moving the pointer.",
   },
   "browser.pick.modeFooter": {
     "zh-CN": "选中后按 Enter 直接加入对话；ESC 可从圈选退到浏览，再按一次退出拾取。",
@@ -349,6 +351,11 @@ export const browserMessages = defineMessages({
     "en-US": "Edit here; the page updates instantly",
   },
   "browser.styles.pickFirst": { "zh-CN": "先拾取元素", "en-US": "Pick an element first" },
+  "browser.styles.nestedReadOnly": {
+    "zh-CN": "子窗口和内嵌页面的样式仅供查看。可在「拾取」中将元素加入对话。",
+    "en-US":
+      "Styles in popups and embedded pages are read-only. Use Pick to add the element to chat.",
+  },
   "browser.styles.otherNodes": {
     "zh-CN": "另 {count} 个节点",
     "en-US": "{count} other nodes",

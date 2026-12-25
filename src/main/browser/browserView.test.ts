@@ -76,6 +76,7 @@ vi.mock("./browserPolicy", () => ({
 }));
 vi.mock("./browserPick", () => ({
   bindDebugger: vi.fn(),
+  registerPickPopups: vi.fn(),
   detachDebugger: vi.fn(),
   isPickActive: () => false,
   setPickCallbacks: vi.fn(),

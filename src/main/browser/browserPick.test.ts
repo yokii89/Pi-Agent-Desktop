@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isNestedBrowserNode } from "../../shared/browserLimits";
 import type { BrowserPickedElement } from "../../shared/ipc";
 
 const fakes = vi.hoisted(() => ({
@@ -12,12 +13,14 @@ vi.mock("./cdp", () => ({ sendCommand: fakes.send }));
 vi.mock("./inspectorCdp", () => ({ resolveNodeId: fakes.resolveNodeId }));
 vi.mock("./pickHighlight", () => ({
   buildTargetAtExpression: () => "targetAt",
+  clearPickSelection: vi.fn(async () => {}),
   disablePickHitBinding: vi.fn(async () => {}),
   enablePickHitBinding: vi.fn(async () => {}),
   installPickHighlight: vi.fn(async () => {}),
   PICK_HIT_BINDING: "pickHit",
   parsePickHit: (value: unknown) => value as { x: number; y: number },
   removePickHighlight: vi.fn(async () => {}),
+  selectAtSurfacePoint: vi.fn(async () => {}),
   setPickHighlightMode: vi.fn(async () => {}),
   toDocumentHitPoint: (hit: { x: number; y: number }) => hit,
 }));
@@ -29,7 +32,9 @@ import {
   invalidatePickForNavigation,
   isPickActive,
   readPageMetadata,
+  registerPickPopups,
   setPickCallbacks,
+  setPickMode,
   startPick,
   stopPick,
 } from "./browserPick";
@@ -38,7 +43,9 @@ import {
   enablePickHitBinding,
   installPickHighlight,
   removePickHighlight,
+  selectAtSurfacePoint,
 } from "./pickHighlight";
+import { resolveInspectorNode } from "./pickTarget";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -220,6 +227,67 @@ describe("browser picker async generation", () => {
     expect(onPicked).not.toHaveBeenCalled();
     await stopPick(wc);
     detachDebugger(wc);
+  });
+
+  it("scopes popup hits and inspection handles to the current opener", async () => {
+    defaultCdp();
+    const owner = fakeWebContents();
+    const popup = fakeWebContents();
+    const background = fakeWebContents();
+    const onPicked = vi.fn<(element: BrowserPickedElement) => void>();
+    const onNestedClosed = vi.fn();
+    setPickCallbacks({
+      onPicked,
+      onNestedClosed,
+      onPickState: vi.fn(),
+      onPickError: vi.fn(),
+      getRecentErrors: () => [],
+    });
+    registerPickPopups(owner.wc, vi.fn());
+    await startPick(owner.wc);
+    owner.wc.emit("did-create-window", { webContents: popup.wc });
+    await vi.waitFor(() => expect(installPickHighlight).toHaveBeenCalledWith(popup.wc));
+    emitHit(background.debugger);
+    emitHit(popup.debugger);
+    await vi.waitFor(() => expect(onPicked).toHaveBeenCalledOnce());
+    const handle = onPicked.mock.calls[0][0].nodeId;
+    expect(isNestedBrowserNode(handle)).toBe(true);
+    if (handle === null) throw new Error("Missing popup handle");
+    const target = resolveInspectorNode(owner.wc, handle);
+    expect(target).toMatchObject({ wc: popup.wc, nodeId: 5 });
+    expect(() => resolveInspectorNode(background.wc, handle)).toThrow("已失效");
+
+    popup.wc.emit("destroyed");
+    expect(onNestedClosed).toHaveBeenCalledOnce();
+    expect(() => resolveInspectorNode(owner.wc, handle)).toThrow("已失效");
+    emitHit(popup.debugger);
+    await stopPick(owner.wc);
+    expect(onPicked).toHaveBeenCalledOnce();
+    detachDebugger(owner.wc);
+  });
+
+  it("intercepts native mouse presses only in select mode and cleans up a live popup", async () => {
+    defaultCdp();
+    const owner = fakeWebContents();
+    const popup = fakeWebContents();
+    registerPickPopups(owner.wc, vi.fn());
+    owner.wc.emit("did-create-window", { webContents: popup.wc });
+    await startPick(owner.wc);
+    const preventDefault = vi.fn();
+    const mouse = { type: "mouseDown", button: "left", x: 12, y: 14 };
+    popup.wc.emit("before-mouse-event", { preventDefault }, mouse);
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(selectAtSurfacePoint).toHaveBeenCalledWith(popup.wc, 12, 14, null);
+
+    await setPickMode(owner.wc, "browse");
+    preventDefault.mockClear();
+    popup.wc.emit("before-mouse-event", { preventDefault }, mouse);
+    expect(preventDefault).not.toHaveBeenCalled();
+    await stopPick(owner.wc);
+    expect(removePickHighlight).toHaveBeenCalledWith(popup.wc);
+    expect(popup.debugger.isAttached()).toBe(false);
+    expect(popup.wc.listenerCount("before-mouse-event")).toBe(0);
+    detachDebugger(owner.wc);
   });
 
   it("ignores detach of an unrelated background WebContents", async () => {

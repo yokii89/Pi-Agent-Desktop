@@ -274,7 +274,7 @@ export function StyleEditProvider({ children }: { children: ReactNode }) {
   useEffect(
     () =>
       browserService.subscribe((message) => {
-        if (message.type === "inspectInvalidated") {
+        if (message.type === "inspectInvalidated" && message.payload.reason !== "nestedClosed") {
           operations.invalidate();
           resolvedSelectorsRef.current.clear();
           dispatch({ type: "navCleared" });

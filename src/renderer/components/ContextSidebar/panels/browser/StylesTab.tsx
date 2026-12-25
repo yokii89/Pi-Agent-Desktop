@@ -1,9 +1,11 @@
 import { useEffect } from "react";
+import { isNestedBrowserNode } from "../../../../../shared/browserLimits";
 import { useT } from "../../../../hooks/useT";
 import { useBrowserStore } from "../../../../stores/browserStore";
 import { useInspectorStore } from "../../../../stores/inspectorStore";
 import { useStyleEditStore } from "../../../../stores/styleEditStore";
 import { useUiStore } from "../../../../stores/uiStore";
+import styles from "./BrowserInspector.module.css";
 import { AdjustPanel } from "./styleEdit/AdjustPanel";
 import { DesignPanel } from "./styleEdit/designPanel/DesignPanel";
 import { StyleReviewPanel } from "./styleEdit/StyleReviewPanel";
@@ -33,6 +35,18 @@ export function StylesTab({
   const targetSelector =
     currentSelector || (!inspector.isAncestorTarget ? (pickedElement?.selector ?? "") : "") || "";
   const target = inspector.label || pickedElement?.label || targetSelector;
+
+  if (isNestedBrowserNode(inspector.nodeId)) {
+    return (
+      <div data-selectable-text>
+        <code className={styles.targetLabel} title={targetSelector || target}>
+          {target}
+        </code>
+        <p className={styles.modeHint}>{t("browser.styles.nestedReadOnly")}</p>
+        <DesignPanel disabled />
+      </div>
+    );
+  }
 
   const copyForAi = (): void => {
     let host = t("browser.styles.localPage");

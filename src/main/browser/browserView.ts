@@ -2,7 +2,7 @@ import { type Stats, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, shell, type WebContents, WebContentsView } from "electron";
-import { MAX_BROWSER_INSTANCES } from "../../shared/browserLimits";
+import { isNestedBrowserNode, MAX_BROWSER_INSTANCES } from "../../shared/browserLimits";
 import { type BrowserViewport, normalizeBrowserViewport } from "../../shared/browserViewport";
 import { t } from "../../shared/i18n";
 import type {
@@ -39,6 +39,7 @@ import {
   isPickActive,
   readPageMetadata,
   rearmPick,
+  registerPickPopups,
   savePng,
   setPickCallbacks,
   setPickMode,
@@ -70,6 +71,7 @@ import {
   resetStylePatches,
   retireStylePatches,
 } from "./inspectorEdit";
+import { resolveInspectorNode } from "./pickTarget";
 
 /**
  * 内嵌浏览器面板的页面实例管理（docs/design/05 §7.1）：
@@ -401,7 +403,10 @@ function ensureView(entry: BrowserInstance): WebContentsView {
   });
   wc.on("destroyed", () => permissions.reset(wc));
   wc.on("did-start-loading", () => push(entry.id, { type: "loading", payload: true }));
-  wc.on("did-stop-loading", () => push(entry.id, { type: "loading", payload: false }));
+  wc.on("did-stop-loading", () => {
+    push(entry.id, { type: "loading", payload: false });
+    if (!wc.isLoadingMainFrame() && isPickActive() && entry.id === activeId) void rearmPick(wc);
+  });
   wc.on("render-process-gone", () => {
     permissions.reset(wc);
     entry.frameReady = false;
@@ -446,14 +451,35 @@ function ensureView(entry: BrowserInstance): WebContentsView {
     }
   });
   // 刷新/热重载后拾取模式若仍开启则重新武装 overlay
-  wc.on("dom-ready", () => {
+  const rearm = (): void => {
     if (isPickActive() && entry.id === activeId) void rearmPick(wc);
-  });
+  };
+  wc.on("dom-ready", rearm);
   // ESC 分层兜底（06 §3.1）：圈选中先退到「浏览」（保留检查器数据），浏览中再按才退出拾取。
   // Enter（圈选中）：把最近拾取元素送入中央对话框（默认无截图）。
   // 页面持有焦点时键盘事件只到得了主进程这一层（before-input-event 先于页面）。
-  wc.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || !isPickActive() || entry.id !== activeId) return;
+  const onPickKey = (event: Electron.Event, input: Electron.Input): void => {
+    if (input.type !== "keyDown" || entry.id !== activeId) return;
+    // 网页菜单常在失焦时收起。让用户在焦点仍位于网页时进入圈选。
+    if (
+      input.control &&
+      input.shift &&
+      !input.alt &&
+      !input.meta &&
+      input.code === "KeyC" &&
+      entry.addedToWindow
+    ) {
+      event.preventDefault();
+      if (input.isAutoRepeat) return;
+      const operation = !isPickActive()
+        ? startPickMode()
+        : setPickMode(wc, getPickMode() === "select" ? "browse" : "select");
+      void operation.catch(() =>
+        push(entry.id, { type: "error", payload: t("browser.toast.pickFailed") }),
+      );
+      return;
+    }
+    if (!isPickActive()) return;
     if (input.key === "Escape") {
       event.preventDefault();
       if (getPickMode() === "select") {
@@ -468,7 +494,9 @@ function ensureView(entry: BrowserInstance): WebContentsView {
       event.preventDefault();
       push(entry.id, { type: "pickConfirm" });
     }
-  });
+  };
+  wc.on("before-input-event", onPickKey);
+  registerPickPopups(wc, onPickKey);
   // 控制台错误捕获（P1-2）。
   // Electron 35 起 `console-message` 把入参收进事件对象，`level` 从数字 0–3 变成
   // 'verbose'|'info'|'warning'|'error'|'debug' 字符串（旧的位置参数仍在类型声明里但运行时已不再传入，
@@ -497,6 +525,8 @@ function ensureView(entry: BrowserInstance): WebContentsView {
   setPickCallbacks({
     onPicked: (element: BrowserPickedElement) =>
       push(activeId, { type: "picked", payload: element }),
+    onNestedClosed: () =>
+      push(activeId, { type: "inspectInvalidated", payload: { reason: "nestedClosed" } }),
     onPickState: (active: boolean, mode: BrowserPickMode) =>
       push(activeId, { type: "pick", payload: { active, mode } }),
     onPickError: (message: string) => push(activeId, { type: "error", payload: message }),
@@ -669,6 +699,8 @@ export function setBrowserBounds(rect: BrowserBoundsRequest): void {
   const entry = getActive();
   if (!entry) return;
   entry.lastBounds = rect;
+  // 浏览器面板卸载后独立子窗仍然可见，不能让隐藏的圈选继续拦截点击。
+  if (!rect.visible && entry.view) void stopPickMode();
   applyBoundsFor(entry);
 }
 
@@ -1023,19 +1055,29 @@ function assertInspectorReady(nodeId: number): number {
 }
 
 export async function inspectStyles(nodeId: number): Promise<InspectorStyleData> {
-  return getStyles(requireWebContents(), assertInspectorReady(nodeId));
+  const target = resolveInspectorNode(requireWebContents(), assertInspectorReady(nodeId));
+  return { ...(await getStyles(target.wc, target.nodeId)), nodeId };
 }
 
 export async function inspectBoxModel(nodeId: number): Promise<InspectorBoxModel> {
-  return getBoxModel(requireWebContents(), assertInspectorReady(nodeId));
+  const target = resolveInspectorNode(requireWebContents(), assertInspectorReady(nodeId));
+  return { ...(await getBoxModel(target.wc, target.nodeId)), nodeId };
 }
 
 export async function inspectDomTree(nodeId: number): Promise<InspectorDomTree> {
-  return getDomTree(requireWebContents(), assertInspectorReady(nodeId));
+  const target = resolveInspectorNode(requireWebContents(), assertInspectorReady(nodeId));
+  const tree = await getDomTree(target.wc, target.nodeId);
+  tree.nodeId = nodeId;
+  tree.self.nodeId = nodeId;
+  for (const node of [...tree.ancestors, ...(tree.self.children ?? [])]) {
+    node.nodeId = target.expose(node.nodeId);
+  }
+  return tree;
 }
 
 /** 热更改写路径：不绑死 pick 会话，只要求节点 id 有效（22 §4.4）。 */
 function assertStylePatchNode(nodeId: number): number {
+  if (isNestedBrowserNode(nodeId)) throw new Error(t("browser.styles.nestedReadOnly"));
   if (!Number.isInteger(nodeId) || nodeId <= 0) throw new Error("节点已失效，请重新拾取");
   return nodeId;
 }

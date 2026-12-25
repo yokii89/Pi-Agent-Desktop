@@ -2488,7 +2488,7 @@ export interface BrowserScreenshot {
 /** 选中元素的结构化上下文（docs/design/05 §6 payload）。 */
 export interface BrowserPickedElement {
   id: string;
-  /** CDP nodeId（docs/design/06 §4.3）：检查器按它拉三件套；解析失败为 null。 */
+  /** 检查器节点句柄：主文档为 CDP nodeId，子文档为本次拾取的只读句柄；解析失败为 null。 */
   nodeId: number | null;
   url: string;
   /** 采集时间（Unix ms）。 */
@@ -2654,7 +2654,7 @@ export interface InspectorDomTree {
 }
 
 /** 检查器数据失效原因（docs/design/06 §5.1）。 */
-export type InspectorInvalidationReason = "navigated" | "detached";
+export type InspectorInvalidationReason = "navigated" | "detached" | "nestedClosed";
 
 /**
  * 主进程推送消息体（AGENTS.md 固定 `{ type, payload }`）。

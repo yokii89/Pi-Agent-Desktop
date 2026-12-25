@@ -214,8 +214,8 @@ const ANCESTOR_FN = `function () {
   var el = this;
   var empty = { ancestors: [] };
   if (!el || el.nodeType !== 1) return empty;
-  // documentElement.contains 不穿透阴影边界，且天然排除跨文档节点
-  if (!document.documentElement.contains(el)) return empty;
+  var doc = el.ownerDocument;
+  if (!doc.documentElement.contains(el)) return empty;
   function cdpIndex(node) {
     var parent = node.parentNode;
     var index = 0;
@@ -226,6 +226,8 @@ const ANCESTOR_FN = `function () {
     return index;
   }
   function pathFromRoot(node) {
+    // iframe 的索引路径从子文档开始，不能从主文档根按相同下标下钻。
+    if (doc.defaultView !== window.top) return null;
     var path = [];
     var current = node;
     while (current && current.nodeType === 1) {

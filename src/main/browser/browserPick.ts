@@ -16,6 +16,7 @@ import { sendCommand } from "./cdp";
 import { resolveNodeId } from "./inspectorCdp";
 import {
   buildTargetAtExpression,
+  clearPickSelection,
   disablePickHitBinding,
   enablePickHitBinding,
   type HitPayload,
@@ -23,9 +24,12 @@ import {
   PICK_HIT_BINDING,
   parsePickHit,
   removePickHighlight,
+  selectAtSurfacePoint,
   setPickHighlightMode,
   toDocumentHitPoint,
 } from "./pickHighlight";
+import { isPickSource, pickPopups, watchPickPopups } from "./pickPopups";
+import { forgetNestedPick, publishPickedNode } from "./pickTarget";
 
 /**
  * CDP 拾取与截图（docs/design/05 §1.3、docs/design/06 §6.2）。
@@ -64,6 +68,7 @@ const STYLE_KEYS: BrowserStyleKey[] = [
 const SHOT_MARGIN = 8;
 
 interface CollectedInfo {
+  inFrame: boolean;
   tag: string;
   id: string | null;
   classes: string | null;
@@ -115,6 +120,7 @@ interface DescribeNodeResult {
 interface PickCallbacks {
   /** 元素采集完成（payload 含 nodeId / 截图 / 最近控制台错误）。 */
   onPicked: (element: BrowserPickedElement) => void;
+  onNestedClosed?: () => void;
   /** 拾取会话状态变化（进入 / 退出 / 子模式切换，含主进程侧 ESC 触发的场景）。 */
   onPickState: (active: boolean, mode: BrowserPickMode) => void;
   /** 手机视口在原生视图中的显示比例；普通页面由 Chromium 的页面缩放决定。 */
@@ -133,6 +139,10 @@ let pickMode: BrowserPickMode = "select";
 let pickSeq = 0;
 let shotSeq = 0;
 let pickGeneration = 0;
+let lastHit = 0;
+const installed = new WeakMap<WebContents, () => void>();
+const popupDocuments = new WeakMap<WebContents, number>();
+const ownedPopupDebuggers = new WeakSet<WebContents>();
 let startVersion = 0;
 let startingWc: WebContents | null = null;
 const visualOperations = new WeakMap<WebContents, Promise<void>>();
@@ -184,12 +194,12 @@ function onDebuggerMessage(
   method: string,
   params: unknown,
 ): void {
-  if (boundWc !== wc) return;
+  if (!isPickSource(boundWc, wc)) return;
   if (method === "DOM.documentUpdated") {
     invalidatePickForNavigation(wc);
     return;
   }
-  if (method === "Runtime.bindingCalled") {
+  if (method === "Runtime.bindingCalled" && installed.has(wc)) {
     const body = params as { name?: unknown; payload?: unknown };
     if (body.name !== PICK_HIT_BINDING) return;
     let parsed: unknown = body.payload;
@@ -207,8 +217,32 @@ function onDebuggerMessage(
   }
 }
 
+/** 仅让当前页实际打开的子窗参与拾取，不切换页签或接管子窗导航。 */
+export function registerPickPopups(
+  owner: WebContents,
+  key: (event: Electron.Event, input: Electron.Input) => void,
+): void {
+  watchPickPopups(owner, {
+    key,
+    ready: (wc) => void rearmPick(wc),
+    message: onDebuggerMessage,
+    detached: (wc) => {
+      ownedPopupDebuggers.delete(wc);
+      if (installed.has(wc)) void removePickHighlight(wc);
+    },
+    invalidated: (wc) => {
+      popupDocuments.set(wc, (popupDocuments.get(wc) ?? 0) + 1);
+      releaseMouse(wc);
+      if (forgetNestedPick(wc) && boundWc === owner) callbacks?.onNestedClosed?.();
+    },
+  });
+}
+
 function onDebuggerDetach(wc: WebContents): void {
   if (boundWc !== wc) return;
+  forgetNestedPick(wc);
+  releaseMouse(wc);
+  void stopPopups(wc);
   if (boundMessageHandler) wc.debugger.removeListener("message", boundMessageHandler);
   if (boundDetachHandler) wc.debugger.removeListener("detach", boundDetachHandler);
   // DevTools 抢占等场景的被动 detach：先尽量卸掉页内高亮，再对齐拾取状态
@@ -246,15 +280,14 @@ function unbindDebugger(wc: WebContents | null): void {
 export function bindDebugger(wc: WebContents): void {
   if (boundWc === wc) return;
   const previous = boundWc;
+  if (previous && pickActive) {
+    void stopPick(previous);
+    emitState();
+  }
   unbindDebugger(previous);
   pickGeneration += 1;
   startVersion += 1;
   startingWc = null;
-  if (pickActive) {
-    pickActive = false;
-    pickMode = "select";
-    emitState();
-  }
   boundWc = wc;
   boundMessageHandler = (event, method, params) => onDebuggerMessage(wc, event, method, params);
   boundDetachHandler = () => onDebuggerDetach(wc);
@@ -265,6 +298,8 @@ export function bindDebugger(wc: WebContents): void {
 /** 页面文档导航会废止已开始但尚未完成的点选采集。 */
 export function invalidatePickForNavigation(wc: WebContents): void {
   if (boundWc === wc) {
+    releaseMouse(wc);
+    forgetNestedPick(wc);
     pickGeneration += 1;
     startVersion += 1;
     startingWc = null;
@@ -320,15 +355,30 @@ async function resolveViaTargetAt(
 }
 
 async function handleHitRequested(wc: WebContents, hit: HitPayload): Promise<void> {
-  if (!pickActive || pickMode !== "select" || boundWc !== wc) return;
+  const owner = boundWc;
+  if (!owner || !pickActive || pickMode !== "select" || !isPickSource(owner, wc)) return;
   const generation = pickGeneration;
+  const sequence = ++lastHit;
+  const installedAtHit = installed.get(wc);
+  const documentVersion = getBrowserNavigationVersion(wc);
   const isCurrent = (): boolean =>
-    generation === pickGeneration && pickActive && pickMode === "select" && boundWc === wc;
+    generation === pickGeneration &&
+    sequence === lastHit &&
+    pickActive &&
+    pickMode === "select" &&
+    boundWc === owner &&
+    isPickSource(owner, wc) &&
+    installed.get(wc) === installedAtHit &&
+    documentVersion === getBrowserNavigationVersion(wc);
   try {
     const backendNodeId = await resolveBackendNodeIdAt(wc, hit);
     if (!isCurrent()) return;
-    const element = await collectElement(wc, backendNodeId);
+    const { inFrame, ...element } = await collectElement(wc, backendNodeId);
     if (!isCurrent()) return;
+    element.nodeId = publishPickedNode(owner, wc, element.nodeId, inFrame);
+    for (const other of [owner, ...pickPopups(owner)]) {
+      if (other !== wc && installed.has(other)) void clearPickSelection(other);
+    }
     callbacks?.onPicked(element);
     // 06 §3.1：选中后**不暂停**圈选，高亮层保持武装以支持连续点选；
     // 需要滚页面时由用户切到「浏览」子模式。
@@ -352,10 +402,37 @@ async function armInspectMode(wc: WebContents, assertCurrent: () => void): Promi
   assertCurrent();
   await send(wc, "Runtime.enable");
   assertCurrent();
+  if (wc !== boundWc) {
+    await send(wc, "CSS.enable");
+    assertCurrent();
+  }
   await enablePickHitBinding(wc);
   assertCurrent();
   await installPickHighlight(wc);
   assertCurrent();
+  captureMouse(wc);
+}
+
+function releaseMouse(wc: WebContents): void {
+  installed.get(wc)?.();
+  installed.delete(wc);
+}
+
+// 站点先注册的 window 捕获监听、原生 popover 的点外关闭以及跨源 iframe，
+// 都可能先于页内 click 处理。只在圈选期截住原生按键，移动仍由页面合帧。
+function captureMouse(wc: WebContents): void {
+  releaseMouse(wc);
+  const beforeMouse = (event: Electron.Event, mouse: Electron.MouseInputEvent): void => {
+    if (mouse.type !== "mouseDown" && mouse.type !== "mouseUp" && mouse.type !== "contextMenu")
+      return;
+    if (!pickActive || pickMode !== "select" || !isPickSource(boundWc, wc)) return;
+    event.preventDefault();
+    if (mouse.type !== "mouseDown" || mouse.button !== "left") return;
+    const emulation = callbacks?.getEmulationScale?.(wc) ?? null;
+    void selectAtSurfacePoint(wc, mouse.x, mouse.y, emulation).catch(() => {});
+  };
+  wc.on("before-mouse-event", beforeMouse);
+  installed.set(wc, () => wc.removeListener("before-mouse-event", beforeMouse));
 }
 
 /** 浏览子模式：只留选中框，拆掉点击捕获，页面可交互。 */
@@ -366,8 +443,23 @@ async function enterBrowseVisual(wc: WebContents): Promise<void> {
 
 /** 退出拾取：整层拆除（选中框一并消失）。 */
 async function teardownPickVisual(wc: WebContents): Promise<void> {
+  releaseMouse(wc);
   await removePickHighlight(wc);
   await disablePickHitBinding(wc);
+}
+
+async function stopPopups(owner: WebContents): Promise<void> {
+  await Promise.all(
+    pickPopups(owner).map((wc) =>
+      enqueueVisual(wc, async () => {
+        if (wc.isDestroyed()) return;
+        await teardownPickVisual(wc);
+        if (!wc.isDestroyed() && ownedPopupDebuggers.delete(wc) && wc.debugger.isAttached()) {
+          wc.debugger.detach();
+        }
+      }).catch(() => {}),
+    ),
+  );
 }
 
 /** 进入拾取会话（默认「圈选」子模式）。 */
@@ -402,6 +494,8 @@ export async function startPick(wc: WebContents): Promise<void> {
       pickMode = "select";
       emitState();
     });
+    await Promise.all(pickPopups(wc).map(rearmPick));
+    assertCurrent();
   } finally {
     if (version === startVersion) startingWc = null;
   }
@@ -417,13 +511,16 @@ export async function stopPick(wc: WebContents): Promise<void> {
   if (!needsCleanup) return;
   pickActive = false;
   pickMode = "select";
+  forgetNestedPick(wc);
+  const stopped = stopPopups(wc);
   await enqueueVisual(wc, async () => {
     await teardownPickVisual(wc).catch((err) => {
       console.warn("[browser] 退出拾取时卸载高亮失败", err);
     });
     await send(wc, "DOM.disable").catch(() => {});
   });
-  emitState();
+  await stopped;
+  if (boundWc === wc && !pickActive) emitState();
 }
 
 /**
@@ -431,36 +528,56 @@ export async function stopPick(wc: WebContents): Promise<void> {
  * 会话未开启时是空操作——模式开关只在面板的「拾取」tab 内出现。
  */
 export async function setPickMode(wc: WebContents, mode: BrowserPickMode): Promise<void> {
-  if (!pickActive || mode === pickMode) return;
-  pickGeneration += 1;
+  if (boundWc !== wc || !pickActive || mode === pickMode) return;
+  const generation = ++pickGeneration;
   pickMode = mode;
-  if (mode === "select") {
-    // 只切视觉模式，不 install——保留已有选中框（产品动线 D4）
-    await setPickHighlightMode(wc, "full").catch((err) => {
-      console.warn("[browser] 恢复圈选失败", err);
-    });
-    await enablePickHitBinding(wc).catch((err) => {
-      console.warn("[browser] 恢复点击捕获失败", err);
-    });
-  } else {
-    await enterBrowseVisual(wc).catch((err) => {
-      console.warn("[browser] 切到浏览模式失败", err);
-    });
-  }
-  emitState();
+  await Promise.all(
+    [wc, ...pickPopups(wc)].map((source) => {
+      if (mode === "select" && !installed.has(source)) return rearmPick(source);
+      return enqueueVisual(source, async () => {
+        if (source.isDestroyed() || !installed.has(source)) return;
+        if (mode === "browse") return enterBrowseVisual(source);
+        // 现有文档只切模式，保留选中框；浏览期间新开的弹窗才需安装。
+        await enablePickHitBinding(source);
+        await setPickHighlightMode(source, "full");
+      }).catch((err) => console.warn("[browser] 切换拾取模式失败", err));
+    }),
+  );
+  if (generation === pickGeneration) emitState();
 }
 
 /** 导航完成后拾取会话仍开启时重新武装（热重载/刷新后页内高亮层会消失）。 */
 export async function rearmPick(wc: WebContents): Promise<void> {
-  if (!pickActive || pickMode !== "select" || boundWc !== wc) return;
+  if (!pickActive || pickMode !== "select" || !isPickSource(boundWc, wc)) return;
   const generation = pickGeneration;
+  const version = getBrowserNavigationVersion(wc);
+  const popupVersion = popupDocuments.get(wc);
   const assertCurrent = (): void => {
-    if (generation !== pickGeneration || !pickActive || boundWc !== wc) {
+    if (
+      generation !== pickGeneration ||
+      !pickActive ||
+      !isPickSource(boundWc, wc) ||
+      popupVersion !== popupDocuments.get(wc) ||
+      version !== getBrowserNavigationVersion(wc)
+    )
       throw new Error("拾取状态已变更");
-    }
   };
   try {
-    await enqueueVisual(wc, () => armInspectMode(wc, assertCurrent));
+    await enqueueVisual(wc, async () => {
+      assertCurrent();
+      // dom-ready 和 did-finish-load 可以接连抵达，同一文档只装一次，避免清掉选中框。
+      if (installed.has(wc)) return;
+      if (wc !== boundWc && !wc.debugger.isAttached()) {
+        wc.debugger.attach();
+        ownedPopupDebuggers.add(wc);
+      }
+      try {
+        await armInspectMode(wc, assertCurrent);
+      } catch (err) {
+        await teardownPickVisual(wc).catch(() => {});
+        throw err;
+      }
+    });
   } catch {
     // 页面尚不可注入时忽略，dom-ready 会再次触发
   }
@@ -468,6 +585,9 @@ export async function rearmPick(wc: WebContents): Promise<void> {
 
 export function detachDebugger(wc: WebContents): void {
   if (boundWc !== wc) return;
+  releaseMouse(wc);
+  forgetNestedPick(wc);
+  if (pickActive) void stopPopups(wc);
   pickGeneration += 1;
   startVersion += 1;
   startingWc = null;
@@ -489,7 +609,10 @@ export function detachDebugger(wc: WebContents): void {
 /** 在页面内执行的采集函数（CDP functionDeclaration，this 绑定为目标元素）。 */
 const COLLECT_FN = `function collect() {
   const el = this;
-  if (!el || el.nodeType !== 1) return null;
+  if (!el || el.nodeType !== 1 || !el.isConnected) return null;
+  const document = el.ownerDocument;
+  const view = document.defaultView;
+  const surface = view.top;
   function uniqueSelector(node) {
     const parts = [];
     let current = node;
@@ -537,23 +660,25 @@ const COLLECT_FN = `function collect() {
     } catch (e) { return ""; }
   }
   const rect = el.getBoundingClientRect();
-  const cs = getComputedStyle(el);
+  const frameBox = view !== surface ? surface.__pideskPickHighlight__?.boxOf(el) : null;
+  const cs = view.getComputedStyle(el);
   const keys = ${JSON.stringify(STYLE_KEYS)};
   const styles = {};
   for (const key of keys) { styles[key] = cs[key]; }
   let role = null;
   let name = null;
   try { role = el.computedRole || null; name = el.computedName || null; } catch (e) { /* 旧内核无此属性 */ }
-  const visual = window.visualViewport;
+  const visual = surface.visualViewport;
   return {
+    inFrame: view !== surface,
     tag: el.tagName.toLowerCase(),
     id: el.id || null,
     classes: typeof el.className === "string" ? el.className : null,
     selector: uniqueSelector(el),
     outerHTML: el.outerHTML,
     text: (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 300),
-    rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-    viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
+    rect: frameBox ? { x: frameBox.x, y: frameBox.y, width: frameBox.w, height: frameBox.h } : { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+    viewport: { width: surface.innerWidth, height: surface.innerHeight, dpr: surface.devicePixelRatio },
     visualViewport: visual && {
       x: visual.offsetLeft, y: visual.offsetTop, width: visual.width, height: visual.height, scale: visual.scale
     },
@@ -566,7 +691,7 @@ const COLLECT_FN = `function collect() {
 async function collectElement(
   wc: WebContents,
   backendNodeId: number,
-): Promise<BrowserPickedElement> {
+): Promise<BrowserPickedElement & { inFrame: boolean }> {
   await send(wc, "DOM.enable");
   await send(wc, "Runtime.enable"); // DOM.resolveNode 产出的 RemoteObject 需 Runtime 域
   const resolved = await send<ResolveNodeResult>(wc, "DOM.resolveNode", { backendNodeId });
@@ -583,6 +708,7 @@ async function collectElement(
   const screenshot = await captureElementScreenshot(wc, info);
   pickSeq += 1;
   return {
+    inFrame: info.inFrame,
     id: `pick-${Date.now()}-${pickSeq}`,
     nodeId,
     url: wc.getURL(),
@@ -599,7 +725,7 @@ async function collectElement(
     viewport: { width: info.viewport.width, height: info.viewport.height },
     styles: info.styles,
     screenshot,
-    consoleErrors: callbacks?.getRecentErrors() ?? [],
+    consoleErrors: wc === boundWc ? (callbacks?.getRecentErrors() ?? []) : [],
   };
 }
 

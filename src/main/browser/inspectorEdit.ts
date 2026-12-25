@@ -203,7 +203,7 @@ async function flushSheet(
 /** 页面侧重算唯一 selector（与 browserPick.COLLECT_FN 同策略，供入参为空时回退）。 */
 const SELECTOR_FN = `function (provided) {
   var el = this;
-  if (!el || el.nodeType !== 1 || !el.isConnected || el.ownerDocument !== document) return "";
+  if (!el || el.nodeType !== 1 || !el.isConnected || el.ownerDocument !== document || document.defaultView?.frameElement) return "";
   function verified(selector) {
     try {
       var matches = document.querySelectorAll(selector);

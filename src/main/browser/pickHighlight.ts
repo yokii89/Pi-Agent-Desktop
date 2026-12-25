@@ -167,6 +167,18 @@ function evaluate(wc: WebContents, expression: string): Promise<unknown> {
   return sendCommand(wc, "Runtime.evaluate", { expression, returnByValue: true });
 }
 
+/** 原生层截下鼠标按下后，沿用页内选中、坐标回传和截图路径；DIP 先去掉缩放。 */
+export async function selectAtSurfacePoint(
+  wc: WebContents,
+  x: number,
+  y: number,
+  emulation: number | null,
+): Promise<void> {
+  const scale = emulation || wc.getZoomFactor() || 1;
+  const point = JSON.stringify({ x: x / scale, y: y / scale, mobile: !!emulation });
+  await evaluate(wc, `window.__pideskPickHighlight__?.selectAt(${point})`);
+}
+
 /**
  * 安装高亮层（幂等：重复调用会先卸旧层并进入 full）。
  * 圈选模式下吞掉页面鼠标 / 滚轮；浏览请改 `setPickHighlightMode("selection-only")`。
@@ -180,9 +192,14 @@ export async function installPickHighlight(wc: WebContents): Promise<void> {
 
 /** 卸载高亮层与页内监听；页面刷新后 DOM 自然消失，再调一次仍安全。 */
 export async function removePickHighlight(wc: WebContents): Promise<void> {
-  await evaluate(wc, `(${REMOVE_PICK_HIGHLIGHT_SRC})();`).catch(() => {
-    // 页面已销毁 / 导航中：无需残留清理
-  });
+  if (wc.isDestroyed()) return;
+  const expression = `(${REMOVE_PICK_HIGHLIGHT_SRC})();`;
+  // 调试器被动断开后 CDP 不再可用，不能让页面继续吞掉点击。
+  if (!wc.debugger.isAttached()) {
+    await wc.executeJavaScript(expression).catch(() => {});
+    return;
+  }
+  await evaluate(wc, expression).catch(() => {});
 }
 
 /** 切换视觉模式（full ↔ selection-only），**保留**已有选中框。 */
@@ -218,12 +235,16 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
 
   var host = document.createElement("div");
   host.setAttribute("data-pidesk-pick-highlight", "");
-  host.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;border:0";
+  // z-index 无法盖住 showModal / popover 的浏览器顶层。manual 不挤掉站点的 auto
+  // 弹层，也不参与点外关闭；宿主始终不可聚焦、不可命中。
+  host.setAttribute("aria-hidden", "true");
+  host.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;border:0;background:transparent;overflow:visible;width:100vw;height:100vh;transition:none;animation:none";
 
   var root = host.attachShadow({ mode: "open" });
   var style = document.createElement("style");
   style.textContent = [
     ":host { all: initial; }",
+    ":host::backdrop { pointer-events:none; background:transparent; }",
     "canvas { position:fixed; inset:0; width:100vw; height:100vh; pointer-events:none; }",
     ".chip {",
     "  position:fixed; box-sizing:border-box; max-width:min(360px, 90vw);",
@@ -252,7 +273,28 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
   var mode = "full";
   var hoverEl = null;
   var selectionEl = null;
-  var fullListenersBound = false;
+  var frameBindings = null;
+  function raiseHighlight() {
+    if (!alive || !host.isConnected || typeof host.showPopover !== "function") return;
+    try {
+      if (host.matches(":popover-open")) host.hidePopover();
+      host.popover = "manual";
+      host.showPopover();
+    } catch (err) {
+      // 站点可以取消 beforetoggle；不可用时退回普通固定定位层。
+      host.removeAttribute("popover");
+    }
+    if (!host.matches(":popover-open")) host.removeAttribute("popover");
+  }
+  function onTopLayer(event) {
+    if (event.target === host || event.newState === "closed") return;
+    if (event.type === "fullscreenchange" || event.target.matches?.(":modal,:popover-open")) {
+      raiseHighlight();
+    }
+  }
+  raiseHighlight();
+  document.addEventListener("toggle", onTopLayer, true);
+  document.addEventListener("fullscreenchange", onTopLayer, true);
   /** 最近一次 mousemove 的视口坐标：高回报率鼠标一帧能发多条，命中测试合并到帧内做一次。 */
   var pendingPoint = null;
   /** 滚动 / 尺寸变化只置标记，画布尺寸与悬停矩形吸附同样合并到帧内。 */
@@ -296,12 +338,50 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
   }
   resizeCanvas();
 
+  // 子文档的 clientX / rect 都以自己的视口为原点；命中、画框、截图共用同一变换。
+  function frameTransform(frame) {
+    var rect = frame.getBoundingClientRect();
+    var sx = rect.width / (frame.offsetWidth || rect.width || 1);
+    var sy = rect.height / (frame.offsetHeight || rect.height || 1);
+    var style = getComputedStyle(frame);
+    return {
+      x: rect.left + (frame.clientLeft + parseSide(style.paddingLeft)) * sx,
+      y: rect.top + (frame.clientTop + parseSide(style.paddingTop)) * sy,
+      sx: sx, sy: sy
+    };
+  }
+
+  function project(view, x, y, width, height) {
+    while (view && view !== window) {
+      var frame;
+      try { frame = view.frameElement; } catch (err) { return null; }
+      if (!frame || !frame.isConnected) return null;
+      var t = frameTransform(frame);
+      x = t.x + x * t.sx;
+      y = t.y + y * t.sy;
+      width *= t.sx;
+      height *= t.sy;
+      view = frame.ownerDocument.defaultView;
+    }
+    if (!view) return null;
+    return { x: x, y: y, w: width, h: height };
+  }
+
   function pierceFromPoint(x, y) {
     var el = document.elementFromPoint(x, y);
     var guard = 0;
     while (el && guard < 8) {
       guard += 1;
       if (el === host) return null;
+      if (el.localName === "iframe" && el.contentDocument) {
+        var offset = frameTransform(el);
+        x = (x - offset.x) / offset.sx;
+        y = (y - offset.y) / offset.sy;
+        var child = el.contentDocument.elementFromPoint(x, y);
+        if (!child) break;
+        el = child;
+        continue;
+      }
       var sr = el.shadowRoot;
       if (sr) {
         var inner = sr.elementFromPoint(x, y);
@@ -337,12 +417,17 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
   }
 
   function live(el) {
-    return el && el.isConnected && el.nodeType === 1 ? el : null;
+    if (!el || !el.isConnected || el.nodeType !== 1) return null;
+    // 旧文档中的节点在 iframe 导航、移除后仍可能 isConnected。
+    var view = el.ownerDocument.defaultView;
+    try {
+      return view && view.document === el.ownerDocument && (view === window || view.frameElement) ? el : null;
+    } catch (err) { return null; }
   }
 
   function boxOf(el) {
     var rect = el.getBoundingClientRect();
-    return { x: rect.left, y: rect.top, w: rect.width, h: rect.height, rect: rect };
+    return project(el.ownerDocument.defaultView, rect.left, rect.top, rect.width, rect.height);
   }
 
   function sameRect(a, b) {
@@ -718,6 +803,7 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
       return;
     }
     var rect = boxOf(hoverEl);
+    if (!rect) { resetHoverVisual(); return; }
     var destination = hoverAnim ? hoverAnim.to : hoverRect;
     if (!destination || !sameRect(destination, rect)) {
       hoverRect = rect;
@@ -740,7 +826,8 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
       if (pendingPoint) {
         var point = pendingPoint;
         pendingPoint = null;
-        setHoverTarget(deepTarget(point.x, point.y), now);
+        var projected = project(point.view, point.x, point.y, 0, 0);
+        if (projected) setHoverTarget(deepTarget(projected.x, projected.y), now);
       }
       var active = stepHover(now);
       drawLayers();
@@ -754,17 +841,22 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
     event.stopPropagation();
     // 高回报率鼠标一帧能发多条：只留最新坐标，命中测试延到帧内做一次
     if (!pendingPoint) pendingPoint = { x: 0, y: 0 };
+    pendingPoint.view = event.view || window;
     pendingPoint.x = event.clientX;
     pendingPoint.y = event.clientY;
     scheduleDraw();
   }
 
-  function onClick(event) {
-    if (!alive || mode !== "full") return;
-    event.preventDefault();
-    event.stopPropagation();
+  function selectAt(point) {
+    if (!alive || mode !== "full" || !point) return;
+    var visual = point.mobile && window.visualViewport;
+    if (visual) {
+      point.x = visual.offsetLeft + point.x / visual.scale;
+      point.y = visual.offsetTop + point.y / visual.scale;
+    }
     var now = performance.now();
-    selectionEl = deepTarget(event.clientX, event.clientY);
+    pendingPoint = null;
+    selectionEl = deepTarget(point.x, point.y);
     // 点击必须落到真实目标：清掉进行中的补间，选中框与 hover 框都按真实 rect 落位
     if (selectionEl && live(selectionEl)) {
       var rect = boxOf(selectionEl);
@@ -783,8 +875,8 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
     if (typeof hit === "function") {
       try {
         hit(JSON.stringify({
-          x: event.clientX,
-          y: event.clientY,
+          x: point.x,
+          y: point.y,
           scrollX: window.scrollX || 0,
           scrollY: window.scrollY || 0
         }));
@@ -794,10 +886,15 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
     }
   }
 
-  function onWheel(event) {
+  function onClick(event) {
+    blockInteraction(event);
+    selectAt(project(event.view || window, event.clientX, event.clientY, 0, 0));
+  }
+
+  function blockInteraction(event) {
     if (!alive || mode !== "full") return;
     event.preventDefault();
-    event.stopPropagation();
+    event.stopImmediatePropagation();
   }
 
   function onLeave() {
@@ -815,28 +912,51 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
     scheduleDraw();
   }
 
+  // iframe 内部事件不会冒泡给父页。只进入浏览器允许访问的同源文档，
+  // load 捕获补上动态弹窗与换页后的新文档，退出时一次性撤销全部监听。
   function bindFull() {
-    if (fullListenersBound) return;
-    fullListenersBound = true;
-    window.addEventListener("mousemove", onMove, true);
-    window.addEventListener("click", onClick, true);
-    window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    if (frameBindings) return;
+    frameBindings = new AbortController();
+    var registered = new WeakSet();
+    var options = { capture: true, passive: false, signal: frameBindings.signal };
+    function bindFrame(view) {
+      try {
+        if (!view || registered.has(view.document)) return;
+        registered.add(view.document);
+      } catch (err) { return; }
+      view.document.addEventListener("load", function (event) {
+        if (event.target.localName === "iframe") bindFrame(event.target.contentWindow);
+      }, options);
+      view.addEventListener("mousemove", onMove, options);
+      view.addEventListener("click", onClick, options);
+      // 只拦 click 已经晚了：弹出菜单往往在 pointerdown 就关闭或执行动作。
+      for (var type of ["pointerdown", "pointerup", "mousedown", "mouseup", "dblclick", "auxclick", "contextmenu", "wheel"]) {
+        view.addEventListener(type, blockInteraction, options);
+      }
+      if (view !== window) {
+        view.addEventListener("scroll", onScrollOrResize, options);
+        view.addEventListener("resize", onScrollOrResize, options);
+        view.addEventListener("mouseleave", onLeave, options);
+      }
+      for (var i = 0; i < view.frames.length; i++) bindFrame(view.frames[i]);
+    }
+    bindFrame(window);
   }
 
   function unbindFull() {
-    if (!fullListenersBound) return;
-    fullListenersBound = false;
+    if (!frameBindings) return;
+    frameBindings.abort();
+    frameBindings = null;
     pendingPoint = null;
-    window.removeEventListener("mousemove", onMove, true);
-    window.removeEventListener("click", onClick, true);
-    window.removeEventListener("wheel", onWheel, true);
     resetHoverVisual();
   }
 
   function setMode(next) {
     mode = next === "selection-only" ? "selection-only" : "full";
-    if (mode === "full") bindFull();
-    else unbindFull();
+    if (mode === "full") {
+      bindFull();
+      raiseHighlight();
+    } else unbindFull();
     scheduleDraw();
   }
 
@@ -857,6 +977,8 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
     window.removeEventListener("blur", onLeave, true);
     window.removeEventListener("resize", onScrollOrResize, true);
     window.removeEventListener("scroll", onScrollOrResize, true);
+    document.removeEventListener("toggle", onTopLayer, true);
+    document.removeEventListener("fullscreenchange", onTopLayer, true);
     host.remove();
     delete w.__pideskPickHighlight__;
   }
@@ -871,6 +993,8 @@ const INSTALL_PICK_HIGHLIGHT_SRC = `function installPickHighlight(palette, motio
   w.__pideskPickHighlight__ = {
     destroy: destroy,
     targetAt: deepTarget,
+    boxOf: boxOf,
+    selectAt: selectAt,
     setMode: setMode,
     clearSelection: clearSelection
   };

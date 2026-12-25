@@ -24,6 +24,8 @@ function documentState(wc: WebContents): DocumentState {
     };
     wc.on("did-navigate", replaced);
     wc.on("destroyed", replaced);
+    // CDP 的 nodeId 映射随连接销毁，即使弹窗 URL 没变也必须重新请求文档。
+    wc.debugger.on("detach", replaced);
     wc.debugger.on("message", (_event, method) => {
       if (method === "DOM.documentUpdated") replaced();
     });

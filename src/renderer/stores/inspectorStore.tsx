@@ -33,6 +33,7 @@ export type InspectorStaleReason = InspectorInvalidationReason | "stale";
 const INSPECTOR_STALE_MESSAGE_KEYS: Record<InspectorStaleReason, string> = {
   navigated: "browser.inspector.stale.navigated",
   detached: "browser.inspector.stale.detached",
+  nestedClosed: "browser.inspector.stale.stale",
   stale: "browser.inspector.stale.stale",
 };
 
