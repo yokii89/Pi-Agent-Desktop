@@ -21,6 +21,7 @@ import type {
 } from "../../shared/ipc";
 import { BROWSER_IPC } from "../../shared/ipc";
 import { envelope, envelopeAsync } from "../ipc/envelope";
+import { getMainWindow } from "../window/createMainWindow";
 import {
   backBrowser,
   captureBrowserOverlayFreeze,
@@ -43,6 +44,7 @@ import {
   readBrowserPageMetadata,
   reloadBrowser,
   reloadBrowserForReview,
+  respondBrowserPermission,
   saveBrowserScreenshot,
   setActiveBrowserInstance,
   setBrowserBounds,
@@ -60,6 +62,25 @@ import {
 
 /** 注册浏览器面板 IPC（docs/design/05 §7.2）。 */
 export function registerBrowserIpc(): void {
+  ipcMain.handle(
+    BROWSER_IPC.respondPermission,
+    (event, requestId: number, allow: boolean): IpcResult<null> =>
+      envelope(() => {
+        const win = getMainWindow();
+        if (
+          !win ||
+          win.isDestroyed() ||
+          event.sender !== win.webContents ||
+          !event.senderFrame ||
+          event.senderFrame !== win.webContents.mainFrame ||
+          !Number.isSafeInteger(requestId) ||
+          typeof allow !== "boolean"
+        )
+          throw new Error("Invalid browser permission response");
+        respondBrowserPermission(requestId, allow);
+        return null;
+      }),
+  );
   ipcMain.handle(
     BROWSER_IPC.navigate,
     (_event, req: BrowserNavigateRequest): Promise<IpcResult<null>> =>

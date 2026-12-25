@@ -1,10 +1,13 @@
-import type { WebContents } from "electron";
+import type { Session, WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserPushMessage } from "../../shared/ipc";
 import { getSettings } from "../settings/settings";
 import { getBrowserDocumentVersion } from "./browserDocument";
 
 const f = vi.hoisted(() => ({
+  send: vi.fn<(channel: string, message: BrowserPushMessage) => void>(),
+  permissions: vi.fn<Session["setPermissionRequestHandler"]>(),
+  checks: vi.fn<Session["setPermissionCheckHandler"]>(),
   contents: [] as WebContents[],
   bounds: vi.fn(),
   push: vi.fn<(message: BrowserPushMessage) => void>(),
@@ -56,13 +59,20 @@ vi.mock("../settings/settings", () => ({
 }));
 vi.mock("../window/createMainWindow", () => ({
   getMainWindow: () => ({
-    webContents: { getZoomFactor: () => 1 },
+    isVisible: () => true,
+    isMinimized: () => false,
+    isDestroyed: () => false,
+    webContents: { getZoomFactor: () => 1, send: f.send, isDestroyed: () => false },
     contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
   }),
 }));
 vi.mock("../window/inspectorWindow", () => ({ broadcastBrowserOutput: f.push }));
 vi.mock("./browserPolicy", () => ({
-  getBrowserSession: () => ({ on: vi.fn(), setPermissionRequestHandler: vi.fn() }),
+  getBrowserSession: () => ({
+    on: vi.fn(),
+    setPermissionRequestHandler: f.permissions,
+    setPermissionCheckHandler: f.checks,
+  }),
 }));
 vi.mock("./browserPick", () => ({
   bindDebugger: vi.fn(),
@@ -96,6 +106,7 @@ import {
   navigateBrowser,
   readBrowserPageMetadata,
   reloadBrowserForReview,
+  respondBrowserPermission,
   setActiveBrowserInstance,
   setBrowserBounds,
   setBrowserOverlaySuppressed,
@@ -140,6 +151,123 @@ beforeEach(() => {
     url: "https://b.test/",
     at: 1,
     viewport: { width: 800, height: 600 },
+  });
+});
+
+describe("browser permissions", () => {
+  async function setup() {
+    setBrowserBounds({ x: 50, y: 20, width: 300, height: 700, visible: true });
+    await pages();
+    const [background, wc] = f.contents;
+    const handler = f.permissions.mock.calls.at(-1)?.[0];
+    const check = f.checks.mock.calls.at(-1)?.[0];
+    if (!handler || !check) throw new Error("Missing permission handlers");
+    function request(
+      permission: Parameters<NonNullable<typeof handler>>[1],
+      details: Partial<Electron.MediaAccessPermissionRequest> = {},
+      page = wc,
+    ) {
+      const callback = vi.fn();
+      handler?.(page, permission, callback, {
+        isMainFrame: true,
+        requestingUrl: page.getURL(),
+        ...details,
+      });
+      return callback;
+    }
+    function prompt() {
+      const msg = f.send.mock.calls.at(-1)?.[1];
+      if (msg?.type !== "permission" || !msg.payload) throw new Error("Missing prompt");
+      return msg.payload;
+    }
+    const allowed = (mediaType: "audio" | "video") =>
+      check(wc, "media", wc.getURL(), { isMainFrame: true, mediaType });
+    return { wc, background, request, allowed, prompt };
+  }
+
+  it("queues requests, ignores stale answers and checks only approved media", async () => {
+    const { wc, request, prompt, allowed } = await setup();
+    const audio = request("media", { mediaTypes: ["audio"] });
+    const first = prompt();
+    expect(first.origin).toBe("https://b.test");
+    const location = request("geolocation");
+    expect(prompt()).toEqual(first);
+    expect(allowed("audio")).toBe(false);
+    respondBrowserPermission(first.requestId, true);
+    expect(audio).toHaveBeenCalledWith(true);
+    expect(allowed("audio")).toBe(true);
+    expect(allowed("video")).toBe(false);
+    expect(prompt().label).not.toBe(first.label);
+    respondBrowserPermission(first.requestId, true);
+    expect(location).not.toHaveBeenCalled();
+    respondBrowserPermission(prompt().requestId, false);
+    expect(location).toHaveBeenCalledWith(false);
+    wc.emit("did-navigate", {}, wc.getURL());
+    expect(allowed("audio")).toBe(false);
+  });
+
+  it.each([
+    "notifications",
+    "clipboard-read",
+    "fullscreen",
+    "pointerLock",
+    "display-capture",
+  ] as const)("asks before granting %s", async (permission) => {
+    const { request, prompt } = await setup();
+    const callback = request(permission);
+    expect(callback).not.toHaveBeenCalled();
+    respondBrowserPermission(prompt().requestId, true);
+    expect(callback).toHaveBeenCalledWith(true);
+  });
+
+  it("shows both origins for embedded requests and rejects invalid or hidden requests", async () => {
+    const { background, request, prompt, allowed } = await setup();
+    expect(request("notifications", {}, background)).toHaveBeenCalledWith(false);
+    expect(request("notifications", { requestingUrl: "https://other.test/" })).toHaveBeenCalledWith(
+      false,
+    );
+    expect(f.send).not.toHaveBeenCalled();
+    const mixed = request("media", {
+      isMainFrame: false,
+      requestingUrl: "https://other.test/path",
+      mediaTypes: ["audio", "video"],
+    });
+    expect(prompt()).toMatchObject({ origin: "https://other.test", embeddedIn: "https://b.test" });
+    respondBrowserPermission(prompt().requestId, true);
+    expect(mixed).toHaveBeenCalledWith(true);
+    expect(allowed("audio")).toBe(false);
+    const unknown = request("unknown");
+    expect(prompt().canAllow).toBe(false);
+    respondBrowserPermission(prompt().requestId, true);
+    expect(unknown).toHaveBeenCalledWith(false);
+  });
+
+  it("recognizes Electron 41 display media without granting camera or microphone", async () => {
+    const { request, prompt, allowed } = await setup();
+    const capture = request("media", { mediaTypes: [] });
+    const first = prompt();
+    respondBrowserPermission(first.requestId, true);
+    expect(capture).toHaveBeenCalledWith(true);
+    expect(allowed("audio")).toBe(false);
+    expect(allowed("video")).toBe(false);
+    request("display-capture");
+    expect(prompt().label).toEqual(first.label);
+    respondBrowserPermission(prompt().requestId, false);
+  });
+
+  it("settles the entire queue once on reload or hide", async () => {
+    const { wc, request, prompt } = await setup();
+    const first = request("notifications");
+    const second = request("clipboard-read");
+    const id = prompt().requestId;
+    wc.emit("did-navigate", {}, wc.getURL());
+    respondBrowserPermission(id, true);
+    expect(first).toHaveBeenCalledOnce();
+    expect(first).toHaveBeenCalledWith(false);
+    expect(second).toHaveBeenCalledWith(false);
+    const camera = request("media", { mediaTypes: ["video"] });
+    setBrowserBounds({ x: 0, y: 0, width: 0, height: 0, visible: false });
+    expect(camera).toHaveBeenCalledWith(false);
   });
 });
 

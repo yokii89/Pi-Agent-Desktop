@@ -23,11 +23,13 @@ import type {
   StylePatchExportResult,
   StylePatchResult,
 } from "../../shared/ipc";
+import { BROWSER_IPC, type BrowserPushMessage } from "../../shared/ipc";
 import { getSettings, updateSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import { broadcastBrowserOutput } from "../window/inspectorWindow";
 import { browserViewLayout } from "./browserBounds";
 import { assertBrowserDocumentCurrent, captureBrowserDocument } from "./browserDocument";
+import { createBrowserPermissions } from "./browserPermissions";
 import {
   bindDebugger,
   captureViewport,
@@ -98,6 +100,31 @@ interface BrowserInstance {
 }
 
 const instances = new Map<string, BrowserInstance>();
+const permissions = createBrowserPermissions(
+  (wc) => {
+    const entry = getActive();
+    const win = getMainWindow();
+    return (
+      !!entry?.addedToWindow &&
+      entry.view?.webContents === wc &&
+      !wc.isDestroyed() &&
+      !!win &&
+      !win.isDestroyed() &&
+      win.isVisible() &&
+      !win.isMinimized()
+    );
+  },
+  (wc, payload) => {
+    const id = findIdByWebContents(wc);
+    const win = getMainWindow();
+    if (!id || !win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+    const message: BrowserPushMessage = { id, type: "permission", payload };
+    win.webContents.send(BROWSER_IPC.output, message);
+  },
+);
+
+/** 仅处理当前权限栏对应的选择。 */
+export const respondBrowserPermission = permissions.respond;
 let activeId = "";
 let instanceSeq = 0;
 let switchVersion = 0;
@@ -369,17 +396,20 @@ function ensureView(entry: BrowserInstance): WebContentsView {
   });
   const wc = created.webContents;
 
-  // 本地开发预览不授予任何敏感权限，禁止下载
-  session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-
+  wc.on("did-start-navigation", (event, _url, inPlace, main) => {
+    if ((event.isMainFrame ?? main) && !(event.isSameDocument ?? inPlace)) permissions.reset(wc);
+  });
+  wc.on("destroyed", () => permissions.reset(wc));
   wc.on("did-start-loading", () => push(entry.id, { type: "loading", payload: true }));
   wc.on("did-stop-loading", () => push(entry.id, { type: "loading", payload: false }));
   wc.on("render-process-gone", () => {
+    permissions.reset(wc);
     entry.frameReady = false;
     entry.appliedViewport = null;
     entry.emulationScale = null;
   });
   wc.on("did-navigate", (_event, url) => {
+    permissions.reset(wc);
     // 新文档可能换掉底层渲染进程；首个主帧提交前调用设备模拟会导致 Electron 崩溃。
     entry.frameReady = true;
     entry.appliedViewport = null;
@@ -509,6 +539,7 @@ const sessionInitialized = new WeakSet<Electron.Session>();
 function initializeBrowserSession(session: Electron.Session): void {
   if (sessionInitialized.has(session)) return;
   sessionInitialized.add(session);
+  permissions.install(session);
   session.on("will-download", (event) => event.preventDefault());
 }
 
@@ -566,6 +597,7 @@ function hideInstanceView(entry: BrowserInstance): void {
   const win = getMainWindow();
   const view = entry.view;
   if (!view) return;
+  permissions.cancel(view.webContents);
   if (entry.addedToWindow && win) {
     win.contentView.removeChildView(view);
     entry.addedToWindow = false;
@@ -586,11 +618,7 @@ function applyBoundsFor(entry: BrowserInstance): void {
   if (!bounds?.visible || bounds.width < 2 || bounds.height < 2 || isOverlaySuppressed()) {
     // 仅 setVisible 在部分平台上合成层让出不及时，设置等 Modal 仍会被盖住；
     // 抑制期间直接从窗口摘掉视图，恢复时再挂回。
-    if (entry.addedToWindow) {
-      win.contentView.removeChildView(view);
-      entry.addedToWindow = false;
-    }
-    view.setVisible(false);
+    hideInstanceView(entry);
     return;
   }
   // 首次显示才读取，避免在启动重试设置文件之前缓存兜底尺寸。

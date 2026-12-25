@@ -672,6 +672,8 @@ contextBridge.exposeInMainWorld("pidesk", {
   },
 
   browser: {
+    respondPermission: (requestId: number, allow: boolean): Promise<IpcResult<null>> =>
+      ipcRenderer.invoke(BROWSER_IPC.respondPermission, requestId, allow),
     /** 地址导航（自动补全 scheme）。 */
     navigate: (req: BrowserNavigateRequest): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(BROWSER_IPC.navigate, req),

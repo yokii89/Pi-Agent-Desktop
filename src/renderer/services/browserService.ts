@@ -37,6 +37,11 @@ function ensureBound(): void {
  * 在此分发。检查器三件套也是请求-响应，只是入参换成采集时拿到的 nodeId。
  */
 export const browserService = {
+  /** 仅提交当前请求的决定，网站和权限由主进程复核。 */
+  async respondPermission(requestId: number, allow: boolean): Promise<void> {
+    const api = pideskApi();
+    if (api) await unwrap(api.browser.respondPermission(requestId, allow));
+  },
   navigate(url: string): Promise<void> {
     const api = pideskApi();
     if (!api) return Promise.resolve();

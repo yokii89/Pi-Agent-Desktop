@@ -397,6 +397,7 @@ export interface PideskGlobalApi {
     push(req: GitPushRequest): Promise<IpcResult<GitPushResult>>;
   };
   browser: {
+    respondPermission(requestId: number, allow: boolean): Promise<IpcResult<null>>;
     navigate(req: BrowserNavigateRequest): Promise<IpcResult<null>>;
     openLocalFile(req: BrowserOpenLocalFileRequest): Promise<IpcResult<null>>;
     reload(): Promise<IpcResult<null>>;

@@ -1,6 +1,70 @@
 import { defineMessages } from "../types";
 
 export const browserMessages = defineMessages({
+  "browser.permission.allow": { "zh-CN": "允许", "en-US": "Allow" },
+  "browser.permission.deny": { "zh-CN": "拒绝", "en-US": "Deny" },
+  "browser.permission.ask": {
+    "zh-CN": "请求权限：{permission}",
+    "en-US": "Requests permission: {permission}",
+  },
+  "browser.permission.frame": { "zh-CN": "嵌入在 {origin} 中", "en-US": "Embedded in {origin}" },
+  "browser.permission.unsupported": {
+    "zh-CN": "无法安全确认此请求，只能拒绝。",
+    "en-US": "This request cannot be verified and can only be denied.",
+  },
+  "browser.permission.audio": { "zh-CN": "使用麦克风", "en-US": "Use microphone" },
+  "browser.permission.video": { "zh-CN": "使用摄像头", "en-US": "Use camera" },
+  "browser.permission.both": {
+    "zh-CN": "使用麦克风和摄像头",
+    "en-US": "Use microphone and camera",
+  },
+  "browser.permission.clipboard-read": { "zh-CN": "读取剪贴板", "en-US": "Read clipboard" },
+  "browser.permission.clipboard-sanitized-write": {
+    "zh-CN": "写入剪贴板",
+    "en-US": "Write to clipboard",
+  },
+  "browser.permission.display-capture": { "zh-CN": "共享屏幕", "en-US": "Share screen" },
+  "browser.permission.fullscreen": { "zh-CN": "进入全屏", "en-US": "Enter fullscreen" },
+  "browser.permission.geolocation": { "zh-CN": "获取位置", "en-US": "Access location" },
+  "browser.permission.idle-detection": {
+    "zh-CN": "检测设备闲置状态",
+    "en-US": "Detect idle state",
+  },
+  "browser.permission.mediaKeySystem": {
+    "zh-CN": "播放受保护的内容",
+    "en-US": "Play protected content",
+  },
+  "browser.permission.midi": { "zh-CN": "访问 MIDI 设备", "en-US": "Access MIDI devices" },
+  "browser.permission.midiSysex": {
+    "zh-CN": "发送 MIDI 系统专用消息",
+    "en-US": "Send MIDI system-exclusive messages",
+  },
+  "browser.permission.notifications": { "zh-CN": "发送通知", "en-US": "Send notifications" },
+  "browser.permission.pointerLock": { "zh-CN": "锁定鼠标指针", "en-US": "Lock pointer" },
+  "browser.permission.keyboardLock": { "zh-CN": "锁定键盘", "en-US": "Lock keyboard" },
+  "browser.permission.openExternal": {
+    "zh-CN": "打开外部应用",
+    "en-US": "Open external application",
+  },
+  "browser.permission.speaker-selection": {
+    "zh-CN": "选择音频输出设备",
+    "en-US": "Select audio output device",
+  },
+  "browser.permission.storage-access": {
+    "zh-CN": "访问第三方 Cookie 和存储",
+    "en-US": "Access third-party cookies and storage",
+  },
+  "browser.permission.top-level-storage-access": {
+    "zh-CN": "申请顶层存储访问权限",
+    "en-US": "Request top-level storage access",
+  },
+  "browser.permission.window-management": {
+    "zh-CN": "管理窗口和显示器",
+    "en-US": "Manage windows and displays",
+  },
+  "browser.permission.read": { "zh-CN": "读取文件或目录", "en-US": "Read file or directory" },
+  "browser.permission.write": { "zh-CN": "写入文件或目录", "en-US": "Write to file or directory" },
+  "browser.permission.unknown": { "zh-CN": "未知权限", "en-US": "Unknown permission" },
   "browser.tab.pick": { "zh-CN": "拾取", "en-US": "Pick" },
   "browser.tab.styles": { "zh-CN": "样式", "en-US": "Styles" },
   "browser.tab.boxModel": { "zh-CN": "盒模型", "en-US": "Box model" },

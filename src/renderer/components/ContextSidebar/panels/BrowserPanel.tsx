@@ -23,6 +23,7 @@ import { BrowserFrozenFrame } from "./browser/BrowserFrozenFrame";
 import { BrowserInspector } from "./browser/BrowserInspector";
 import { BrowserMoreMenu } from "./browser/BrowserMoreMenu";
 import { BrowserNewPageButton } from "./browser/BrowserNewPageButton";
+import { BrowserPermissionBar } from "./browser/BrowserPermissionBar";
 import { RegionCaptureOverlay } from "./browser/RegionCaptureOverlay";
 
 /** 最近地址排序：localhost / 内网 dev server 优先（P0-5）。 */
@@ -394,6 +395,7 @@ export function BrowserPanel() {
         </div>
       )}
 
+      <BrowserPermissionBar activePageId={store.activePageId} />
       <div
         ref={hostRef}
         className={[styles.host, selecting ? styles.hostPicking : ""].join(" ")}

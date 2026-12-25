@@ -1,14 +1,39 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BROWSER_IPC } from "../../shared/ipc";
 
-const f = vi.hoisted(() => ({ handle: vi.fn(), metadata: vi.fn() }));
+const f = vi.hoisted(() => ({
+  handle: vi.fn(),
+  metadata: vi.fn(),
+  respond: vi.fn(),
+  sender: { mainFrame: {} },
+}));
+vi.mock("../window/createMainWindow", () => ({
+  getMainWindow: () => ({ isDestroyed: () => false, webContents: f.sender }),
+}));
 vi.mock("electron", () => ({ ipcMain: { handle: f.handle } }));
-vi.mock("./browserView", () => ({ readBrowserPageMetadata: f.metadata }));
+vi.mock("./browserView", () => ({
+  readBrowserPageMetadata: f.metadata,
+  respondBrowserPermission: f.respond,
+}));
 
 import { registerBrowserIpc } from "./browserIpc";
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+it("only accepts boolean decisions from the main window top frame", () => {
+  registerBrowserIpc();
+  const handler = f.handle.mock.calls.find(
+    ([channel]) => channel === BROWSER_IPC.respondPermission,
+  )?.[1];
+  const event = { sender: f.sender, senderFrame: f.sender.mainFrame };
+  expect(handler({ ...event, senderFrame: {} }, 1, true).ok).toBe(false);
+  expect(handler({ ...event, sender: {} }, 1, true).ok).toBe(false);
+  expect(handler(event, 1, "true").ok).toBe(false);
+  expect(f.respond).not.toHaveBeenCalled();
+  expect(handler(event, 1, false).ok).toBe(true);
+  expect(f.respond).toHaveBeenCalledWith(1, false);
 });
 
 describe("browser metadata IPC", () => {

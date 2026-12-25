@@ -2314,6 +2314,7 @@ export interface GitPushResult {
 // ---------------------------------------------------------------------------
 
 export const BROWSER_IPC = {
+  respondPermission: "pidesk:browser:respondPermission",
   /** 地址导航（自动补全 scheme）。 */
   navigate: "pidesk:browser:navigate",
   /** 在侧栏浏览器中打开本地 HTML 文件（file:// 专用通道；地址栏导航仍限 http(s)）。 */
@@ -2657,7 +2658,18 @@ export type InspectorInvalidationReason = "navigated" | "detached";
  * 说明（docs/design/06 §4.4）：检查器沿用**单推送通道 + `type` 判别**，
  * 不新开 channel；原页内悬浮卡动作 `pickAction` 已随注入卡一起删除。
  */
+/** 只有主进程持有权限回调；渲染层只展示来源和动作。 */
+export interface BrowserPermissionPrompt {
+  requestId: number;
+  origin: string;
+  embeddedIn?: string;
+  label: string;
+  target?: string;
+  canAllow: boolean;
+}
+
 export type BrowserPushBody =
+  | { type: "permission"; payload: BrowserPermissionPrompt | null }
   | {
       type: "navigated";
       payload: {
