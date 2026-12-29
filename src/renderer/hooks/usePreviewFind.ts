@@ -55,28 +55,32 @@ export function usePreviewFind(
   }, []);
 
   /** 按容器当前 DOM 重算命中，并把当前命中滚进视野。 */
-  const rescan = useCallback((): void => {
-    const container = previewDocumentRoot(containerRef.current);
-    clearHighlights();
-    highlightsRef.current = previewHighlights(container);
-    const ranges = container && query ? collectMatchRanges(container, query) : [];
-    rangesRef.current = ranges;
-    if (ranges.length === 0) {
+  const rescan = useCallback(
+    (reveal = true): void => {
+      const container = previewDocumentRoot(containerRef.current);
       clearHighlights();
-      setCount(0);
-      setIndex(0);
-      return;
-    }
-    const next = Math.min(indexRef.current, ranges.length - 1);
-    indexRef.current = next;
-    if (highlightsRef.current) {
-      highlightsRef.current.set(HIGHLIGHT_ALL, new Highlight(...ranges));
-      highlightsRef.current.set(HIGHLIGHT_ACTIVE, new Highlight(ranges[next]));
-    }
-    setCount(ranges.length);
-    setIndex(next);
-    revealActive(ranges[next]);
-  }, [clearHighlights, containerRef, query]);
+      highlightsRef.current = previewHighlights(container);
+      const ranges = container && query ? collectMatchRanges(container, query) : [];
+      rangesRef.current = ranges;
+      if (ranges.length === 0) {
+        clearHighlights();
+        setCount(0);
+        setIndex(0);
+        return;
+      }
+      const next = Math.min(indexRef.current, ranges.length - 1);
+      indexRef.current = next;
+      if (highlightsRef.current) {
+        highlightsRef.current.set(HIGHLIGHT_ALL, new Highlight(...ranges));
+        highlightsRef.current.set(HIGHLIGHT_ACTIVE, new Highlight(ranges[next]));
+      }
+      setCount(ranges.length);
+      setIndex(next);
+      // 连续滚动更新当前页、预载邻页时只刷新高亮，不能把阅读位置拉回命中处。
+      if (reveal || !container?.hasAttribute("data-pdf-page")) revealActive(ranges[next]);
+    },
+    [clearHighlights, containerRef, query],
+  );
 
   // 查询变化 / 内容变化：重算命中
   // biome-ignore lint/correctness/useExhaustiveDependencies: contentKey 是「内容换了要重算」的信号，效果体内不直接读它
@@ -88,7 +92,7 @@ export function usePreviewFind(
       setIndex(0);
       return;
     }
-    const frame = requestAnimationFrame(rescan);
+    const frame = requestAnimationFrame(() => rescan());
     return () => cancelAnimationFrame(frame);
   }, [open, query, contentKey, rescan, clearHighlights]);
 
@@ -101,14 +105,19 @@ export function usePreviewFind(
       if (frame !== 0) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        rescan();
+        rescan(false);
       });
     });
     const observe = (): void => {
       observer.disconnect();
-      observer.observe(container, { childList: true, characterData: true, subtree: true });
+      observer.observe(container, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+        attributeFilter: ["aria-current"],
+      });
       const root = previewDocumentRoot(container);
-      if (root && root !== container)
+      if (root && root.ownerDocument !== container.ownerDocument)
         observer.observe(root, { childList: true, characterData: true, subtree: true });
     };
     const contentChanged = (): void => {

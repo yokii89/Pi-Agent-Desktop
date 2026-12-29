@@ -251,6 +251,8 @@ export const panelMessages = defineMessages({
   },
   "panels.files.pdfPage": { "zh-CN": "第 {page} / {total} 页", "en-US": "Page {page} of {total}" },
   "panels.files.pdfPreview": { "zh-CN": "PDF 预览", "en-US": "PDF preview" },
+  "panels.files.pdfPreviousPage": { "zh-CN": "上一页", "en-US": "Previous page" },
+  "panels.files.pdfNextPage": { "zh-CN": "下一页", "en-US": "Next page" },
   "panels.files.pdfZoomIn": { "zh-CN": "放大", "en-US": "Zoom in" },
   "panels.files.pdfZoomOut": { "zh-CN": "缩小", "en-US": "Zoom out" },
   "panels.files.pdfActualSize": { "zh-CN": "恢复 100%", "en-US": "Reset to 100%" },

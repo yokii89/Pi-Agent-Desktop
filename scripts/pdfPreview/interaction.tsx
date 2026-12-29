@@ -1,6 +1,8 @@
+import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { PdfPreview } from "../../src/renderer/components/ContextSidebar/panels/PdfPreview";
 import styles from "../../src/renderer/components/ContextSidebar/panels/PdfPreview.module.css";
+import { type PreviewFindState, usePreviewFind } from "../../src/renderer/hooks/usePreviewFind";
 import { UiProvider } from "../../src/renderer/stores/uiStore";
 import { t } from "../../src/shared/i18n";
 import type { FsReadPdfResult } from "../../src/shared/ipc";
@@ -34,10 +36,19 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
   };
   let searchClosed = 0;
   const closeSearch = () => searchClosed++;
+  const containerRef = { current: host };
+  let find!: PreviewFindState;
+  function SearchablePreview({ value }: { value: FsReadPdfResult }) {
+    const search = usePreviewFind(containerRef, "fixture.pdf");
+    useEffect(() => {
+      find = search;
+    }, [search]);
+    return <PdfPreview result={value} onCloseSearch={closeSearch} />;
+  }
   const mount = (value: FsReadPdfResult) =>
     root.render(
       <UiProvider>
-        <PdfPreview result={value} onCloseSearch={closeSearch} />
+        <SearchablePreview value={value} />
       </UiProvider>,
     );
   const cleanup = () => {
@@ -62,11 +73,15 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
     assert(element, `missing button ${key}`);
     return element;
   };
-  const read = () => {
-    const canvas = host.querySelector("canvas");
-    const layer = host.querySelector<HTMLDivElement>(`.${styles.textLayer}`);
+  const read = (number?: number) => {
+    const page = host.querySelector<HTMLElement>(
+      number ? `[data-pdf-page="${number}"]` : '[data-pdf-page][aria-current="page"]',
+    );
+    const canvas = page?.querySelector("canvas");
+    const layer = page?.querySelector<HTMLDivElement>(`.${styles.textLayer}`);
     const wrap = host.querySelector<HTMLElement>(`.${styles.canvasWrap}`);
-    if (!canvas || !layer || !wrap || canvas.width <= 0 || !canvas.style.width) return null;
+    if (!page || !canvas || !layer || !wrap || canvas.width <= 0 || !canvas.style.width)
+      return null;
     if (layer.textContent !== fixture.text) return null;
     sampleContext.clearRect(0, 0, sample.width, sample.height);
     sampleContext.drawImage(canvas, 0, 0, sample.width, sample.height);
@@ -77,6 +92,7 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
     }
     if (ink < 20) return null;
     return {
+      page: Number(page.dataset.pdfPage),
       canvas,
       layer,
       wrap,
@@ -114,6 +130,36 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
     let state = await ready("initial fitted page");
     const fittedWidth = state.width;
     assert(fittedWidth < 300, "page did not fit the sidebar content width");
+    checkLayer(state);
+
+    const firstCanvas = state.canvas;
+    const second = await waitFor(() => read(2), "adjacent page without a page turn");
+    const firstRect = firstCanvas.getBoundingClientRect();
+    const secondRect = second.canvas.getBoundingClientRect();
+    assert(secondRect.top > firstRect.bottom, "pages overlap or have no gap");
+    assert(secondRect.top < state.wrap.getBoundingClientRect().bottom, "only one page visible");
+    assert(Math.abs(second.width - state.width) < 0.1, "rotated page did not fit independently");
+    assert(host.querySelectorAll("canvas").length < 8, "all pages were eagerly painted");
+    state.wrap.scrollTop = secondRect.top - firstRect.top;
+    state = await ready("scroll updates the active page", (value) => value.page === 2);
+    checkLayer(state);
+    const readingTop = state.wrap.scrollTop;
+    find.openFind();
+    find.setQuery(fixture.text);
+    await waitFor(() => (find.count === 1 ? true : null), "find excludes prefetched pages");
+    assert(Math.abs(state.wrap.scrollTop - readingTop) < 1, "find jumped back to the first page");
+    state.wrap.scrollTop = state.wrap.scrollHeight;
+    state = await ready("scroll to the last page", (value) => value.page === 24);
+    await waitFor(() => {
+      const match = CSS.highlights.get("pidesk-find-active")?.values().next().value;
+      return match && state.layer.contains(match.startContainer) ? true : null;
+    }, "find tracks the scrolled page");
+    assert(button("panels.files.pdfNextPage").disabled, "next page enabled at the end");
+    assert(!firstCanvas.isConnected && !firstCanvas.width, "off-screen bitmap was retained");
+    assert(host.querySelectorAll("canvas").length < 8, "the render window grew while scrolling");
+    find.close();
+    state.wrap.scrollTop = 0;
+    state = await ready("return to the first page", (value) => value.page === 1);
     checkLayer(state);
 
     host.style.width = "1100px";
@@ -169,12 +215,35 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
 
     button("panels.files.pdfActualSize").click();
     await ready("reset from minimum", (value) => Math.abs(value.width - 640) < 0.1);
-    button("panels.files.forwardNext").click();
-    state = await ready("rotated second page", (value) => Math.abs(value.width - 320) < 0.1);
+    button("panels.files.pdfNextPage").click();
+    state = await ready(
+      "rotated second page",
+      (value) => value.page === 2 && Math.abs(value.width - 320) < 0.1,
+    );
+    assert(state.wrap.scrollTop > 0, "next page did not scroll the document");
     assert(Math.abs(state.height - 640) < 0.1, "rotated page dimensions are incorrect");
     checkLayer(state);
-    button("panels.files.backPrevious").click();
-    await ready("first page after navigation", (value) => Math.abs(value.width - 640) < 0.1);
+    button("panels.files.pdfZoomIn").click();
+    state = await ready(
+      "zoom on second page",
+      (value) => value.page === 2 && Math.abs(value.width - 400) < 0.1,
+    );
+    assert(
+      Math.abs(state.canvas.getBoundingClientRect().top - state.wrap.getBoundingClientRect().top) <
+        16,
+      "zoom lost the reading position",
+    );
+    button("panels.files.pdfActualSize").click();
+    await ready(
+      "reset on second page",
+      (value) => value.page === 2 && Math.abs(value.width - 320) < 0.1,
+    );
+    button("panels.files.pdfPreviousPage").click();
+    state = await ready(
+      "first page after navigation",
+      (value) => value.page === 1 && Math.abs(value.width - 640) < 0.1,
+    );
+    assert(state.wrap.scrollTop === 0, "previous page did not return to the top");
     button("panels.files.pdfFitWidth").click();
     state = await ready("return to fit width", (value) => value.width < 500);
     assert(
@@ -204,7 +273,10 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
         "hidpi-change",
         "rapid-zoom",
         "selection",
-        "scroll",
+        "horizontal-scroll",
+        "continuous-scroll",
+        "page-eviction",
+        "current-page-find",
         "page-navigation",
         "reload",
       ],

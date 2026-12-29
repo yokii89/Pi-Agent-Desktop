@@ -20,7 +20,7 @@ export function previewDocumentRoot(container: HTMLElement | null): HTMLElement 
       ) ?? null
     );
   }
-  return container;
+  return container?.querySelector<HTMLElement>('[data-pdf-page][aria-current="page"]') ?? container;
 }
 
 /** A Range must be highlighted in its owning window, even when that document is inside a frame. */

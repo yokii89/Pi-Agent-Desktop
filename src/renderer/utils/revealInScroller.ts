@@ -29,7 +29,8 @@ export function revealInNearestScroller(el: HTMLElement, axis: "x" | "y" = "y"):
     else if (end > host.scrollLeft + host.clientWidth) host.scrollLeft = end - host.clientWidth;
     return;
   }
-  const start = rect.top - hostRect.top;
+  // 两个 rect 的差是视口内坐标，连续文档滚到后续页时还需还原滚动偏移。
+  const start = rect.top - hostRect.top + host.scrollTop;
   const end = start + rect.height;
   if (start < host.scrollTop) host.scrollTop = start;
   else if (end > host.scrollTop + host.clientHeight) host.scrollTop = end - host.clientHeight;

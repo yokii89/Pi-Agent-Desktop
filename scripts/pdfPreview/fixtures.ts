@@ -8,7 +8,7 @@ export function pdfFixtures(
     fonts: string[],
     content: string,
     resources = "/Font << /F1 5 0 R >>",
-    secondPage = false,
+    pageCount = 1,
   ): number[] {
     const objects = [
       "<< /Type /Catalog /Pages 2 0 R >>",
@@ -17,12 +17,16 @@ export function pdfFixtures(
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
       ...fonts,
     ];
-    if (secondPage) {
-      objects[1] = `<< /Type /Pages /Kids [3 0 R ${objects.length + 1} 0 R] /Count 2 >>`;
+    const pageRefs = ["3 0 R"];
+    for (let page = 2; page <= pageCount; page++) {
+      pageRefs.push(`${objects.length + 1} 0 R`);
+      // 异形页出现在开头和末尾，覆盖首次加载与拖动滚动条跳过未测页两种路径。
+      const rotation = page === 2 || page === pageCount - 1 ? 90 : 0;
       objects.push(
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 240] /Rotate 90 /Resources << ${resources} >> /Contents 4 0 R >>`,
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 240] /Rotate ${rotation} /Resources << ${resources} >> /Contents 4 0 R >>`,
       );
     }
+    objects[1] = `<< /Type /Pages /Kids [${pageRefs.join(" ")}] /Count ${pageCount} >>`;
     let body = "%PDF-1.7\n";
     const offsets = [0];
     for (const [index, object] of objects.entries()) {
@@ -86,7 +90,7 @@ export function pdfFixtures(
         ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
         "BT /F1 28 Tf 30 140 Td (PDF preview 123) Tj ET",
         undefined,
-        true,
+        24,
       ),
     },
     {
