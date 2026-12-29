@@ -72,6 +72,10 @@ export async function checkOfficePreview(): Promise<void> {
     await evaluate("bench.open('word-long.docx')");
     await wait("bench.ready()");
     await checkScroll("Word");
+    await check(
+      "阅读区无常驻排版提示或重复跳转按钮",
+      "!document.body.innerText.includes('只读预览') && !document.querySelector('form button')",
+    );
     await evaluate(`${scroll}.scrollTop=${scroll}.scrollHeight`);
     await wait(`${page}?.dataset.officePage==='120'`);
     await evaluate(
@@ -153,6 +157,24 @@ export async function checkOfficePreview(): Promise<void> {
     await check(
       "Excel 滚动至末行、回收旧行、固定表头与行号",
       `(() => {const grid=${grid},r=grid.getBoundingClientRect(), last=document.querySelector('[data-office-cell="A500"]');return last.getBoundingClientRect().bottom<=r.bottom && !document.querySelector('[data-office-cell="A1"]') && grid.scrollLeft===300 && last.previousElementSibling.getBoundingClientRect().left>=r.left && document.querySelector('thead th').getBoundingClientRect().top>=r.top;})()`,
+    );
+    await check(
+      "单工作表保留截断范围，不显示无效的切换入口和重复说明",
+      `document.body.innerText.includes("仅预览 A1:AX500") && !document.querySelector('button[aria-label="工作表"]') && !document.body.innerText.includes("仅预览单元格数据")`,
+    );
+    await evaluate(
+      `${grid}.scrollTop=${grid}.scrollHeight-${grid}.clientHeight-document.querySelector('thead').offsetHeight/2`,
+    );
+    await evaluate(
+      "new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))",
+    );
+    await evaluate(`document.querySelector('[data-office-cell="A500"]').style.height='160px'`);
+    await evaluate(
+      "new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))))",
+    );
+    await check(
+      "固定表头不计入可读高度，末行变高时不提前吸附到表尾",
+      `${grid}.scrollHeight-${grid}.clientHeight-${grid}.scrollTop>2`,
     );
     await evaluate(`${grid}.scrollTop=0`);
     await wait(`document.querySelector('[data-office-cell="A1"]')`);

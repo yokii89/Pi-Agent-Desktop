@@ -15,18 +15,6 @@
   background: var(--color-selection);
 }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: var(--spacing-xs);
-  margin-bottom: var(--spacing-sm);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-  font-variant-numeric: tabular-nums;
-}
-
 .note {
   margin: 0 0 var(--spacing-sm);
   color: var(--color-text-muted);
@@ -56,42 +44,27 @@
   margin-bottom: var(--spacing-sm);
 }
 
-.sheetSelect {
+.sheetSelect,
+.sheetName {
   flex: 1;
   min-width: 0;
 }
 
-.sheetActions {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-xs);
-  flex-shrink: 0;
-}
-
-.sheetMetadata {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-xs);
-  margin: 0 0 var(--spacing-sm);
-  color: var(--color-text-muted);
+.sheetName {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: var(--font-size-sm);
-  font-variant-numeric: tabular-nums;
 }
 
-.sheetSize,
-.sheetRange {
-  margin: 0;
-}
-
-.sheetRange {
-  color: var(--color-text-muted);
+.sheetToolbar > button {
+  flex-shrink: 0;
 }
 
 .sheetScroll {
   flex: 1;
   min-height: 0;
   overflow-anchor: none;
-  margin-bottom: var(--spacing-sm);
 }
 
 .sheetTable {

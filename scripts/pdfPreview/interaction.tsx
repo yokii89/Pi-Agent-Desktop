@@ -7,6 +7,7 @@ import { UiProvider } from "../../src/renderer/stores/uiStore";
 import { t } from "../../src/shared/i18n";
 import type { FsReadPdfResult } from "../../src/shared/ipc";
 import "../../src/renderer/styles/tokens.css";
+import "../../src/renderer/styles/global.css";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`PDF interaction: ${message}`);
@@ -72,6 +73,16 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
     const element = [...host.querySelectorAll("button")].find((item) => item.title === t(key));
     assert(element, `missing button ${key}`);
     return element;
+  };
+  const jump = async (value: string) => {
+    const field = host.querySelector("input");
+    assert(field?.form, "missing page input");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, value);
+    field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    await new Promise(requestAnimationFrame);
+    field.form.requestSubmit();
+    await new Promise(requestAnimationFrame);
+    return field;
   };
   const read = (number?: number) => {
     const page = host.querySelector<HTMLElement>(
@@ -154,7 +165,11 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
       const match = CSS.highlights.get("pidesk-find-active")?.values().next().value;
       return match && state.layer.contains(match.startContainer) ? true : null;
     }, "find tracks the scrolled page");
-    assert(button("panels.files.pdfNextPage").disabled, "next page enabled at the end");
+    assert(button("panels.files.nextPage").disabled, "next page enabled at the end");
+    assert(
+      Math.abs(state.wrap.scrollHeight - state.wrap.clientHeight - state.wrap.scrollTop) < 2,
+      "measuring the rotated final page lost the bottom edge",
+    );
     assert(!firstCanvas.isConnected && !firstCanvas.width, "off-screen bitmap was retained");
     assert(host.querySelectorAll("canvas").length < 8, "the render window grew while scrolling");
     find.close();
@@ -162,6 +177,25 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
     state = await ready("return to the first page", (value) => value.page === 1);
     checkLayer(state);
 
+    const field = await jump("12");
+    state = await ready("direct jump to page 12", (value) => value.page === 12);
+    assert(field.value === "12", "input lost the explicit target");
+    state.wrap.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    assert(
+      window.getSelection()?.toString().trim() === fixture.text,
+      "Ctrl+A selected adjacent pages",
+    );
+    window.getSelection()?.removeAllRanges();
+    await jump("25");
+    assert(
+      field.getAttribute("aria-invalid") === "true" && read()?.page === 12,
+      "invalid jump changed the page",
+    );
+    await jump("1");
+    state = await ready("jump back to the start", (value) => value.page === 1);
+    assert(!field.hasAttribute("aria-invalid"), "valid input did not clear the error");
     host.style.width = "1100px";
     state = await ready("wide fitted page", (value) => value.width > 1000);
     assert(state.width > 480 * 1.35, "fit width still uses the old scale ceiling");
@@ -180,6 +214,19 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
     assert(state.wrap.scrollLeft > 0, "enlarged page cannot scroll horizontally");
     const rightEdge = state.canvas.getBoundingClientRect().right;
     assert(rightEdge <= state.wrap.getBoundingClientRect().right + 1, "right edge is unreachable");
+    find.openFind();
+    find.setQuery("PDF");
+    await waitFor(() => {
+      const match = CSS.highlights.get("pidesk-find-active")?.values().next().value;
+      if (!(match instanceof Range) || match.toString() !== "PDF") return null;
+      const hit = match.getBoundingClientRect();
+      const viewport = state.wrap.getBoundingClientRect();
+      return hit.left >= viewport.left - 1 &&
+        hit.right <= viewport.left + state.wrap.clientWidth + 1
+        ? true
+        : null;
+    }, "find reveals the exact match on the horizontal axis");
+    find.close();
     host.style.width = "500px";
     await new Promise((resolve) => setTimeout(resolve, 60));
     state = await ready("manual zoom after resizing");
@@ -209,13 +256,24 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
     );
     assert(button("panels.files.pdfZoomIn").disabled, "maximum zoom is not bounded");
     checkLayer(state);
+    state.wrap.scrollLeft = 0;
+    state.wrap.scrollTop = state.height;
+    state = await ready("narrow rotated page at 400%", (value) => value.page === 2);
+    const narrowRect = state.canvas.getBoundingClientRect();
+    const scrollRect = state.wrap.getBoundingClientRect();
+    assert(
+      narrowRect.left < scrollRect.right && narrowRect.right > scrollRect.left,
+      "narrow page was scrolled completely out of view",
+    );
+    state.wrap.scrollTop = 0;
+    state = await ready("back to the wide page", (value) => value.page === 1);
     for (let index = 0; index < 12; index++) button("panels.files.pdfZoomOut").click();
     state = await ready("rapid zoom to 25%", (value) => Math.abs(value.width - 160) < 0.1);
     assert(button("panels.files.pdfZoomOut").disabled, "minimum zoom is not bounded");
 
     button("panels.files.pdfActualSize").click();
     await ready("reset from minimum", (value) => Math.abs(value.width - 640) < 0.1);
-    button("panels.files.pdfNextPage").click();
+    button("panels.files.nextPage").click();
     state = await ready(
       "rotated second page",
       (value) => value.page === 2 && Math.abs(value.width - 320) < 0.1,
@@ -238,7 +296,7 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
       "reset on second page",
       (value) => value.page === 2 && Math.abs(value.width - 320) < 0.1,
     );
-    button("panels.files.pdfPreviousPage").click();
+    button("panels.files.previousPage").click();
     state = await ready(
       "first page after navigation",
       (value) => value.page === 1 && Math.abs(value.width - 640) < 0.1,
@@ -278,6 +336,11 @@ export async function runPdfInteractionRegression(fixture: { text: string; data:
         "page-eviction",
         "current-page-find",
         "page-navigation",
+        "direct-page-jump",
+        "late-end-measurement",
+        "current-page-select-all",
+        "horizontal-find",
+        "mixed-width-scroll",
         "reload",
       ],
     };

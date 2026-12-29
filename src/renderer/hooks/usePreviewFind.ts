@@ -3,7 +3,7 @@ import {
   PREVIEW_CONTENT_EVENT,
   previewDocumentRoot,
   previewHighlights,
-  revealFrameRange,
+  revealPageRange,
 } from "../utils/previewDocument";
 import { collectMatchRanges } from "../utils/previewFind";
 import { revealInNearestScroller } from "../utils/revealInScroller";
@@ -186,7 +186,7 @@ export function usePreviewFind(
 
 /** 把命中的起点滚进最近的可滚动容器（Markdown 正文 / PDF 画布是嵌套滚动盒）。 */
 function revealActive(range: Range): void {
-  if (revealFrameRange(range)) return;
+  if (revealPageRange(range)) return;
   const anchor = range.endContainer.parentElement ?? range.startContainer.parentElement;
   if (anchor) revealInNearestScroller(anchor);
 }

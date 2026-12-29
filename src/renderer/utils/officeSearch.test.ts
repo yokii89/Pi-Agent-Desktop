@@ -6,7 +6,6 @@ import {
   officeCellRanges,
   officeMatchOffsets,
   officeSearchSnippet,
-  parseOfficePage,
   searchOfficePage,
   searchSheetPreview,
 } from "../office/officeSearch";
@@ -136,6 +135,7 @@ describe("Office search and source navigation", () => {
       "Sheet",
     );
     const preview = sheetPreview(book, 0, XLSX.utils, { row: 15555, column: 206 });
+    expect(preview.shifted).toBe(true);
     expect(preview.range).toBe("GS15501:IP16000");
     expect(preview.rows[55].cells[6]).toBe("found outside initial preview");
     expect(preview.rows.length * preview.columns.length).toBe(25000);
@@ -160,10 +160,7 @@ describe("Office search and source navigation", () => {
     ).toBe("D50000:E50001");
   });
 
-  it("validates page input and keeps original quote text", () => {
-    expect(parseOfficePage(" 18 ", 120)).toBe(17);
-    for (const input of ["0", "121", "1.5", "-2", "1e2", "", "NaN"])
-      expect(parseOfficePage(input, 120)).toBeNull();
+  it("keeps original quote text", () => {
     const original = "金额：12.5\n原文不做改写";
     expect(
       formatOfficeQuote({ kind: "docx", page: 2, headingPath: ["报告", "预算"] }, original),

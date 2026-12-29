@@ -6,6 +6,8 @@ export interface SheetPreview {
   columns: string[];
   rows: { number: number; cells: string[] }[];
   truncated: boolean;
+  /** 非首个预览窗口；稀疏表自身的非 A1 起点不算偏移。 */
+  shifted: boolean;
   totalRows: number;
   totalColumns: number;
   range: string;
@@ -29,10 +31,19 @@ export function sheetPreview(
   if (!sheet) throw new Error("Missing sheet");
   const ref = sheet["!fullref"] ?? sheet["!ref"];
   if (!ref || (ref === "A1" && sheet.A1?.v === undefined && !sheet.A1?.f))
-    return { columns: [], rows: [], truncated: false, totalRows: 0, totalColumns: 0, range: "" };
+    return {
+      columns: [],
+      rows: [],
+      truncated: false,
+      shifted: false,
+      totalRows: 0,
+      totalColumns: 0,
+      range: "",
+    };
   const range = utils.decode_range(ref);
-  const totalRows = range.e.r - range.s.r + 1;
-  const totalColumns = range.e.c - range.s.c + 1;
+  const { r: startRow, c: startColumn } = range.s;
+  const totalRows = range.e.r - startRow + 1;
+  const totalColumns = range.e.c - startColumn + 1;
   if (
     ![range.s.r, range.s.c, totalRows, totalColumns].every(Number.isSafeInteger) ||
     range.s.r < 0 ||
@@ -72,5 +83,6 @@ export function sheetPreview(
       e: { r: range.s.r + rowCount - 1, c: range.s.c + colCount - 1 },
     }),
     truncated: rowCount < totalRows || colCount < totalColumns,
+    shifted: range.s.r !== startRow || range.s.c !== startColumn,
   };
 }

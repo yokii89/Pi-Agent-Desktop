@@ -63,17 +63,14 @@ export function OfficePreview({
           searchOpen={searchOpen}
         />
       ) : (
-        <>
-          <p className={styles.note}>{t("panels.files.office.layoutNote")}</p>
-          <OfficeDocumentPreview
-            data={result.data}
-            format={result.format}
-            onFailure={setFailure}
-            onSearchProvider={onSearchProvider}
-            searchOpen={searchOpen}
-            onCloseSearch={onCloseSearch}
-          />
-        </>
+        <OfficeDocumentPreview
+          data={result.data}
+          format={result.format}
+          onFailure={setFailure}
+          onSearchProvider={onSearchProvider}
+          searchOpen={searchOpen}
+          onCloseSearch={onCloseSearch}
+        />
       )}
     </section>
   );

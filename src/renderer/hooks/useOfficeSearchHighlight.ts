@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
-import { previewHighlights, revealFrameRange } from "../utils/previewDocument";
+import { previewHighlights, revealPageRange } from "../utils/previewDocument";
 import { collectMatchRanges } from "../utils/previewFind";
 
-/** Highlights belong to the current page's document and are released as soon as that page changes. */
+/** 高亮属于命中所在的阅读页或行块；离开渲染窗口时释放。 */
 export function useOfficeSearchHighlight(
   root: HTMLElement | (() => HTMLElement | null) | null,
   query: string,
@@ -27,7 +27,7 @@ export function useOfficeSearchHighlight(
       // 滚回已回收的行块只重建高亮，不重复执行上次搜索的滚动指令。
       if (!active || revealed.current === tick) return;
       revealed.current = tick;
-      if (!revealFrameRange(active)) {
+      if (!revealPageRange(active)) {
         let host = active.startContainer.parentElement;
         while (host && host !== document.body) {
           const style = getComputedStyle(host);

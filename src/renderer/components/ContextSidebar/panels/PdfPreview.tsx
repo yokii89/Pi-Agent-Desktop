@@ -1,11 +1,4 @@
-import {
-  ArrowDown,
-  ArrowsHorizontal,
-  ArrowUp,
-  Copy,
-  MagnifyingGlassMinus,
-  MagnifyingGlassPlus,
-} from "@phosphor-icons/react";
+import { ArrowsHorizontal, MagnifyingGlassMinus, MagnifyingGlassPlus } from "@phosphor-icons/react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { useEffect, useState } from "react";
 import type { FsReadPdfResult } from "../../../../shared/ipc";
@@ -18,9 +11,11 @@ import { loadPdfJs, type PdfJsModule } from "../../../utils/pdfLoader";
 import { getPdfResourceOptions } from "../../../utils/pdfResources";
 import { PDF_MAX_ZOOM, PDF_MIN_ZOOM, stepPdfZoom } from "../../../utils/pdfViewport";
 import { previewPageStep } from "../../../utils/previewPageKeys";
+import { IconButton } from "../../ui/IconButton";
 import panelStyles from "./FilePanel.module.css";
 import { PdfPage } from "./PdfPage";
 import styles from "./PdfPreview.module.css";
+import { PreviewPageControls } from "./PreviewPageControls";
 
 interface PdfPreviewProps {
   result: FsReadPdfResult;
@@ -137,90 +132,58 @@ function PdfReader({ document, pdfjs, firstPage }: PdfSource) {
 
   return (
     <div className={styles.wrap}>
-      <div className={styles.toolbar}>
-        <div className={styles.controls}>
-          <button
-            type="button"
-            className={styles.button}
-            disabled={page <= 1}
-            onClick={() => goToPage(range.current - 1)}
-            title={t("panels.files.pdfPreviousPage")}
-            aria-label={t("panels.files.pdfPreviousPage")}
-          >
-            <ArrowUp size={16} weight="regular" />
-          </button>
-          <span>{t("panels.files.pdfPage", { page, total: document.numPages })}</span>
-          <button
-            type="button"
-            className={styles.button}
-            disabled={page >= document.numPages}
-            onClick={() => goToPage(range.current + 1)}
-            title={t("panels.files.pdfNextPage")}
-            aria-label={t("panels.files.pdfNextPage")}
-          >
-            <ArrowDown size={16} weight="regular" />
-          </button>
-          <button
-            type="button"
-            className={styles.button}
-            onClick={copyPage}
-            title={t("panels.files.copyPageText")}
-            aria-label={t("panels.files.copyPageText")}
-          >
-            <Copy size={16} weight="regular" />
-          </button>
-        </div>
-        <div className={styles.controls}>
-          <button
-            type="button"
-            className={styles.button}
-            disabled={!size || size.zoom <= PDF_MIN_ZOOM}
-            onClick={() => size && setZoom((value) => stepPdfZoom(value ?? size.zoom, -1))}
-            title={t("panels.files.pdfZoomOut")}
-            aria-label={t("panels.files.pdfZoomOut")}
-          >
-            <MagnifyingGlassMinus size={16} weight="regular" />
-          </button>
-          <button
-            type="button"
-            className={`${styles.button} ${styles.zoomValue}`}
-            disabled={!size}
-            onClick={() => setZoom(1)}
-            title={t("panels.files.pdfActualSize")}
-            aria-label={t("panels.files.pdfActualSize")}
-          >
-            {size ? `${Math.round(size.zoom * 100)}%` : "—"}
-          </button>
-          <button
-            type="button"
-            className={styles.button}
-            disabled={!size || size.zoom >= PDF_MAX_ZOOM}
-            onClick={() => size && setZoom((value) => stepPdfZoom(value ?? size.zoom, 1))}
-            title={t("panels.files.pdfZoomIn")}
-            aria-label={t("panels.files.pdfZoomIn")}
-          >
-            <MagnifyingGlassPlus size={16} weight="regular" />
-          </button>
-          <button
-            type="button"
-            className={styles.button}
-            disabled={!size}
-            onClick={() => setZoom(null)}
-            title={t("panels.files.pdfFitWidth")}
-            aria-label={t("panels.files.pdfFitWidth")}
-            aria-pressed={zoom === null}
-          >
-            <ArrowsHorizontal size={16} weight="regular" />
-          </button>
-        </div>
-      </div>
+      <PreviewPageControls
+        page={range.current}
+        total={document.numPages}
+        onChange={layout ? goToPage : null}
+        onCopy={copyPage}
+      >
+        <IconButton
+          disabled={!size || size.zoom <= PDF_MIN_ZOOM}
+          onClick={() => size && setZoom((value) => stepPdfZoom(value ?? size.zoom, -1))}
+          title={t("panels.files.pdfZoomOut")}
+        >
+          <MagnifyingGlassMinus size={16} weight="regular" />
+        </IconButton>
+        <IconButton
+          className={styles.zoomValue}
+          disabled={!size}
+          onClick={() => setZoom(1)}
+          title={t("panels.files.pdfActualSize")}
+        >
+          {size ? `${Math.round(size.zoom * 100)}%` : "—"}
+        </IconButton>
+        <IconButton
+          disabled={!size || size.zoom >= PDF_MAX_ZOOM}
+          onClick={() => size && setZoom((value) => stepPdfZoom(value ?? size.zoom, 1))}
+          title={t("panels.files.pdfZoomIn")}
+        >
+          <MagnifyingGlassPlus size={16} weight="regular" />
+        </IconButton>
+        <IconButton
+          disabled={!size}
+          onClick={() => setZoom(null)}
+          title={t("panels.files.pdfFitWidth")}
+          active={zoom === null}
+          aria-pressed={zoom === null}
+        >
+          <ArrowsHorizontal size={16} weight="regular" />
+        </IconButton>
+      </PreviewPageControls>
       <section
         className={styles.canvasWrap}
+        data-pdf-scroll=""
         ref={scroller}
         onScroll={onScroll}
         onKeyDown={(event) => {
-          // 上下方向键和 Page Up/Down 由滚动容器原生处理；横向无溢出时保留左右快捷跳页。
-          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          if (event.ctrlKey && event.key.toLowerCase() === "a") {
+            event.preventDefault();
+            const active = event.currentTarget.querySelector(
+              '[data-pdf-page][aria-current="page"]',
+            );
+            if (active) window.getSelection()?.selectAllChildren(active);
+            return;
+          }
           if (event.currentTarget.scrollWidth > event.currentTarget.clientWidth) return;
           const step = previewPageStep(event.nativeEvent);
           if (step === null) return;

@@ -1,12 +1,12 @@
 import { getPdfViewportSize } from "./pdfViewport";
+import { type PreviewBlock, previewWindow } from "./previewScroll";
 
 export interface PdfDimensions {
   width: number;
   height: number;
 }
 
-export interface PdfPageFrame {
-  top: number;
+export interface PdfPageFrame extends PreviewBlock {
   size: ReturnType<typeof getPdfViewportSize>;
 }
 
@@ -36,47 +36,45 @@ export function layoutPdfPages(
     const top = height;
     width = Math.max(width, size.width);
     height += size.height;
-    return { top, size };
+    return { top, height: size.height, size };
   });
   return { pages, width, height, viewport };
 }
 
-function pageAt(pages: readonly PdfPageFrame[], offset: number): number {
-  let start = 0;
-  let end = pages.length;
-  while (start + 1 < end) {
-    const middle = Math.floor((start + end) / 2);
-    if (pages[middle].top <= offset) start = middle;
-    else end = middle;
-  }
-  return start;
+/** 只绘制视口和上下各半屏。 */
+export function pdfPageWindow(layout: PdfLayout, scrollTop: number, target?: number) {
+  const { pages, viewport } = layout;
+  return previewWindow(pages, scrollTop, viewport.height, viewport.height / 2, target);
 }
 
-/** 只绘制视口和上下各半屏；首尾不足一屏时仍能定位、复制最后一页。 */
-export function pdfPageWindow(layout: PdfLayout, scrollTop: number) {
-  const { pages, viewport, height } = layout;
-  const margin = viewport.height / 2;
-  const first = pageAt(pages, scrollTop - margin);
-  const last = pageAt(pages, scrollTop + viewport.height + margin);
-  let current = pageAt(pages, scrollTop);
-  const { top, size } = pages[current];
-  if (scrollTop > 0 && scrollTop + viewport.height >= height - 1) {
-    current = pages.length - 1;
-  } else if (scrollTop > top + size.height - Math.min(margin, size.height / 2)) {
-    current = Math.min(current + 1, last);
-  }
-  return { first, last, current };
+/** 宽页边缘滚进窄页时，只有整页都在视口外才横向纠偏，避免干扰用户查阅同列。 */
+export function pdfReadingLeft(layout: PdfLayout, current: number, left: number): number {
+  const width = layout.pages[current].size.width;
+  const start = (layout.width - width) / 2;
+  const viewport = layout.viewport.width;
+  if (left + viewport > start && left < start + width) return left;
+  if (width <= viewport) return (layout.width - viewport) / 2;
+  return left < start ? start : start + width - viewport;
 }
 
 /** 以当前页而不是整份文档的百分比为锚点，修正缩放、调宽和上方异形页补测引起的偏移。 */
 export function pdfScrollAnchor(
   previous: PdfLayout,
   next: PdfLayout,
-  position: { current: number; left: number; top: number },
+  position: { current: number; left: number; top: number; jumped?: boolean },
 ) {
   const before = previous.pages[position.current];
   const after = next.pages[position.current];
   const x = (position.left + (previous.viewport.width - previous.width) / 2) / before.size.width;
+  const left = (next.width - next.viewport.width) / 2 + x * after.size.width;
+  if (position.jumped) return { left, top: after.top };
+  if (
+    position.top > 0 &&
+    position.current === previous.pages.length - 1 &&
+    position.top + previous.viewport.height >= previous.height - 1
+  ) {
+    return { left, top: Math.max(0, next.height - next.viewport.height) };
+  }
   const offset = position.top - before.top;
   // 一屏能放多页时，视口中心可能已经落在别页，不能拿它推算当前页的缩放锚点。
   const beforeSpan = Math.min(previous.viewport.height, before.size.height);
@@ -85,8 +83,5 @@ export function pdfScrollAnchor(
     offset <= 1
       ? offset * Math.min(1, next.viewport.height / previous.viewport.height)
       : ((offset + beforeSpan / 2) / before.size.height) * after.size.height - afterSpan / 2;
-  return {
-    left: (next.width - next.viewport.width) / 2 + x * after.size.width,
-    top: after.top + y,
-  };
+  return { left, top: after.top + y };
 }

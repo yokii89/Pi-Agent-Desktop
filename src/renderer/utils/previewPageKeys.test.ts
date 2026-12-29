@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { previewPageStep } from "./previewPageKeys";
+import { parsePreviewPage, previewPageStep } from "./previewPageKeys";
 
 function keyEvent(key: string, overrides: Partial<KeyboardEvent> = {}): KeyboardEvent {
   return {
@@ -15,15 +15,23 @@ function keyEvent(key: string, overrides: Partial<KeyboardEvent> = {}): Keyboard
 }
 
 describe("previewPageStep", () => {
-  it("maps all arrow directions to previous or next page", () => {
+  it("validates direct jumps without clamping or accepting fractional pages", () => {
+    expect(parsePreviewPage(" 18 ", 120)).toBe(17);
+    for (const input of ["0", "121", "1.5", "-2", "1e2", "", "NaN"])
+      expect(parsePreviewPage(input, 120)).toBeNull();
+  });
+
+  it("only uses horizontal keys for page turns", () => {
     expect(previewPageStep(keyEvent("ArrowLeft"))).toBe(-1);
-    expect(previewPageStep(keyEvent("ArrowUp"))).toBe(-1);
+    expect(previewPageStep(keyEvent("ArrowUp"))).toBeNull();
     expect(previewPageStep(keyEvent("ArrowRight"))).toBe(1);
-    expect(previewPageStep(keyEvent("ArrowDown"))).toBe(1);
+    expect(previewPageStep(keyEvent("ArrowDown"))).toBeNull();
+    expect(previewPageStep(keyEvent("PageDown"))).toBeNull();
   });
 
   it("leaves modified, handled and IME events alone", () => {
     expect(previewPageStep(keyEvent("ArrowRight", { ctrlKey: true }))).toBeNull();
+    expect(previewPageStep(keyEvent("ArrowRight", { shiftKey: true }))).toBeNull();
     expect(previewPageStep(keyEvent("ArrowRight", { metaKey: true }))).toBeNull();
     expect(previewPageStep(keyEvent("ArrowRight", { altKey: true }))).toBeNull();
     expect(previewPageStep(keyEvent("ArrowRight", { defaultPrevented: true }))).toBeNull();

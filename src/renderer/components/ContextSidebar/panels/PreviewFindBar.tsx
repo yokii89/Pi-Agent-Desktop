@@ -6,8 +6,8 @@ import styles from "./PreviewFindBar.module.css";
 
 interface PreviewFindBarProps {
   query: string;
-  /** 命中总数。 */
-  count: number;
+  /** 没有可靠结果（如中途取消）时传 null，不显示「无匹配」。 */
+  count: number | null;
   /** 当前命中序号（1-based）；无命中或尚未选择结果时为 0。 */
   current: number;
   focusTick?: number;
@@ -68,7 +68,7 @@ export function PreviewFindBar({
         }}
       />
       <span className={styles.count} aria-live="polite">
-        {query.length === 0
+        {query.length === 0 || count === null
           ? ""
           : count > 0
             ? current > 0
@@ -81,18 +81,10 @@ export function PreviewFindBar({
           <Stop size={16} weight="regular" />
         </IconButton>
       )}
-      <IconButton
-        title={t("panels.files.findPrev")}
-        disabled={count === 0}
-        onClick={() => onStep(-1)}
-      >
+      <IconButton title={t("panels.files.findPrev")} disabled={!count} onClick={() => onStep(-1)}>
         <CaretUp size={16} weight="regular" />
       </IconButton>
-      <IconButton
-        title={t("panels.files.findNext")}
-        disabled={count === 0}
-        onClick={() => onStep(1)}
-      >
+      <IconButton title={t("panels.files.findNext")} disabled={!count} onClick={() => onStep(1)}>
         <CaretDown size={16} weight="regular" />
       </IconButton>
       <IconButton title={t("common.close")} onClick={onClose}>

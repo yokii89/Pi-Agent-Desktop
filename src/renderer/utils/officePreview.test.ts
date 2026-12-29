@@ -67,6 +67,7 @@ describe("Office parser boundaries", () => {
       totalColumns: 3,
       range: "D50000:F50002",
       truncated: false,
+      shifted: false,
     });
   });
 

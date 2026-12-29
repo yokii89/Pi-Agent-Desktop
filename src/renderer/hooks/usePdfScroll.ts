@@ -4,8 +4,10 @@ import {
   type PdfDimensions,
   type PdfLayout,
   pdfPageWindow,
+  pdfReadingLeft,
   pdfScrollAnchor,
 } from "../utils/pdfLayout";
+import { liveScrollOffset } from "../utils/previewScroll";
 import { useDevicePixelRatio } from "./useDevicePixelRatio";
 
 interface ScrollPosition {
@@ -13,6 +15,7 @@ interface ScrollPosition {
   top: number;
   left: number;
   current: number;
+  jumped: boolean;
 }
 
 /** 文档内统一使用从 0 开始的页索引，只有 PDF.js 和界面文案使用页码。 */
@@ -53,7 +56,7 @@ export function usePdfScroll(pageCount: number, firstPage: PdfDimensions) {
   }, []);
 
   const syncScroll = useCallback(
-    (target?: number) => {
+    (target?: number, jumped = false) => {
       const element = scroller.current;
       if (!layout || !element?.clientHeight) return;
       const { scrollTop: top, scrollLeft: left } = element;
@@ -63,14 +66,12 @@ export function usePdfScroll(pageCount: number, firstPage: PdfDimensions) {
         previous.left = left;
         return;
       }
-      const next = pdfPageWindow(layout, top);
-      if (target !== undefined) {
-        const page = layout.pages[target];
-        if (page.top < top + layout.viewport.height && page.top + page.size.height > top) {
-          next.current = target;
-        }
+      const next = pdfPageWindow(layout, top, target);
+      if (previous && previous.current !== next.current) {
+        const visibleLeft = pdfReadingLeft(layout, next.current, left);
+        if (visibleLeft !== left) element.scrollLeft = visibleLeft;
       }
-      position.current = { layout, top, left, current: next.current };
+      position.current = { layout, top, left: element.scrollLeft, current: next.current, jumped };
       setRange((old) =>
         old.first === next.first && old.last === next.last && old.current === next.current
           ? old
@@ -84,8 +85,25 @@ export function usePdfScroll(pageCount: number, firstPage: PdfDimensions) {
     const element = scroller.current;
     if (!layout || !element?.clientHeight) return;
     const previous = position.current;
-    if (previous) element.scrollTo(pdfScrollAnchor(previous.layout, layout, previous));
-    syncScroll(previous?.current);
+    if (!previous) {
+      syncScroll();
+      return;
+    }
+    const top = liveScrollOffset(
+      previous.top,
+      element.scrollTop,
+      element.scrollHeight - element.clientHeight,
+    );
+    const left = liveScrollOffset(
+      previous.left,
+      element.scrollLeft,
+      element.scrollWidth - element.clientWidth,
+    );
+    const moved = top !== previous.top;
+    const current = moved ? pdfPageWindow(previous.layout, top).current : previous.current;
+    const jumped = !moved && previous.jumped;
+    element.scrollTo(pdfScrollAnchor(previous.layout, layout, { top, left, current, jumped }));
+    syncScroll(current, jumped);
   }, [layout, syncScroll]);
 
   function goToPage(index: number): void {
@@ -96,7 +114,7 @@ export function usePdfScroll(pageCount: number, firstPage: PdfDimensions) {
       (layout.width - Math.max(page.size.width, layout.viewport.width)) / 2,
       page.top,
     );
-    syncScroll(index);
+    syncScroll(index, true);
   }
 
   return {

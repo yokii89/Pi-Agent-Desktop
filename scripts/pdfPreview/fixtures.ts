@@ -21,7 +21,7 @@ export function pdfFixtures(
     for (let page = 2; page <= pageCount; page++) {
       pageRefs.push(`${objects.length + 1} 0 R`);
       // 异形页出现在开头和末尾，覆盖首次加载与拖动滚动条跳过未测页两种路径。
-      const rotation = page === 2 || page === pageCount - 1 ? 90 : 0;
+      const rotation = page === 2 || page >= pageCount - 1 ? 90 : 0;
       objects.push(
         `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 240] /Rotate ${rotation} /Resources << ${resources} >> /Contents 4 0 R >>`,
       );

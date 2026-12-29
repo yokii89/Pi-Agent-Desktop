@@ -29,17 +29,24 @@ export function previewHighlights(root: HTMLElement | null): typeof CSS.highligh
   return view?.CSS?.highlights;
 }
 
-/** Office 页与命中范围共用沙箱内的视口，不滚动外层文件面板。 */
-export function revealFrameRange(range: Range): boolean {
-  const doc = range.startContainer.ownerDocument;
-  if (!doc?.defaultView?.frameElement) return false;
-  const scroller = doc.getElementById("office-content");
+/** 分页文档只滚动自己的阅读区。PDF 放大后要按命中字符而不是整行做双轴定位。 */
+export function revealPageRange(range: Range): boolean {
+  const node = range.startContainer;
+  const doc = node.ownerDocument;
+  const scroller = doc?.defaultView?.frameElement
+    ? doc.getElementById("office-content")
+    : node.parentElement?.closest<HTMLElement>("[data-pdf-scroll]");
   if (!scroller) return false;
   const rect = range.getBoundingClientRect();
   const bounds = scroller.getBoundingClientRect();
-  if (rect.top < bounds.top) scroller.scrollTop += rect.top - bounds.top;
-  else if (rect.bottom > bounds.top + scroller.clientHeight)
-    scroller.scrollTop += rect.bottom - bounds.top - scroller.clientHeight;
+  const bottom = bounds.top + scroller.clientHeight;
+  const right = bounds.left + scroller.clientWidth;
+  if (rect.top < bounds.top || rect.height > scroller.clientHeight)
+    scroller.scrollTop += rect.top - bounds.top;
+  else if (rect.bottom > bottom) scroller.scrollTop += rect.bottom - bottom;
+  if (rect.left < bounds.left || rect.width > scroller.clientWidth)
+    scroller.scrollLeft += rect.left - bounds.left;
+  else if (rect.right > right) scroller.scrollLeft += rect.right - right;
   return true;
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { layoutOfficeBlocks, officeBlockWindow, officeScrollAnchor } from "./officeLayout";
+import { liveScrollOffset } from "./previewScroll";
 
 describe("Office 连续阅读窗口", () => {
   it("按真实高度留页间距，首尾不额外占位", () => {
@@ -39,6 +40,19 @@ describe("Office 连续阅读窗口", () => {
     const layout = layoutOfficeBlocks([1300, 1500, 26]);
     expect(officeBlockWindow(layout, 1000, 650)).toEqual({ first: 0, last: 1, current: 1 });
     expect(officeBlockWindow(layout, 2176, 650)).toEqual({ first: 1, last: 2, current: 2 });
+  });
+
+  it("补测前的滚动优先，只有布局缩短导致的夹回才沿用旧锚点", () => {
+    expect(liveScrollOffset(80, 250, 800)).toBe(250);
+    expect(liveScrollOffset(800, 599.6, 600)).toBe(800);
+    expect(liveScrollOffset(800, 100, 600)).toBe(100);
+  });
+
+  it("补测后的长末页，显式跳页从页首开始，自然滚到底则仍看到末尾", () => {
+    const before = layoutOfficeBlocks([800, 180]);
+    const after = layoutOfficeBlocks([800, 1100]);
+    expect(officeScrollAnchor(before, after, 1, 480, 500, true)).toBe(800);
+    expect(officeScrollAnchor(before, after, 1, 480, 500)).toBe(1900);
   });
 
   it("修正上方补测高度、调宽后保留页内位置与末尾锚点", () => {

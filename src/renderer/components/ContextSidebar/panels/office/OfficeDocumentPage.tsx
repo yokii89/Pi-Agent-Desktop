@@ -6,16 +6,17 @@ import {
 import { useT } from "../../../../hooks/useT";
 import { officePreviewIssue } from "../../../../office/officeArchive";
 import type { OfficePageSource } from "../../../../office/renderOfficePages";
-import type { OfficeBlock } from "../../../../utils/officeLayout";
+import type { PreviewBlock } from "../../../../utils/previewScroll";
 
 interface Props {
   source: OfficePageSource;
   index: number;
-  block?: OfficeBlock;
+  block?: PreviewBlock;
   zoom: number;
   current: boolean;
   onMeasure: (index: number, width: number, height: number) => void;
   onCurrent: (page: HTMLElement | null) => void;
+  onMatchPage?: (page: HTMLElement | null) => void;
   onFailure: (issue: OfficePreviewIssue) => void;
 }
 
@@ -28,6 +29,7 @@ export function OfficeDocumentPage({
   current,
   onMeasure,
   onCurrent,
+  onMatchPage,
   onFailure,
 }: Props) {
   const t = useT();
@@ -82,9 +84,15 @@ export function OfficeDocumentPage({
     };
   }, [current, page, onCurrent]);
 
+  useLayoutEffect(() => {
+    if (!page || !onMatchPage) return;
+    onMatchPage(page);
+    return () => onMatchPage(null);
+  }, [page, onMatchPage]);
+
   return (
     <div className="office-slot" style={{ top: block?.top ?? 0, height: block?.height }}>
-      {!page && <span role="status">{t("panels.files.office.loading")}</span>}
+      {current && !page && <span role="status">{t("panels.files.office.loading")}</span>}
       <div ref={host} style={{ zoom }} />
     </div>
   );

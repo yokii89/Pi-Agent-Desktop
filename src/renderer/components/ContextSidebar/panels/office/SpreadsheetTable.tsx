@@ -28,7 +28,8 @@ export function SpreadsheetTable({
   target: OfficeSearchTarget | null;
 }) {
   const t = useT();
-  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [scroller, setScroller] = useState<HTMLElement | null>(null);
+  const header = useRef<HTMLTableSectionElement>(null);
   const [heights, setHeights] = useState<number[]>([]);
   const count = Math.ceil(sheet.rows.length / OFFICE_TABLE_BLOCK_ROWS);
   const measure = useCallback((index: number, height: number) => {
@@ -50,7 +51,7 @@ export function SpreadsheetTable({
       }),
     );
   }, [count, heights, sheet.rows.length]);
-  const { range, goToBlock } = useOfficeScroll(scroller, layout);
+  const { range, goToBlock } = useOfficeScroll(scroller, layout, header);
   const first = layout?.blocks[range.first];
   const last = layout?.blocks[range.last];
   const before = first?.top ?? 0;
@@ -79,17 +80,20 @@ export function SpreadsheetTable({
   );
 
   return (
-    <div
+    <section
       ref={setScroller}
       className={`${tableStyles.scroll} ${styles.sheetScroll}`}
       data-selectable-text=""
+      aria-label={name}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: The grid must accept keyboard scrolling on both axes.
+      tabIndex={0}
     >
       <table
         data-office-sheet={name}
         className={`${tableStyles.table} ${styles.sheetTable}`}
         style={{ "--office-table-columns": sheet.columns.length + 1 } as CSSProperties}
       >
-        <thead>
+        <thead ref={header}>
           <tr>
             <th scope="col" aria-label={t("panels.files.office.row")} />
             {sheet.columns.map((column) => (
@@ -114,7 +118,7 @@ export function SpreadsheetTable({
           </tbody>
         )}
       </table>
-    </div>
+    </section>
   );
 }
 

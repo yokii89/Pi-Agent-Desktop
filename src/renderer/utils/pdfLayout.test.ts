@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutPdfPages, pdfPageWindow, pdfScrollAnchor } from "./pdfLayout";
+import { layoutPdfPages, pdfPageWindow, pdfReadingLeft, pdfScrollAnchor } from "./pdfLayout";
 
 const portrait = { width: 600, height: 900 };
 const landscape = { width: 900, height: 600 };
@@ -45,6 +45,17 @@ describe("continuous PDF layout", () => {
     expect(pdfPageWindow(layout, layout.height - viewport.height).current).toBe(2);
   });
 
+  it("brings a completely clipped narrow page into view without fighting normal horizontal scrolling", () => {
+    const narrow = { width: 100, height: 900 };
+    const layout = layoutPdfPages([landscape, portrait, narrow], viewport, 3, 1);
+    expect(pdfReadingLeft(layout, 1, 0)).toBe(600);
+    expect(pdfReadingLeft(layout, 1, 3300)).toBe(2700);
+    expect(pdfReadingLeft(layout, 1, 500)).toBe(500);
+    expect(pdfReadingLeft(layout, 0, 3300)).toBe(3300);
+    const fitted = layoutPdfPages([landscape, narrow], viewport, 1, 1);
+    expect(pdfReadingLeft(fitted, 1, 0)).toBe(450);
+  });
+
   it("compensates for a newly measured preceding page without moving the reading position", () => {
     const before = layoutPdfPages([portrait, portrait, portrait], viewport, null, 1);
     const after = layoutPdfPages([portrait, landscape, portrait], viewport, null, 1);
@@ -53,6 +64,16 @@ describe("continuous PDF layout", () => {
       left: 0,
       top: after.pages[2].top - 90,
     });
+  });
+
+  it("pins a natural end scroll, but not a direct jump, when the last page grows", () => {
+    const before = layoutPdfPages([portrait, landscape], viewport, null, 1);
+    const after = layoutPdfPages([portrait, portrait], viewport, null, 1);
+    const atEnd = { current: 1, left: 0, top: before.height - viewport.height };
+    expect(pdfScrollAnchor(before, after, atEnd).top).toBe(after.height - viewport.height);
+    expect(pdfScrollAnchor(before, after, { ...atEnd, jumped: true }).top).toBe(after.pages[1].top);
+    expect(pdfPageWindow(before, atEnd.top, 0).current).toBe(0);
+    expect(pdfPageWindow(before, atEnd.top, 2).current).toBe(1);
   });
 
   it("does not jump past a short page when zooming into a multi-page viewport", () => {

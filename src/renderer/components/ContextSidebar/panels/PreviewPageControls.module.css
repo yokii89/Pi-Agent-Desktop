@@ -1,18 +1,28 @@
-.jump,
-.jump label {
-  display: inline-flex;
+.toolbar,
+.group,
+.group label {
+  display: flex;
   align-items: center;
-  gap: var(--spacing-xs);
-  min-width: 0;
+  white-space: nowrap;
 }
 
-.jump {
+.toolbar {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--spacing-xs);
+  padding-bottom: var(--spacing-sm);
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
 }
 
-.jump input {
-  width: var(--office-page-input-width);
+.group label {
+  gap: var(--spacing-xs);
+}
+
+.group input {
   padding: var(--spacing-xs);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
@@ -23,10 +33,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.jump input:focus-visible {
+.group input:focus-visible {
   outline: 1px solid var(--color-accent);
 }
 
-.jump input[aria-invalid="true"] {
+.group input[aria-invalid="true"] {
   border-color: var(--color-danger);
 }

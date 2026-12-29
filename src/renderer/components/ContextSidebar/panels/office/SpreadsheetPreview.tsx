@@ -1,4 +1,4 @@
-import { Copy } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, Copy } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   OFFICE_PARSE_TIMEOUT_MS,
@@ -169,8 +169,10 @@ export function SpreadsheetPreview({
       kind: "spreadsheet",
       search,
       navigate,
-      clearTarget: () =>
-        setView((value) => (value?.target ? { ...value, target: undefined } : value)),
+      clearTarget: () => {
+        pendingTarget.current = undefined;
+        setView((value) => (value?.target ? { ...value, target: undefined } : value));
+      },
       previewKey: `${index}:${view?.sheet.range ?? "loading"}`,
     });
     return () => onSearchProvider(null);
@@ -191,17 +193,29 @@ export function SpreadsheetPreview({
   };
   return (
     <>
-      <div className={styles.sheetToolbar}>
-        {sheets.length > 0 && (
-          <Select
-            ariaLabel={t("panels.files.office.sheet")}
-            rootClassName={styles.sheetSelect}
-            value={String(index)}
-            options={sheets.map((name, i) => ({ value: String(i), label: name }))}
-            onChange={selectSheet}
-          />
-        )}
-        <div className={styles.sheetActions}>
+      {sheets.length > 0 && (
+        <div className={styles.sheetToolbar}>
+          {sheets.length > 1 ? (
+            <Select
+              ariaLabel={t("panels.files.office.sheet")}
+              rootClassName={styles.sheetSelect}
+              value={String(index)}
+              options={sheets.map((name, i) => ({ value: String(i), label: name }))}
+              onChange={selectSheet}
+            />
+          ) : (
+            <span className={styles.sheetName} title={sheets[0]}>
+              {sheets[0]}
+            </span>
+          )}
+          {sheet?.shifted && (
+            <IconButton
+              title={t("panels.files.office.sheetStart")}
+              onClick={() => selectSheet(String(index))}
+            >
+              <ArrowCounterClockwise size={16} weight="regular" />
+            </IconButton>
+          )}
           <IconButton
             title={t("panels.files.office.copyCells")}
             disabled={!sheet?.rows.length}
@@ -210,7 +224,7 @@ export function SpreadsheetPreview({
             <Copy size={16} weight="regular" />
           </IconButton>
         </div>
-      </div>
+      )}
       {!sheet ? (
         <p className={styles.note} role="status">
           {t("panels.files.office.loading")}
@@ -219,30 +233,24 @@ export function SpreadsheetPreview({
         <p className={styles.note}>{t("panels.files.csvEmpty")}</p>
       ) : (
         <>
-          <div className={styles.sheetMetadata}>
-            <p className={styles.sheetSize}>
-              {t(
-                sheet.truncated
-                  ? "panels.files.office.sheetTruncated"
-                  : "panels.files.office.sheetSize",
-                {
-                  rows: sheet.rows.length,
-                  columns: sheet.columns.length,
-                  totalRows: sheet.totalRows,
-                  totalColumns: sheet.totalColumns,
-                },
-              )}
+          {(sheet.truncated || sheet.rows[0].number !== 1 || sheet.columns[0] !== "A") && (
+            <p
+              className={styles.note}
+              title={t("panels.files.office.sheetSize", {
+                rows: sheet.totalRows,
+                columns: sheet.totalColumns,
+              })}
+            >
+              {sheet.truncated
+                ? t("panels.files.office.sheetTruncated", { range: sheet.range })
+                : sheet.range}
             </p>
-            <p className={styles.sheetRange}>
-              {t("panels.files.office.range", { range: sheet.range })}
-            </p>
-          </div>
+          )}
           <SpreadsheetTable
             sheet={sheet}
             name={sheets[index]}
             target={searchOpen ? (view?.target ?? null) : null}
           />
-          <p className={styles.note}>{t("panels.files.office.valuesOnly")}</p>
         </>
       )}
     </>

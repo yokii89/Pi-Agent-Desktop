@@ -1,4 +1,3 @@
-import { ArrowDown, ArrowUp, Copy } from "@phosphor-icons/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { OfficePreviewIssue } from "../../../../../shared/officePreview";
@@ -16,10 +15,8 @@ import { copyTextToClipboard } from "../../../../utils/clipboard";
 import { layoutOfficeBlocks } from "../../../../utils/officeLayout";
 import { PREVIEW_CONTENT_EVENT, PREVIEW_SELECTION_EVENT } from "../../../../utils/previewDocument";
 import { previewPageStep } from "../../../../utils/previewPageKeys";
-import { IconButton } from "../../../ui/IconButton";
+import { PreviewPageControls } from "../PreviewPageControls";
 import { OfficeDocumentPage } from "./OfficeDocumentPage";
-import { OfficePageJump } from "./OfficePageJump";
-import styles from "./OfficePreview.module.css";
 
 interface Props {
   frame: HTMLIFrameElement;
@@ -46,6 +43,7 @@ export function OfficeDocumentReader({
   const [width, setWidth] = useState(0);
   const [sizes, setSizes] = useState<{ width: number; height: number }[]>([]);
   const [current, setCurrent] = useState<HTMLElement | null>(null);
+  const [matchPage, setMatchPage] = useState<HTMLElement | null>(null);
   const [target, setTarget] = useState<OfficeSearchTarget | null>(null);
   const targetTick = useRef(0);
 
@@ -104,7 +102,7 @@ export function OfficeDocumentReader({
         return;
       }
       // 上下键、Page Up/Down 和滚轮都交给同一原生滚动盒。
-      if (searchOpen || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+      if (searchOpen || scroller.scrollWidth > scroller.clientWidth) return;
       const step = previewPageStep(event);
       if (step === null) return;
       event.preventDefault();
@@ -120,13 +118,14 @@ export function OfficeDocumentReader({
     frame.dispatchEvent(new Event(PREVIEW_SELECTION_EVENT, { bubbles: true }));
   }, [frame, current]);
   const location = target?.hit.location;
+  // 同屏的另一张幻灯片成为当前页时，仍然可见的搜索结果不应丢失高亮。
   const highlighted =
     searchOpen &&
     target &&
     location?.kind === "page" &&
-    current?.dataset.officePage === String(location.page + 1);
+    matchPage?.dataset.officePage === String(location.page + 1);
   useOfficeSearchHighlight(
-    current,
+    matchPage,
     highlighted ? target.query : "",
     highlighted ? location.occurrence : 0,
     target?.tick,
@@ -140,26 +139,15 @@ export function OfficeDocumentReader({
   };
   return (
     <>
-      <div className={styles.toolbar}>
-        <IconButton
-          title={t("panels.files.office.previousPage")}
-          disabled={!ready || page === 0}
-          onClick={() => goToBlock(page - 1)}
-        >
-          <ArrowUp size={16} weight="regular" />
-        </IconButton>
-        <OfficePageJump kind={format} page={page} total={source.length} onChange={goToBlock} />
-        <IconButton
-          title={t("panels.files.office.nextPage")}
-          disabled={!ready || page === source.length - 1}
-          onClick={() => goToBlock(page + 1)}
-        >
-          <ArrowDown size={16} weight="regular" />
-        </IconButton>
-        <IconButton title={t("panels.files.copyPageText")} disabled={!current} onClick={copyPage}>
-          <Copy size={16} weight="regular" />
-        </IconButton>
-      </div>
+      <PreviewPageControls
+        page={page}
+        total={source.length}
+        label={t(
+          format === "pptx" ? "panels.files.office.slideLabel" : "panels.files.office.readingPage",
+        )}
+        onChange={ready ? goToBlock : null}
+        onCopy={current ? copyPage : null}
+      />
       {createPortal(
         <div className="office-pages" style={{ height: layout?.height }}>
           {Array.from({ length: range.last - range.first + 1 }, (_, offset) => {
@@ -174,6 +162,11 @@ export function OfficeDocumentReader({
                 current={index === page}
                 onMeasure={measure}
                 onCurrent={setCurrent}
+                onMatchPage={
+                  searchOpen && location?.kind === "page" && location.page === index
+                    ? setMatchPage
+                    : undefined
+                }
                 onFailure={onFailure}
               />
             );

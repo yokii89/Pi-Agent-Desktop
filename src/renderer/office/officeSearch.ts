@@ -120,10 +120,3 @@ export function officeColumnIndex(label: string): number {
   for (const character of label) value = value * 26 + character.charCodeAt(0) - 64;
   return value - 1;
 }
-
-/** Validate navigation input without silently clamping a typo to another page. */
-export function parseOfficePage(value: string, total: number): number | null {
-  if (!/^\d+$/.test(value.trim())) return null;
-  const page = Number(value);
-  return Number.isSafeInteger(page) && page >= 1 && page <= total ? page - 1 : null;
-}

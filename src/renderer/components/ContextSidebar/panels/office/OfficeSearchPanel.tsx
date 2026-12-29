@@ -6,6 +6,7 @@ import type {
   OfficeSearchScope,
   OfficeSearchUpdate,
 } from "../../../../office/officeSearchTypes";
+import { revealInNearestScroller } from "../../../../utils/revealInScroller";
 import { PreviewFindBar } from "../PreviewFindBar";
 import styles from "./OfficeSearchPanel.module.css";
 
@@ -30,6 +31,7 @@ export function OfficeSearchPanel({
   const [result, setResult] = useState(EMPTY);
   const [state, setState] = useState<"idle" | "running" | "done" | "cancelled" | "error">("idle");
   const [selected, setSelected] = useState<string | null>(null);
+  const selectedButton = useRef<HTMLButtonElement>(null);
   const [retry, setRetry] = useState(0);
   const search = provider?.search;
   const previewKey = scope === "preview" ? provider?.previewKey : undefined;
@@ -77,6 +79,10 @@ export function OfficeSearchPanel({
     };
   }, [search, query, scope, previewKey, retry]);
 
+  useEffect(() => {
+    if (selected && selectedButton.current) revealInNearestScroller(selectedButton.current);
+  }, [selected]);
+
   const cancel = (): void => {
     controller.current?.abort();
     setState("cancelled");
@@ -98,6 +104,20 @@ export function OfficeSearchPanel({
         : (index + delta + result.hits.length) % result.hits.length,
     );
   };
+  const interrupted = state === "cancelled" || state === "error";
+  let status: string | null = null;
+  if (!provider) status = t("panels.files.office.loading");
+  else if (state === "cancelled") status = t("panels.files.office.searchCancelled");
+  else if (state === "error") status = t("panels.files.office.searchFailed");
+  else if (state === "running" && result.total > 0)
+    status = t("panels.files.office.searchProgress", {
+      processed: result.processed,
+      total: result.total,
+    });
+  else if (!query.trim() && provider.kind !== "spreadsheet")
+    status = t("panels.files.office.searchDocumentScope");
+  // 进度和中断信息已有专门的提示；只有完整搜索结束后才能断言无匹配。
+  const showEmptyCount = (state === "done" && !result.limited) || (state === "running" && !status);
   return (
     <section
       className={styles.panel}
@@ -112,7 +132,7 @@ export function OfficeSearchPanel({
     >
       <PreviewFindBar
         query={query}
-        count={result.hits.length}
+        count={result.hits.length || (showEmptyCount ? 0 : null)}
         current={result.hits.findIndex((hit) => hit.id === selected) + 1}
         focusTick={focusTick}
         busy={state === "running"}
@@ -124,33 +144,16 @@ export function OfficeSearchPanel({
         onClose={onClose}
         onCancel={cancel}
       />
-      <div className={styles.status} aria-live="polite">
-        <span>
-          {!provider
-            ? t("panels.files.office.loading")
-            : state === "running"
-              ? t("panels.files.office.searchProgress", {
-                  processed: result.processed,
-                  total: result.total,
-                })
-              : state === "cancelled"
-                ? t("panels.files.office.searchCancelled")
-                : state === "error"
-                  ? t("panels.files.office.searchFailed")
-                  : query.trim()
-                    ? t("panels.files.office.searchCount", { count: result.hits.length })
-                    : t(
-                        provider.kind === "spreadsheet"
-                          ? "panels.files.office.searchPreviewScope"
-                          : "panels.files.office.searchDocumentScope",
-                      )}
-        </span>
-        {(state === "cancelled" || state === "error") && (
-          <button type="button" onClick={() => setRetry((value) => value + 1)}>
-            {t("common.retry")}
-          </button>
-        )}
-      </div>
+      {status && (
+        <div className={styles.status} aria-live="polite">
+          <span>{status}</span>
+          {interrupted && (
+            <button type="button" onClick={() => setRetry((value) => value + 1)}>
+              {t("common.retry")}
+            </button>
+          )}
+        </div>
+      )}
       {provider?.kind === "spreadsheet" && (
         <div className={styles.scope}>
           <span>
@@ -174,6 +177,7 @@ export function OfficeSearchPanel({
             <li key={hit.id}>
               <button
                 type="button"
+                ref={selected === hit.id ? selectedButton : undefined}
                 className={styles.result}
                 aria-current={selected === hit.id || undefined}
                 onClick={() => select(index)}

@@ -22,7 +22,8 @@ export async function checkOfficeSearch(): Promise<void> {
   const search = async (query: string, scope = "preview"): Promise<void> => {
     const start = performance.now();
     await evaluate(`bench.search(${JSON.stringify(query)},${JSON.stringify(scope)})`);
-    await wait(`${searchPanel}?.innerText.includes('找到')`, 30_000);
+    await wait(`${searchPanel}?.querySelector('search[aria-busy="true"]')`);
+    await wait(`${searchPanel}?.querySelector('search[aria-busy="false"]')`, 30_000);
     timings[query] = Math.round(performance.now() - start);
   };
   const jump = async (value: string): Promise<void> => {
@@ -138,7 +139,19 @@ export async function checkOfficeSearch(): Promise<void> {
       "document.querySelector('input[aria-label=\"在文件中查找（Enter 下一个）\"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true,cancelable:true}))",
     );
     await wait(`${results}[43].getAttribute('aria-current')==='true'`);
+    await wait(`${searchPanel}.querySelector('ol').scrollTop>0`);
     checks.push("Shift+Enter 循环到上一个结果");
+    const scroll = `${doc}.getElementById('office-content')`;
+    const slide = `${doc}.querySelector('[data-office-page="117"]')`;
+    await evaluate(
+      `${scroll}.scrollTop=${slide}.closest('.office-slot').offsetTop-${slide}.offsetHeight*parseFloat(${slide}.parentElement.style.zoom)*0.8`,
+    );
+    await wait(`${page}?.dataset.officePage==='116'`);
+    await pause(80);
+    await check(
+      "滚到同屏相邻幻灯片时原命中仍有高亮",
+      `${doc}.defaultView.CSS.highlights.get('pidesk-office-find-active')?.size===1 && ${slide}.getBoundingClientRect().top<${scroll}.clientHeight`,
+    );
     await search("no_such_text_after_selection");
     await check(
       "换关键词清除过期高亮",
@@ -191,6 +204,12 @@ export async function checkOfficeSearch(): Promise<void> {
     );
     await wait("CSS.highlights.get('pidesk-office-find-active')?.size===1");
     checks.push("全文结果加载目标窗口并保持高亮");
+    await evaluate(`document.querySelector('button[title="返回工作表起始区域"]').click()`);
+    await wait(`document.querySelector('[data-office-cell="A1"]')`);
+    await check(
+      "跨窗口定位后可返回工作表起点并释放原高亮",
+      `!document.querySelector('button[title="返回工作表起始区域"]') && !CSS.highlights.has('pidesk-office-find-active') && !document.querySelector('[data-office-cell="A15556"]')`,
+    );
     await open("grid-wide.xlsx");
     await search("列 207");
     await check("默认范围不扫描未预览列", `${results}.length===0`);
