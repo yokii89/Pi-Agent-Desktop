@@ -320,10 +320,10 @@ const initialState: UiState = {
   // 终端面板默认收起：首次进入不侵占 Agent 主工作区；展开时才创建 pty
   terminalPanelVisible: false,
   terminalPanelHeight: TERMINAL_PANEL_DEFAULT_HEIGHT,
-  // 检查器默认停在「拾取」tab：页面区保持最大高度，深看按需切换
+  // 停靠检查器默认只留标签栏，把高度留给网页。
   browserPanelTab: "pick",
   inspectorPaneHeight: INSPECTOR_PANE_DEFAULT_HEIGHT,
-  inspectorPaneCollapsed: false,
+  inspectorPaneCollapsed: true,
   inspectorFloatOpen: false,
   fileSearchTick: 0,
   fileOpenRequest: null,

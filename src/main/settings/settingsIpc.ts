@@ -7,7 +7,6 @@ import { isInputBuddyKind } from "../../shared/inputBuddy";
 import { isInputEffect } from "../../shared/inputEffect";
 import type {
   ApplyAppIconResult,
-  BrowserRecentUrl,
   IpcResult,
   PideskProject,
   PideskSettings,
@@ -47,6 +46,7 @@ import {
   clampSessionStreamFontPx,
   SETTABLE_KEYS,
   sanitizeArchivedSessions,
+  sanitizeRecentUrls,
   sanitizeSessionOrder,
 } from "./schema";
 import { getSettings, updateSettings } from "./settings";
@@ -75,19 +75,6 @@ function sanitizeProjects(value: unknown): PideskProject[] | undefined {
     });
   }
   return projects;
-}
-
-function sanitizeRecentUrls(value: unknown): BrowserRecentUrl[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const urls: BrowserRecentUrl[] = [];
-  for (const raw of value) {
-    if (typeof raw !== "object" || raw === null) continue;
-    const item = raw as Partial<BrowserRecentUrl>;
-    const url = asString(item.url);
-    if (!url) continue;
-    urls.push({ url, at: typeof item.at === "number" ? item.at : Date.now() });
-  }
-  return urls;
 }
 
 function sanitizePinnedSessions(value: unknown): string[] | undefined {

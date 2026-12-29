@@ -3,6 +3,7 @@ import { DEFAULT_FONT_MONO_PRESET, DEFAULT_FONT_UI_PRESET } from "../../shared/f
 import { DEFAULT_INPUT_BUDDY } from "../../shared/inputBuddy";
 import { DEFAULT_INPUT_EFFECT } from "../../shared/inputEffect";
 import {
+  type BrowserRecentUrl,
   clampSessionStreamFontPx,
   DEFAULT_SESSION_STREAM_FONT_PX,
   type PideskSettings,
@@ -145,6 +146,21 @@ export function sanitizeSessionOrder(value: unknown): Record<string, string[]> |
     if (files.length > 0) order[group] = files;
   }
   return order;
+}
+
+/** 旧配置和 IPC 写入共用同一顺序；同一地址只保留最近一次访问。 */
+export function sanitizeRecentUrls(value: unknown): BrowserRecentUrl[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const latest = new Map<string, BrowserRecentUrl>();
+  for (const raw of value) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { url, at } = raw as Partial<BrowserRecentUrl>;
+    if (typeof url !== "string" || !/^https?:\/\//i.test(url) || !URL.canParse(url)) continue;
+    const time = typeof at === "number" && Number.isFinite(at) ? at : 0;
+    const previous = latest.get(url);
+    if (!previous || time > previous.at) latest.set(url, { url, at: time });
+  }
+  return [...latest.values()].sort((a, b) => b.at - a.at);
 }
 
 /** 允许通过 IPC 更新的设置键白名单。 */

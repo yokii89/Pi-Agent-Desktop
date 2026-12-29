@@ -119,6 +119,7 @@ export function BrowserInspector({ floatHost = false }: { floatHost?: boolean })
   // 浮窗打开时主窗整段不渲染：预览页占满侧栏高度（docs/design/38 验收 2）；
   // 停靠 / 关闭只在浮窗标题条操作，不在主窗留占位条。
   const dockedHidden = !floatHost && inspectorFloatOpen;
+  const collapsed = !floatHost && inspectorPaneCollapsed;
 
   const { previewEnabled, hasDrafts, applying, reviewing, error, applyDrafts, subscribeApplied } =
     edit;
@@ -159,17 +160,11 @@ export function BrowserInspector({ floatHost = false }: { floatHost?: boolean })
   return (
     <section
       ref={rootRef}
-      className={[styles.inspector, inspectorPaneCollapsed ? styles.inspectorCollapsed : ""].join(
-        " ",
-      )}
-      style={
-        floatHost || inspectorPaneCollapsed
-          ? undefined
-          : { height: dragHeight ?? inspectorPaneHeight }
-      }
+      className={[styles.inspector, collapsed ? styles.inspectorCollapsed : ""].join(" ")}
+      style={floatHost || collapsed ? undefined : { height: dragHeight ?? inspectorPaneHeight }}
       aria-label={t("browser.inspector.label")}
     >
-      {!inspectorPaneCollapsed && !floatHost && (
+      {!collapsed && !floatHost && (
         <div
           className={[
             styles.resizeHandle,
@@ -187,12 +182,12 @@ export function BrowserInspector({ floatHost = false }: { floatHost?: boolean })
         onSelect={(tab) => dispatch({ type: "setBrowserPanelTab", tab })}
         onRefresh={inspector.refresh}
         refreshDisabled={inspector.nodeId === null}
-        collapsed={inspectorPaneCollapsed && !floatHost}
+        collapsed={collapsed}
         onToggleCollapsed={() => dispatch({ type: "toggleInspectorPaneCollapsed" })}
         floatHost={floatHost}
         onFloat={openFloat}
       />
-      {!inspectorPaneCollapsed && (
+      {!collapsed && (
         /* 内容区即当前二级 tab 的面板（一次只渲染一个），因此直接标成 tabpanel */
         <div
           className={styles.body}

@@ -4,7 +4,6 @@ import {
   ArrowRight,
   ArrowSquareOut,
   Camera,
-  CaretDown,
   Copy,
   Crosshair,
   Globe,
@@ -24,25 +23,8 @@ import { BrowserInspector } from "./browser/BrowserInspector";
 import { BrowserMoreMenu } from "./browser/BrowserMoreMenu";
 import { BrowserNewPageButton } from "./browser/BrowserNewPageButton";
 import { BrowserPermissionBar } from "./browser/BrowserPermissionBar";
+import { BrowserRecentsMenu } from "./browser/BrowserRecentsMenu";
 import { RegionCaptureOverlay } from "./browser/RegionCaptureOverlay";
-
-/** 最近地址排序：localhost / 内网 dev server 优先（P0-5）。 */
-function isLocalUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname;
-    return (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host.endsWith(".local") ||
-      /^(\d{1,3}\.){3}\d{1,3}$/.test(host) ||
-      host.startsWith("192.168.") ||
-      host.startsWith("10.")
-    );
-  } catch {
-    return false;
-  }
-}
 
 /** 页签展示名：有标题用标题，否则 URL host，都没有则占位。 */
 function pageLabel(page: { title: string; url: string; started: boolean }, t: TranslateFn): string {
@@ -78,7 +60,7 @@ function PageTabFavicon({ src }: { src: string | null | undefined }) {
 /**
  * 右侧"浏览器"面板（docs/design/05）：本地开发预览 + 元素拾取。
  * 页面内容由主进程 WebContentsView 覆盖渲染在宿主区域上方；
- * 需要叠在页面上的菜单（更多）走 portal 浮层 + setOverlaySuppressed。
+ * 需要叠在页面上的菜单（最近访问、更多）走 portal 浮层 + setOverlaySuppressed。
  * 多页面：顶部页签条 + 加号直接新建「浏览器」页。
  */
 export function BrowserPanel() {
@@ -86,7 +68,6 @@ export function BrowserPanel() {
   const store = useBrowserStore();
   const { rightSidebarWidth, navCollapsed, rightSidebarOpen } = useUiStore();
   const [addressInput, setAddressInput] = useState(store.url);
-  const [showRecents, setShowRecents] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const addressFocusedRef = useRef(false);
@@ -176,13 +157,7 @@ export function BrowserPanel() {
     const value = addressInput.trim();
     if (!value) return;
     void store.navigate(value);
-    setShowRecents(false);
   };
-
-  const recents = [...store.recentUrls].sort((a, b) => {
-    const localDiff = Number(isLocalUrl(b.url)) - Number(isLocalUrl(a.url));
-    return localDiff !== 0 ? localDiff : b.at - a.at;
-  });
 
   // 页面区高亮边框只表示「圈选中」：浏览子模式下 overlay 已关闭，页面可正常交互
   const selecting = store.pickActive && store.pickMode === "select";
@@ -266,15 +241,7 @@ export function BrowserPanel() {
               if (event.key === "Enter") submitAddress();
             }}
           />
-          <button
-            type="button"
-            className={styles.recentToggle}
-            title={t("browser.recents")}
-            aria-expanded={showRecents}
-            onClick={() => setShowRecents((prev) => !prev)}
-          >
-            <CaretDown size={14} weight="regular" className={showRecents ? styles.caretUp : ""} />
-          </button>
+          <BrowserRecentsMenu />
         </div>
         <div className={styles.trailingActions}>
           <IconButton
@@ -318,37 +285,6 @@ export function BrowserPanel() {
           <BrowserMoreMenu />
         </div>
       </div>
-
-      {showRecents && (
-        <div className={styles.section}>
-          <p className={styles.sectionTitle}>{t("browser.recents.title")}</p>
-          {recents.length === 0 ? (
-            <p className={styles.emptyNote}>{t("browser.recents.empty")}</p>
-          ) : (
-            <ul className={styles.recentList}>
-              {recents.slice(0, 8).map((recent) => (
-                <li key={recent.url}>
-                  <button
-                    type="button"
-                    className={[
-                      styles.recentItem,
-                      isLocalUrl(recent.url) ? styles.recentLocal : "",
-                    ].join(" ")}
-                    title={recent.url}
-                    onClick={() => {
-                      void store.navigate(recent.url);
-                      setShowRecents(false);
-                    }}
-                  >
-                    <Globe size={14} weight="regular" />
-                    <span className={styles.recentUrl}>{recent.url}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
 
       {showErrors && (
         <div className={styles.section}>

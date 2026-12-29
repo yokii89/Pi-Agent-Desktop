@@ -1,6 +1,9 @@
 import { flushSync } from "react-dom";
 import { browserService } from "../services/browserService";
 
+// 从一个菜单直接点开另一个时，前者还在退场，原生视图也已摘除。两者共用同一张垫底图。
+const freezeOwners = new Set<string>();
+
 /** 等两帧 rAF，确保冻结帧 <img> 已完成布局与绘制。 */
 function waitForPaint(): Promise<void> {
   return new Promise((resolve) => {
@@ -40,13 +43,16 @@ export async function prepareOverlayFreeze(
   reason: string,
   applyFreeze: (freeze: string | null) => void,
 ): Promise<void> {
+  freezeOwners.add(reason);
   const freeze = await browserService.captureOverlayFreeze();
-  if (freeze) await decodeFreeze(freeze);
-  flushSync(() => {
-    applyFreeze(freeze);
-  });
-  if (freeze) await waitForPaint();
-  await browserService.setOverlaySuppressed(true, reason);
+  if (freeze) {
+    await decodeFreeze(freeze);
+    if (!freezeOwners.has(reason)) return;
+    flushSync(() => applyFreeze(freeze));
+    await waitForPaint();
+  }
+  // 截帧、解码或等待绘制时侧栏可能已经卸载，不能再次隐藏原生视图。
+  if (freezeOwners.has(reason)) await browserService.setOverlaySuppressed(true, reason);
 }
 
 /**
@@ -58,8 +64,9 @@ export async function releaseOverlayFreeze(
   reason: string,
   applyFreeze: (freeze: string | null) => void,
 ): Promise<void> {
+  freezeOwners.delete(reason);
   await browserService.setOverlaySuppressed(false, reason);
-  applyFreeze(null);
+  if (!freezeOwners.size) applyFreeze(null);
 }
 
 /**
@@ -71,6 +78,7 @@ export async function handoffOverlaySuppress(
   nextReason: string,
   prevReason: string,
 ): Promise<void> {
+  if (freezeOwners.delete(prevReason)) freezeOwners.add(nextReason);
   await browserService.setOverlaySuppressed(true, nextReason);
   void browserService.setOverlaySuppressed(false, prevReason);
 }

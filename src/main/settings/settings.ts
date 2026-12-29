@@ -37,6 +37,7 @@ import {
   DEFAULT_SETTINGS,
   SETTINGS_FILENAME,
   sanitizeArchivedSessions,
+  sanitizeRecentUrls,
   sanitizeSessionOrder,
 } from "./schema";
 
@@ -148,6 +149,7 @@ export function getSettings(): PideskSettings {
   cache = {
     ...DEFAULT_SETTINGS,
     ...settings,
+    browserRecentUrls: sanitizeRecentUrls(loaded.browserRecentUrls) ?? [],
     browserViewportWidth: viewport.width,
     browserViewportHeight: viewport.height,
     locale: normalizeLocalePreference(loaded.locale),

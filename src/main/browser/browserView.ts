@@ -83,7 +83,6 @@ import { resolveInspectorNode } from "./pickTarget";
  */
 
 const MAX_CONSOLE_ERRORS = 50;
-const MAX_RECENT_URLS = 20;
 
 export { MAX_BROWSER_INSTANCES };
 
@@ -419,7 +418,7 @@ function ensureView(entry: BrowserInstance): WebContentsView {
     entry.frameReady = true;
     entry.appliedViewport = null;
     if (entry.id === activeId && (viewport?.height || entry.emulationScale)) applyBoundsFor(entry);
-    if (/^https?:\/\//i.test(url)) recordRecentUrl(url);
+    recordRecentUrl(url);
     // 旧站的 favicon 不能带进新导航；新图标由 page-favicon-updated 异步补推
     entry.favicon = null;
     push(entry.id, { type: "favicon", payload: null });
@@ -439,9 +438,11 @@ function ensureView(entry: BrowserInstance): WebContentsView {
     push(entry.id, { type: "favicon", payload: url });
     pushPagesChanged();
   });
-  // 页内导航（SPA 路由）只更新地址栏，不让托盘元素过期，也不动检查器（DOM 未重建）
-  wc.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
-    if (isMainFrame) pushNavigated(entry, "inpage");
+  // SPA 路由也是真实访问，但 iframe 导航和单纯换标题都不应写入地址栏历史。
+  wc.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (!isMainFrame) return;
+    recordRecentUrl(url);
+    pushNavigated(entry, "inpage");
   });
   wc.on("page-title-updated", () => pushNavigated(entry, "inpage"));
   wc.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
@@ -607,11 +608,10 @@ function pushNavigated(entry: BrowserInstance, kind: "commit" | "inpage"): void 
 }
 
 function recordRecentUrl(url: string): void {
-  const settings = getSettings();
-  const next = [
-    { url, at: Date.now() },
-    ...settings.browserRecentUrls.filter((item) => item.url !== url),
-  ].slice(0, MAX_RECENT_URLS);
+  // 只保存能从地址栏重新打开的页面，文件预览仍走专用通道。
+  if (!/^https?:\/\//i.test(url)) return;
+  const { browserRecentUrls } = getSettings();
+  const next = [{ url, at: Date.now() }, ...browserRecentUrls.filter((item) => item.url !== url)];
   try {
     updateSettings({ browserRecentUrls: next });
   } catch {

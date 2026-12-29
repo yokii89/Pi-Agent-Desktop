@@ -1,0 +1,51 @@
+.root {
+  flex-shrink: 0;
+  height: 100%;
+}
+
+.trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--spacing-lg);
+  border: none;
+  border-radius: var(--radius-overlay-item);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.trigger:hover,
+.trigger[aria-expanded="true"] {
+  color: var(--color-text);
+}
+
+.panel {
+  width: min(26rem, calc(100vw - var(--spacing-md)));
+}
+
+.note {
+  margin: 0;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.scroll {
+  --row-font-size: var(--font-size-sm);
+  max-height: min(50vh, 24rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--color-text);
+}
+
+.scroll svg {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

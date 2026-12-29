@@ -1,5 +1,5 @@
 /* 浏览器面板（docs/design/05）：页面内容由主进程 WebContentsView 覆盖渲染，
-   浮层（最近地址/错误/托盘）一律文档流布局，避免被视图遮挡。 */
+   最近访问与更多菜单使用独立浮层，不参与页面宿主的尺寸计算。 */
 
 .panel {
   display: flex;
@@ -116,6 +116,7 @@
   display: flex;
   align-items: center;
   flex-shrink: 0;
+  margin-left: auto;
   gap: 2px;
 }
 
@@ -134,7 +135,8 @@
   display: flex;
   align-items: center;
   flex: 1;
-  min-width: 0;
+  /* 地址栏至少留出输入位置和历史按钮，再窄就让后面的操作组换行。 */
+  min-width: 6rem;
   height: 26px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -154,26 +156,6 @@
   background: transparent;
   color: var(--color-text);
   font-size: var(--font-size-sm);
-}
-
-.recentToggle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-
-.recentToggle:hover {
-  color: var(--color-text);
-}
-
-.caretUp {
-  transform: rotate(180deg);
 }
 
 /* 工具按钮 */
@@ -198,7 +180,7 @@
   pointer-events: none;
 }
 
-/* 文档流内的展开 section（最近地址 / 控制台错误） */
+/* 文档流内的控制台错误 */
 .section {
   padding: var(--spacing-sm);
   border-bottom: 1px solid var(--color-border);
@@ -222,41 +204,10 @@
   margin: 0;
 }
 
-.recentList,
 .errorList {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.recentItem {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-xs);
-  width: 100%;
-  padding: 4px var(--spacing-xs);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-  text-align: left;
-  cursor: pointer;
-}
-
-.recentItem:hover {
-  background: var(--color-bg-hover);
-  color: var(--color-text);
-}
-
-.recentLocal {
-  color: var(--color-accent-fg);
-}
-
-.recentUrl {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .errorItem {

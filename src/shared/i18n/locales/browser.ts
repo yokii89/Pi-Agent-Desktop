@@ -590,10 +590,6 @@ export const browserMessages = defineMessages({
     "en-US": "Exit element pick (ESC: select → browse → exit)",
   },
   "browser.recents": { "zh-CN": "最近访问", "en-US": "Recent" },
-  "browser.recents.title": {
-    "zh-CN": "最近访问（本地地址优先）",
-    "en-US": "Recent (local addresses first)",
-  },
   "browser.recents.empty": { "zh-CN": "暂无记录", "en-US": "No history yet" },
   "browser.errors.title": { "zh-CN": "控制台错误", "en-US": "Console errors" },
   "browser.errors.sectionTitle": {

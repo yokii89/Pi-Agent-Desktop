@@ -1,17 +1,11 @@
 import { Plus } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef } from "react";
+import { useBrowserMenuOverlay } from "../../hooks/useBrowserMenuOverlay";
 import { useT } from "../../hooks/useT";
-import { browserService } from "../../services/browserService";
-import { useBrowserStore } from "../../stores/browserStore";
-import { prepareOverlayFreeze, releaseOverlayFreeze } from "../../utils/overlayFreeze";
 import { IconButton } from "../ui/IconButton";
 import { Menu, type MenuItem } from "../ui/Menu";
 import { sidebarBadgeLabel } from "./badgeSemantics";
 import { SidebarBadge } from "./SidebarBadge";
 import type { SidebarFeature } from "./sidebarFeatures";
-
-/** 原生浏览器视图的抑制来源（与 BrowserMoreMenu 的 reason 各自独立）。 */
-const SUPPRESS_REASON = "sidebarAddMenu";
 
 /**
  * 右侧栏「加号」菜单：列出当前还没打开的启动页功能。
@@ -30,38 +24,7 @@ export function SidebarAddMenu({
   nativeOverlayActive: boolean;
 }) {
   const t = useT();
-  const { setOverlayFreeze } = useBrowserStore();
-  const suppressed = useRef(false);
-
-  const beforeOpen = useCallback(async (): Promise<void> => {
-    if (!nativeOverlayActive) return;
-    suppressed.current = true;
-    try {
-      await prepareOverlayFreeze(SUPPRESS_REASON, setOverlayFreeze);
-    } catch {
-      // 截帧失败也要先摘掉视图，否则菜单会直接被页面盖住
-      await browserService.setOverlaySuppressed(true, SUPPRESS_REASON);
-    }
-  }, [nativeOverlayActive, setOverlayFreeze]);
-
-  const onOpenChange = useCallback(
-    (open: boolean): void => {
-      if (open || !suppressed.current) return;
-      suppressed.current = false;
-      void releaseOverlayFreeze(SUPPRESS_REASON, setOverlayFreeze);
-    },
-    [setOverlayFreeze],
-  );
-
-  // 侧栏被快捷键收起时菜单会随组件卸载：不能让抑制原因留在主进程里
-  useEffect(
-    () => () => {
-      if (!suppressed.current) return;
-      suppressed.current = false;
-      void releaseOverlayFreeze(SUPPRESS_REASON, setOverlayFreeze);
-    },
-    [setOverlayFreeze],
-  );
+  const overlay = useBrowserMenuOverlay("sidebarAddMenu", nativeOverlayActive);
 
   const items: MenuItem[] = [];
   let previousSource: SidebarFeature["source"] | null = null;
@@ -94,8 +57,7 @@ export function SidebarAddMenu({
       align="right"
       direction="bottom"
       hideScrollbar
-      beforeOpen={beforeOpen}
-      onOpenChange={onOpenChange}
+      {...overlay}
       items={items}
       trigger={({ open, onClick }) => (
         <IconButton

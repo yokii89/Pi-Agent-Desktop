@@ -213,7 +213,7 @@ export interface PideskSettings {
   sessionOrder: Record<string, string[]>;
   /** 设备本地的轮末文件统计，与 Git 回滚状态独立保存。 */
   turnFileChangesHistory?: SavedTurnFileChanges[];
-  /** 浏览器面板最近访问 URL（localhost / 内网优先展示）。 */
+  /** 浏览器最近访问的 HTTP(S) 地址，按最近访问顺序去重，最新在前。 */
   browserRecentUrls: BrowserRecentUrl[];
   /** 浏览器面板响应式视口宽度（px）；null 表示跟随面板宽度。 */
   browserViewportWidth: number | null;

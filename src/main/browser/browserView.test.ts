@@ -1,7 +1,8 @@
 import type { Session, WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserPushMessage } from "../../shared/ipc";
-import { getSettings } from "../settings/settings";
+import { sanitizeRecentUrls } from "../settings/schema";
+import { getSettings, updateSettings } from "../settings/settings";
 import { getBrowserDocumentVersion } from "./browserDocument";
 
 const f = vi.hoisted(() => ({
@@ -269,6 +270,50 @@ describe("browser permissions", () => {
     const camera = request("media", { mediaTypes: ["video"] });
     setBrowserBounds({ x: 0, y: 0, width: 0, height: 0, visible: false });
     expect(camera).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("browser recent addresses", () => {
+  it("keeps local and external pages together beyond twenty addresses and moves revisits to the front", async () => {
+    await pages();
+    const [background, active] = f.contents;
+    const recent = Array.from({ length: 20 }, (_, i) => ({
+      url: `http://localhost:5173/${i}`,
+      at: 20 - i,
+    }));
+    vi.mocked(getSettings).mockReturnValueOnce({ ...getSettings(), browserRecentUrls: recent });
+    background.emit("did-navigate", {}, background.getURL());
+    const page = { url: background.getURL(), at: expect.any(Number) };
+    expect(updateSettings).toHaveBeenLastCalledWith({ browserRecentUrls: [page, ...recent] });
+
+    const saved = [{ url: background.getURL(), at: 21 }, ...recent];
+    vi.mocked(getSettings).mockReturnValueOnce({ ...getSettings(), browserRecentUrls: saved });
+    active.emit("did-navigate", {}, recent[19].url);
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      browserRecentUrls: [{ url: recent[19].url, at: expect.any(Number) }, ...saved.slice(0, -1)],
+    });
+  });
+
+  it("records main-frame SPA routes but not titles, subframes or non-web pages", async () => {
+    await pages();
+    const wc = f.contents[1];
+    const route = `${wc.getURL()}docs#intro`;
+    wc.emit("did-navigate-in-page", {}, route, true);
+    wc.emit("did-navigate-in-page", {}, "https://frame.test/", false);
+    wc.emit("page-title-updated", {}, "new title");
+    wc.emit("did-navigate", {}, "file:///D:/preview.html");
+    wc.emit("did-navigate-in-page", {}, "file:///D:/preview.html#intro", true);
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
+      browserRecentUrls: [{ url: route, at: expect.any(Number) }],
+    });
+  });
+
+  it("restores the newest occurrence of each web address in time order", () => {
+    const local = { url: "http://127.0.0.1:3000/", at: 2 };
+    const remote = { url: "https://example.test/", at: 3 };
+    expect(
+      sanitizeRecentUrls([local, remote, null, { url: "about:blank" }, { ...remote, at: 1 }]),
+    ).toEqual([remote, local]);
   });
 });
 

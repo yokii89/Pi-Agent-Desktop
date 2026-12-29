@@ -16,7 +16,6 @@ import type {
   BrowserConsoleError,
   BrowserInstanceInfo,
   BrowserPickMode,
-  BrowserRecentUrl,
   BrowserScreenshotResult,
   InspectorInvalidationReason,
 } from "../../shared/ipc";
@@ -71,7 +70,6 @@ interface BrowserState {
   pickMode: BrowserPickMode;
   /** 页面实例是否已创建（地址栏可见即 true，控制空态展示）。 */
   started: boolean;
-  recentUrls: BrowserRecentUrl[];
   errors: BrowserConsoleError[];
   /**
    * 最近一次拾取的元素（检查器查看目标）。
@@ -112,7 +110,6 @@ type BrowserAction =
   | { type: "pick"; active: boolean; mode: BrowserPickMode }
   | { type: "consoleError"; error: BrowserConsoleError }
   | { type: "clearErrors" }
-  | { type: "setRecentUrls"; urls: BrowserRecentUrl[] }
   | { type: "inspectInvalidated"; reason: InspectorInvalidationReason }
   | { type: "picked"; item: BrowserContextItem }
   | { type: "chatAdd"; item: BrowserContextItem }
@@ -136,7 +133,6 @@ const initialState: BrowserState = {
   pickActive: false,
   pickMode: "select",
   started: false,
-  recentUrls: [],
   errors: [],
   lastPicked: null,
   chatElements: [],
@@ -262,8 +258,6 @@ function browserReducer(state: BrowserState, action: BrowserAction): BrowserStat
       return { ...state, errors: [...state.errors.slice(-(50 - 1)), action.error] };
     case "clearErrors":
       return { ...state, errors: [] };
-    case "setRecentUrls":
-      return { ...state, recentUrls: action.urls };
     case "inspectInvalidated":
       return { ...state, lastPicked: markBrowserTargetStale(state.lastPicked) };
     case "picked":
@@ -533,10 +527,9 @@ export function BrowserProvider({
   const warnedHostsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    // 启动恢复最近 URL 与视口预设，并拉取浏览器页签列表
+    // 启动恢复视口预设，并拉取浏览器页签列表
     settingsService.get().then((settings) => {
       if (!settings) return;
-      dispatch({ type: "setRecentUrls", urls: settings.browserRecentUrls ?? [] });
       const viewport = normalizeBrowserViewport(
         settings.browserViewportWidth,
         settings.browserViewportHeight,
