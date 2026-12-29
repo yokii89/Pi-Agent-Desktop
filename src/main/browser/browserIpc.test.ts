@@ -5,6 +5,8 @@ const f = vi.hoisted(() => ({
   handle: vi.fn(),
   metadata: vi.fn(),
   respond: vi.fn(),
+  viewport: vi.fn(),
+  pages: vi.fn(),
   sender: { mainFrame: {} },
 }));
 vi.mock("../window/createMainWindow", () => ({
@@ -14,6 +16,9 @@ vi.mock("electron", () => ({ ipcMain: { handle: f.handle } }));
 vi.mock("./browserView", () => ({
   readBrowserPageMetadata: f.metadata,
   respondBrowserPermission: f.respond,
+  setBrowserViewport: f.viewport,
+  ensureDefaultInstance: vi.fn(),
+  getBrowserPagesSnapshot: f.pages,
 }));
 
 import { registerBrowserIpc } from "./browserIpc";
@@ -34,6 +39,50 @@ it("only accepts boolean decisions from the main window top frame", () => {
   expect(f.respond).not.toHaveBeenCalled();
   expect(handler(event, 1, false).ok).toBe(true);
   expect(f.respond).toHaveBeenCalledWith(1, false);
+});
+
+describe("browser viewport IPC", () => {
+  function handler() {
+    registerBrowserIpc();
+    const registered = f.handle.mock.calls.find(([channel]) => channel === BROWSER_IPC.setViewport);
+    if (!registered) throw new Error("Missing viewport handler");
+    return registered[1] as (event: unknown, request: unknown) => unknown;
+  }
+
+  it("passes the originating page id alongside its viewport", () => {
+    expect(handler()({}, { id: "page-a", width: 375, height: 812 })).toEqual({
+      ok: true,
+      data: null,
+    });
+    expect(f.viewport).toHaveBeenCalledExactlyOnceWith("page-a", 375, 812);
+  });
+
+  it("returns a failure envelope for a closed target instead of falling back to the active page", () => {
+    f.viewport.mockImplementationOnce(() => {
+      throw new Error("浏览器页面不存在");
+    });
+    expect(handler()({}, { id: "closed", width: null })).toEqual({
+      ok: false,
+      error: "浏览器页面不存在",
+    });
+  });
+
+  it("returns active-page identity and all page viewports in the same snapshot", () => {
+    const snapshot = {
+      activePageId: "b",
+      pages: [
+        { id: "a", url: "", title: "", started: false, viewport: { width: null, height: null } },
+        { id: "b", url: "", title: "", started: false, viewport: { width: 375, height: 812 } },
+      ],
+    };
+    f.pages.mockReturnValueOnce(snapshot);
+    registerBrowserIpc();
+    const registered = f.handle.mock.calls.find(
+      ([channel]) => channel === BROWSER_IPC.listInstances,
+    );
+    if (!registered) throw new Error("Missing pages handler");
+    expect(registered[1]()).toEqual({ ok: true, data: snapshot });
+  });
 });
 
 describe("browser metadata IPC", () => {

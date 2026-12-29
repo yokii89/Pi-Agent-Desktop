@@ -14,23 +14,26 @@ import { type BrowserViewport, normalizeBrowserViewport } from "../../shared/bro
 import { t } from "../../shared/i18n";
 import type {
   BrowserConsoleError,
-  BrowserInstanceInfo,
   BrowserPickMode,
   BrowserScreenshotResult,
-  InspectorInvalidationReason,
 } from "../../shared/ipc";
 import {
   type BrowserContextItem,
   browserService,
   itemFromPickedElement,
   itemFromScreenshot,
-  markBrowserTargetStale,
   screenshotItemFromElement,
   upsertBrowserContextItem,
 } from "../services/browserService";
 import { inspectorFloatService } from "../services/inspectorFloatService";
-import { settingsService } from "../services/settingsService";
 import { type BrowserReviewVersion, BrowserReviewVersions } from "./browserReviewVersions";
+import {
+  type BrowserAction,
+  type BrowserState,
+  browserReducer,
+  initialBrowserState,
+  selectBrowserViewport,
+} from "./browserState";
 import { type ComposerDraftHandle, MAX_CHAT_ELEMENTS } from "./composerDrafts";
 import { useUiStore } from "./uiStore";
 
@@ -43,262 +46,8 @@ function isInspectorFloatSurface(): boolean {
 export const ZOOM_MIN = 0.5;
 export const ZOOM_MAX = 3;
 export const ZOOM_STEP = 0.1;
+export type { RegionCaptureSession } from "./browserState";
 export { MAX_BROWSER_INSTANCES };
-
-/** 区域截图会话：整屏冻结帧 + 视口 CSS 尺寸，供渲染层框选后裁剪。 */
-export interface RegionCaptureSession {
-  base64: string;
-  url: string;
-  /** 视口 CSS 宽高（与冻结帧对应）。 */
-  width: number;
-  height: number;
-}
-
-interface BrowserState {
-  /** 全部浏览器页面（页签）；导航状态字段只反映活跃页。 */
-  pages: BrowserInstanceInfo[];
-  /** 当前活跃页面 id。 */
-  activePageId: string;
-  url: string;
-  title: string;
-  loading: boolean;
-  canGoBack: boolean;
-  canGoForward: boolean;
-  /** 拾取会话开关（主进程为事实源，pick 推送对齐）。 */
-  pickActive: boolean;
-  /** 拾取会话内的子模式：圈选（overlay on）/ 浏览（overlay off，06 §3.1）。 */
-  pickMode: BrowserPickMode;
-  /** 页面实例是否已创建（地址栏可见即 true，控制空态展示）。 */
-  started: boolean;
-  errors: BrowserConsoleError[];
-  /**
-   * 最近一次拾取的元素（检查器查看目标）。
-   * Enter /「加入对话」后写入 chatElements，默认不附带截图。
-   */
-  lastPicked: BrowserContextItem | null;
-  /** 已进入中央输入框的元素芯片（发送后清空）。 */
-  chatElements: BrowserContextItem[];
-  viewport: BrowserViewport;
-  /** 页面缩放因子（1 = 100%），与主进程 setZoomFactor 对齐。 */
-  zoomFactor: number;
-  /** 区域截图会话；非 null 时页面视图被抑制，宿主区展示冻结帧供框选。 */
-  regionCapture: RegionCaptureSession | null;
-  /**
-   * 浮层抑制期间的页面冻结帧（dataURL）。
-   * 更多菜单等打开时主进程 capturePage，垫在宿主区避免露黑底。
-   */
-  overlayFreeze: string | null;
-}
-
-type BrowserAction =
-  | { type: "setPages"; pages: BrowserInstanceInfo[]; activePageId: string }
-  | { type: "pagesChanged"; pages: BrowserInstanceInfo[]; activePageId: string }
-  | { type: "pageCreated"; page: BrowserInstanceInfo }
-  | { type: "pageClosed"; id: string }
-  | { type: "pageActivated"; id: string }
-  | {
-      type: "navigated";
-      url: string;
-      title: string;
-      canGoBack: boolean;
-      canGoForward: boolean;
-      commit: boolean;
-    }
-  | { type: "loading"; loading: boolean }
-  | { type: "favicon"; favicon: string | null }
-  | { type: "started" }
-  | { type: "pick"; active: boolean; mode: BrowserPickMode }
-  | { type: "consoleError"; error: BrowserConsoleError }
-  | { type: "clearErrors" }
-  | { type: "inspectInvalidated"; reason: InspectorInvalidationReason }
-  | { type: "picked"; item: BrowserContextItem }
-  | { type: "chatAdd"; item: BrowserContextItem }
-  | { type: "chatAddFromLastPicked" }
-  | { type: "chatRemove"; id: string }
-  | { type: "chatClear" }
-  | { type: "setViewport"; viewport: BrowserViewport }
-  | { type: "setZoom"; factor: number }
-  | { type: "regionCaptureStart"; session: RegionCaptureSession }
-  | { type: "regionCaptureEnd" }
-  | { type: "setOverlayFreeze"; freeze: string | null };
-
-const initialState: BrowserState = {
-  pages: [],
-  activePageId: "",
-  url: "",
-  title: "",
-  loading: false,
-  canGoBack: false,
-  canGoForward: false,
-  pickActive: false,
-  pickMode: "select",
-  started: false,
-  errors: [],
-  lastPicked: null,
-  chatElements: [],
-  viewport: { width: null, height: null },
-  zoomFactor: 1,
-  regionCapture: null,
-  overlayFreeze: null,
-};
-
-function browserReducer(state: BrowserState, action: BrowserAction): BrowserState {
-  switch (action.type) {
-    case "setPages":
-      return { ...state, pages: action.pages, activePageId: action.activePageId };
-    case "pagesChanged": {
-      // 主进程是页签真源（docs/design/63 §三 F3/F4）：列表每次按快照整体替换。
-      // 只有「活跃页换了」才顺带对齐展示态——后台页导航也推这条，
-      // 无条件清错误流/拾取态会把用户正在看的页擦掉。
-      if (action.activePageId === state.activePageId) {
-        return { ...state, pages: action.pages };
-      }
-      const active = action.pages.find((page) => page.id === action.activePageId) ?? null;
-      return {
-        ...state,
-        pages: action.pages,
-        activePageId: action.activePageId,
-        // 按主进程快照对齐，否则链接点开的新页签会先闪一下上一页的地址
-        url: active?.url ?? "",
-        title: active?.title ?? "",
-        started: Boolean(active?.started && active.url),
-        lastPicked: markBrowserTargetStale(state.lastPicked),
-      };
-    }
-    case "pageCreated": {
-      // 乐观先落一帧；主进程随后推 pagesChanged，同 id 覆盖而不是再插一条
-      const pages = state.pages.some((page) => page.id === action.page.id)
-        ? state.pages.map((page) => (page.id === action.page.id ? action.page : page))
-        : [...state.pages, action.page];
-      return {
-        ...state,
-        pages,
-        activePageId: action.page.id,
-        // 新页未导航：活跃展示态清空，保留空态
-        url: "",
-        title: "",
-        started: false,
-        loading: false,
-        canGoBack: false,
-        canGoForward: false,
-        pickActive: false,
-        pickMode: "select",
-        errors: [],
-        lastPicked: markBrowserTargetStale(state.lastPicked),
-      };
-    }
-    case "pageClosed": {
-      const closedIndex = state.pages.findIndex((page) => page.id === action.id);
-      const pages = state.pages.filter((page) => page.id !== action.id);
-      // 与主进程 closeBrowserInstance 同构：优先原位置后的下一个，否则前一个
-      const activePageId =
-        state.activePageId === action.id
-          ? (pages[closedIndex]?.id ?? pages[closedIndex - 1]?.id ?? pages[0]?.id ?? "")
-          : state.activePageId;
-      return {
-        ...state,
-        pages,
-        activePageId,
-        lastPicked:
-          state.activePageId === action.id
-            ? markBrowserTargetStale(state.lastPicked)
-            : state.lastPicked,
-      };
-    }
-    case "pageActivated":
-      return {
-        ...state,
-        activePageId: action.id,
-        // 切换页先清拾取与错误；导航态等主进程 setActive 后的推送对齐
-        pickActive: false,
-        pickMode: "select",
-        errors: [],
-        lastPicked:
-          state.activePageId !== action.id
-            ? markBrowserTargetStale(state.lastPicked)
-            : state.lastPicked,
-      };
-    case "navigated": {
-      const changed = action.url !== state.url || action.commit;
-      const started = Boolean(action.url);
-      const pages = state.pages.map((page) =>
-        page.id === state.activePageId
-          ? { ...page, url: action.url, title: action.title, started }
-          : page,
-      );
-      return {
-        ...state,
-        pages,
-        url: action.url,
-        title: action.title,
-        canGoBack: action.canGoBack,
-        canGoForward: action.canGoForward,
-        started,
-        // 真实导航/刷新（含热重载整页刷新）后对话元素标记过期；页内路由不失效
-        lastPicked:
-          changed && state.lastPicked ? { ...state.lastPicked, stale: true } : state.lastPicked,
-        chatElements: changed
-          ? state.chatElements.map((item) => ({ ...item, stale: true }))
-          : state.chatElements,
-      };
-    }
-    case "loading":
-      return { ...state, loading: action.loading };
-    case "favicon": {
-      const pages = state.pages.map((page) =>
-        page.id === state.activePageId ? { ...page, favicon: action.favicon } : page,
-      );
-      return { ...state, pages };
-    }
-    case "started":
-      return { ...state, started: true };
-    case "pick":
-      return { ...state, pickActive: action.active, pickMode: action.mode };
-    case "consoleError":
-      return { ...state, errors: [...state.errors.slice(-(50 - 1)), action.error] };
-    case "clearErrors":
-      return { ...state, errors: [] };
-    case "inspectInvalidated":
-      return { ...state, lastPicked: markBrowserTargetStale(state.lastPicked) };
-    case "picked":
-      // 拾取只更新「当前选中」，不自动进对话 —— Enter /「加入对话」才确认
-      return { ...state, lastPicked: action.item };
-    case "chatAdd": {
-      const chatElements = upsertBrowserContextItem(
-        state.chatElements,
-        action.item,
-        state.activePageId,
-        MAX_CHAT_ELEMENTS,
-      );
-      return chatElements === state.chatElements ? state : { ...state, chatElements };
-    }
-    case "chatAddFromLastPicked": {
-      // 默认文本优先：进对话框的元素芯片不附带截图
-      if (!state.lastPicked) return state;
-      const { screenshot: _screenshot, ...rest } = state.lastPicked;
-      const item = { ...rest, screenshot: null };
-      if (state.chatElements.some((entry) => entry.id === item.id)) return state;
-      const next = [...state.chatElements, { ...item, attached: true }];
-      return { ...state, chatElements: next.slice(-MAX_CHAT_ELEMENTS) };
-    }
-    case "chatRemove":
-      return { ...state, chatElements: state.chatElements.filter((item) => item.id !== action.id) };
-    case "chatClear":
-      return { ...state, chatElements: [] };
-    case "setViewport":
-      return { ...state, viewport: action.viewport };
-    case "setZoom":
-      return { ...state, zoomFactor: action.factor };
-    case "regionCaptureStart":
-      return { ...state, regionCapture: action.session };
-    case "regionCaptureEnd":
-      return { ...state, regionCapture: null };
-    case "setOverlayFreeze":
-      return { ...state, overlayFreeze: action.freeze };
-    default:
-      return state;
-  }
-}
 
 export interface BrowserReviewSnapshot {
   pageId: string;
@@ -314,6 +63,8 @@ export interface BrowserReviewTarget {
 }
 
 interface BrowserStoreValue extends BrowserState {
+  /** 活跃页自己的视口，随页签快照同步而非全局设置。 */
+  viewport: BrowserViewport;
   /** Last exported tryout stays available after a refresh or inspector tab switch. */
   styleReview: BrowserReviewSnapshot | null;
   readContextRevision: () => number;
@@ -461,7 +212,7 @@ export function BrowserProvider({
   children: ReactNode;
   composerDraft?: BrowserComposerDraft;
 }) {
-  const [state, dispatchState] = useReducer(browserReducer, initialState);
+  const [state, dispatchState] = useReducer(browserReducer, initialBrowserState);
   const stateRef = useRef(state);
   stateRef.current = state;
   const composerDraftRef = useRef(composerDraft);
@@ -505,10 +256,15 @@ export function BrowserProvider({
       reviewVersionsRef.current.invalidate(action.reason);
       contextRevisionRef.current += 1;
     }
-    if (action.type === "picked" || action.type === "setViewport" || action.type === "setZoom") {
+    if (action.type === "picked" || action.type === "setZoom") {
       contextRevisionRef.current += 1;
     }
     const next = browserReducer(stateRef.current, action);
+    const viewport = selectBrowserViewport(stateRef.current);
+    const nextViewport = selectBrowserViewport(next);
+    if (viewport.width !== nextViewport.width || viewport.height !== nextViewport.height) {
+      contextRevisionRef.current += 1;
+    }
     if (next.activePageId !== stateRef.current.activePageId) {
       pageRevisionRef.current += 1;
       contextRevisionRef.current += 1;
@@ -527,29 +283,21 @@ export function BrowserProvider({
   const warnedHostsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    // 启动恢复视口预设，并拉取浏览器页签列表
-    settingsService.get().then((settings) => {
-      if (!settings) return;
-      const viewport = normalizeBrowserViewport(
-        settings.browserViewportWidth,
-        settings.browserViewportHeight,
-      );
-      // 主进程首次显示时自行读取设置；检查器浮窗挂载不能把旧快照写回当前网页。
-      dispatch({ type: "setViewport", viewport });
-    });
-    void browserService.listInstances().then((pages) => {
-      if (pages.length === 0) return;
-      dispatch({
-        type: "setPages",
-        pages,
-        activePageId: pages[0]?.id ?? "",
-      });
+    let disposed = false;
+    let receivedPagesSnapshot = false;
+    // 快照同时提供当前活跃页及各页配置，检查器浮窗不能把第一页当成活跃页。
+    void browserService.listInstances().then((snapshot) => {
+      // 请求在途时的新建、切页或尺寸变更推送比启动快照更新。
+      if (disposed || receivedPagesSnapshot) return;
+      activePageIdRef.current = snapshot.activePageId;
+      dispatch({ type: "setPages", ...snapshot });
     });
 
-    return browserService.subscribe((message) => {
+    const unsubscribe = browserService.subscribe((message) => {
       // 全局推送必须在「只认活跃 id」那道过滤之前处理：链接点开的新页签正是靠它进页签条，
       // 而此刻 ref 还指着旧页（docs/design/63 §四 P1）
       if (message.type === "pagesChanged") {
+        receivedPagesSnapshot = true;
         activePageIdRef.current = message.payload.activePageId;
         dispatch({
           type: "pagesChanged",
@@ -617,6 +365,10 @@ export function BrowserProvider({
           break;
       }
     });
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
   }, [showToast, dispatch]);
 
   const createPage = useCallback(async (): Promise<string | null> => {
@@ -625,23 +377,22 @@ export function BrowserProvider({
       return null;
     }
     try {
-      // createInstance 内部会 setActive，推送可能在返回前到达；先占 ref
-      const pending = browserService.createInstance();
-      // id 在 await 后才知道；用微任务窗口接受即将到来的推送（id 未知时先放行）
-      // 简化：create 返回后再对齐 ref，pageCreated 已重置空白态，丢弃新建页的空 navigated 无影响
-      const id = await pending;
+      // 创建推送可能先于响应到达，pageCreated 仅补尚未收到快照的占位页。
+      const id = await browserService.createInstance();
       if (!id) {
         showToast(t("browser.toast.createFailed"));
         return null;
       }
-      activePageIdRef.current = id;
       dispatch({
         type: "pageCreated",
-        page: { id, url: "", title: "", started: false },
+        page: { id, url: "", title: "", started: false, viewport: { width: null, height: null } },
       });
-      dispatch({ type: "loading", loading: false });
-      dispatch({ type: "clearErrors" });
-      dispatch({ type: "pick", active: false, mode: "select" });
+      activePageIdRef.current = stateRef.current.activePageId;
+      if (stateRef.current.activePageId === id) {
+        dispatch({ type: "loading", loading: false });
+        dispatch({ type: "clearErrors" });
+        dispatch({ type: "pick", active: false, mode: "select" });
+      }
       return id;
     } catch (err) {
       showToast(err instanceof Error ? err.message : t("browser.toast.createFailed"));
@@ -977,13 +728,11 @@ export function BrowserProvider({
 
   const setViewport = useCallback(
     (width: number | null, height?: number): void => {
+      const id = stateRef.current.activePageId;
+      if (!id) return;
       const viewport = normalizeBrowserViewport(width, height);
-      dispatch({ type: "setViewport", viewport });
-      browserService.setViewport(viewport);
-      void settingsService.set({
-        browserViewportWidth: viewport.width,
-        browserViewportHeight: viewport.height,
-      });
+      dispatch({ type: "setViewport", id, viewport });
+      browserService.setViewport({ id, ...viewport });
     },
     [dispatch],
   );
@@ -1051,6 +800,7 @@ export function BrowserProvider({
   const value = useMemo<BrowserStoreValue>(
     () => ({
       ...state,
+      viewport: selectBrowserViewport(state),
       styleReview:
         (reviewRevision >= 0 && composerDraft
           ? reviewSnapshotsRef.current.get(composerDraft.record)

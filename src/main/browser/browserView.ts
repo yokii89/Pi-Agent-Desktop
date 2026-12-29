@@ -8,8 +8,8 @@ import { t } from "../../shared/i18n";
 import type {
   BrowserBoundsRequest,
   BrowserConsoleError,
-  BrowserInstanceInfo,
   BrowserPageMetadata,
+  BrowserPagesSnapshot,
   BrowserPickedElement,
   BrowserPickMode,
   BrowserPushBody,
@@ -94,6 +94,7 @@ interface BrowserInstance {
   errors: BrowserConsoleError[];
   errorSeq: number;
   zoomFactor: number;
+  viewport: BrowserViewport;
   frameReady: boolean;
   appliedViewport: BrowserViewport | null;
   emulationScale: number | null;
@@ -136,7 +137,6 @@ function invalidateBrowserOperations(): void {
   switchVersion += 1;
   for (const cancel of reviewReloads) cancel();
 }
-let viewport: BrowserViewport | undefined;
 /**
  * 面板宿主区域最近一次 bounds（渲染层 RO / 显隐同步）。
  * 各页面实例共用同一宿主区，新建/切换实例时直接沿用，避免新实例
@@ -173,7 +173,7 @@ function getActive(): BrowserInstance | null {
 function pushPagesChanged(): void {
   push(activeId, {
     type: "pagesChanged",
-    payload: { pages: listBrowserInstances(), activePageId: activeId },
+    payload: getBrowserPagesSnapshot(),
   });
 }
 
@@ -232,6 +232,7 @@ export function createBrowserInstance(): string {
     errors: [],
     errorSeq: 0,
     zoomFactor: 1,
+    viewport: { width: null, height: null },
     frameReady: false,
     appliedViewport: null,
     emulationScale: null,
@@ -333,14 +334,19 @@ function rebindPickToActive(entry: BrowserInstance): void {
   bindInspector(wc);
 }
 
-export function listBrowserInstances(): BrowserInstanceInfo[] {
-  return [...instances.values()].map((entry) => ({
-    id: entry.id,
-    url: entry.view?.webContents.getURL() ?? "",
-    title: entry.view?.webContents.getTitle() ?? "",
-    started: entry.view !== null,
-    favicon: entry.favicon,
-  }));
+/** 页签配置以主进程为真源，查询与推送使用同一份完整快照。 */
+export function getBrowserPagesSnapshot(): BrowserPagesSnapshot {
+  return {
+    pages: [...instances.values()].map((entry) => ({
+      id: entry.id,
+      url: entry.view?.webContents.getURL() ?? "",
+      title: entry.view?.webContents.getTitle() ?? "",
+      started: entry.view !== null,
+      viewport: entry.viewport,
+      favicon: entry.favicon,
+    })),
+    activePageId: activeId,
+  };
 }
 
 function syncActiveInstanceState(entry: BrowserInstance): void {
@@ -417,7 +423,8 @@ function ensureView(entry: BrowserInstance): WebContentsView {
     // 新文档可能换掉底层渲染进程；首个主帧提交前调用设备模拟会导致 Electron 崩溃。
     entry.frameReady = true;
     entry.appliedViewport = null;
-    if (entry.id === activeId && (viewport?.height || entry.emulationScale)) applyBoundsFor(entry);
+    if (entry.id === activeId && (entry.viewport.height || entry.emulationScale))
+      applyBoundsFor(entry);
     recordRecentUrl(url);
     // 旧站的 favicon 不能带进新导航；新图标由 page-favicon-updated 异步补推
     entry.favicon = null;
@@ -651,14 +658,7 @@ function applyBoundsFor(entry: BrowserInstance): void {
     hideInstanceView(entry);
     return;
   }
-  // 首次显示才读取，避免在启动重试设置文件之前缓存兜底尺寸。
-  if (!viewport) {
-    const settings = getSettings();
-    viewport = normalizeBrowserViewport(
-      settings.browserViewportWidth,
-      settings.browserViewportHeight,
-    );
-  }
+  const viewport = entry.viewport;
   const layout = browserViewLayout(bounds, win.webContents.getZoomFactor(), viewport);
   view.setBounds(layout.bounds);
   if (entry.frameReady && layout.phone) {
@@ -1116,12 +1116,15 @@ export function stylePatchExport(req: StylePatchExportRequest): StylePatchExport
   return exportOverrideCss(req?.host ?? "");
 }
 
-/** 视口为浏览器面板偏好，未显示的页面在下次挂回窗口时使用最新尺寸。 */
-export function setBrowserViewport(width: number | null, height?: number | null): void {
+/** 视口只属于指定页签；延迟到达的请求不得修改切换后的其他页面。 */
+export function setBrowserViewport(id: string, width: number | null, height?: number | null): void {
+  const entry = instances.get(id);
+  if (!entry) throw new Error("浏览器页面不存在");
   const next = normalizeBrowserViewport(width, height);
-  if (viewport?.width === next.width && viewport.height === next.height) return;
-  viewport = next;
-  applyBoundsAll();
+  if (entry.viewport.width === next.width && entry.viewport.height === next.height) return;
+  entry.viewport = next;
+  applyBoundsFor(entry);
+  pushPagesChanged();
 }
 
 /** 视口截图（P0-4）：PNG 落盘 + base64 返回。 */
@@ -1171,7 +1174,6 @@ export function destroyBrowser(): void {
   instances.clear();
   activeId = "";
   panelBounds = null;
-  viewport = undefined;
   overlaySuppressedReasons.clear();
 }
 

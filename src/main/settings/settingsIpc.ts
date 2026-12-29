@@ -219,11 +219,6 @@ function sanitizePatch(patch: unknown): Partial<PideskSettings> {
       case "welcomeRecentsEnabled":
         if (typeof value === "boolean") clean[key] = value;
         break;
-      case "browserViewportWidth":
-      case "browserViewportHeight":
-        // 宽高作为一对由 updateSettings 校验，旧客户端只写宽度时也要解除手机模拟。
-        clean[key] = typeof value === "number" && Number.isSafeInteger(value) ? value : null;
-        break;
       case "maxParallelSessions": {
         if (typeof value === "number" && Number.isFinite(value) && value >= 1 && value <= 32) {
           clean.maxParallelSessions = Math.floor(value);

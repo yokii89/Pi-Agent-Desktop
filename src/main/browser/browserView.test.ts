@@ -55,7 +55,7 @@ vi.mock("electron", async () => {
   return { app: {}, shell: {}, WebContentsView: View };
 });
 vi.mock("../settings/settings", () => ({
-  getSettings: vi.fn(() => ({ browserViewportWidth: null, browserRecentUrls: [] })),
+  getSettings: vi.fn(() => ({ browserRecentUrls: [] })),
   updateSettings: vi.fn(),
 }));
 vi.mock("../window/createMainWindow", () => ({
@@ -104,6 +104,7 @@ import {
   closeBrowserInstance,
   createBrowserInstance,
   destroyBrowser,
+  getBrowserPagesSnapshot,
   getBrowserUrl,
   navigateBrowser,
   readBrowserPageMetadata,
@@ -320,30 +321,46 @@ describe("browser recent addresses", () => {
 describe("browser viewport lifecycle", () => {
   const host = { x: 50, y: 20, width: 300, height: 700, visible: true };
 
-  it("restores the saved phone on first show and distinguishes phones of the same width", async () => {
-    vi.mocked(getSettings).mockReturnValueOnce({
-      ...getSettings(),
-      browserViewportWidth: 375,
-      browserViewportHeight: 667,
-    });
+  it("starts each page in follow-panel mode and distinguishes phones of the same width", async () => {
     setBrowserBounds(host);
+    const a = getBrowserPagesSnapshot().activePageId;
     await navigateBrowser("https://a.test/");
-    const wc = f.contents[0];
-    wc.emit("did-navigate", {}, wc.getURL());
-    expect(wc.enableDeviceEmulation).toHaveBeenCalledWith(
+    const first = f.contents[0];
+    first.emit("did-navigate", {}, first.getURL());
+    expect(first.enableDeviceEmulation).not.toHaveBeenCalled();
+    setBrowserViewport(a, 375, 667);
+    expect(first.enableDeviceEmulation).toHaveBeenCalledWith(
       expect.objectContaining({ viewSize: { width: 375, height: 667 } }),
     );
-    setBrowserViewport(375, 667);
-    expect(wc.enableDeviceEmulation).toHaveBeenCalledOnce();
-    setBrowserViewport(375, 812);
-    expect(wc.enableDeviceEmulation).toHaveBeenLastCalledWith(
+    setBrowserViewport(a, 375, 667);
+    expect(first.enableDeviceEmulation).toHaveBeenCalledOnce();
+
+    const b = createBrowserInstance();
+    // 同一网址的新页签也不能继承另一页的尺寸。
+    await navigateBrowser("https://a.test/");
+    const second = f.contents[1];
+    second.emit("did-navigate", {}, second.getURL());
+    expect(second.enableDeviceEmulation).not.toHaveBeenCalled();
+    expect(getBrowserPagesSnapshot()).toMatchObject({
+      activePageId: b,
+      pages: [
+        { id: a, viewport: { width: 375, height: 667 } },
+        { id: b, viewport: { width: null, height: null } },
+      ],
+    });
+    setBrowserViewport(b, 375, 812);
+    expect(second.enableDeviceEmulation).toHaveBeenLastCalledWith(
       expect.objectContaining({ viewSize: { width: 375, height: 812 } }),
     );
+    await setActiveBrowserInstance(a);
+    expect(first.enableDeviceEmulation).toHaveBeenCalledOnce();
+    expect(lastPages().pages[0].viewport).toEqual({ width: 375, height: 667 });
   });
 
   it("waits for the first committed frame, reapplies after navigation and exits on width-only requests", async () => {
     setBrowserBounds(host);
-    setBrowserViewport(390, 844);
+    const id = getBrowserPagesSnapshot().activePageId;
+    setBrowserViewport(id, 390, 844);
     await navigateBrowser("https://a.test/");
     const wc = f.contents[0];
     expect(wc.enableDeviceEmulation).not.toHaveBeenCalled();
@@ -366,34 +383,87 @@ describe("browser viewport lifecycle", () => {
     expect(wc.enableDeviceEmulation).toHaveBeenLastCalledWith(
       expect.objectContaining({ scale: 0.5 }),
     );
-    setBrowserViewport(390);
+    setBrowserViewport(id, 390);
     expect(wc.disableDeviceEmulation).toHaveBeenCalledOnce();
     expect(f.bounds).toHaveBeenLastCalledWith({ x: 50, y: 20, width: 195, height: 700 });
   });
 
-  it("applies the final menu choice only when visible and reconciles inactive tabs on return", async () => {
+  it("applies the final menu choice only when visible without overwriting other tabs", async () => {
     const { a, b } = await pages();
     setBrowserBounds(host);
     const [first, second] = f.contents;
     for (const wc of f.contents) wc.emit("did-navigate", {}, wc.getURL());
     setBrowserOverlaySuppressed(true, "moreMenu");
-    setBrowserViewport(375, 667);
-    setBrowserViewport(412, 915);
+    setBrowserViewport(b, 375, 667);
+    setBrowserViewport(b, 412, 915);
     expect(second.enableDeviceEmulation).not.toHaveBeenCalled();
     setBrowserOverlaySuppressed(false, "moreMenu");
     expect(second.enableDeviceEmulation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        viewSize: { width: 412, height: 915 },
-      }),
+      expect.objectContaining({ viewSize: { width: 412, height: 915 } }),
     );
     expect(first.enableDeviceEmulation).not.toHaveBeenCalled();
     await setActiveBrowserInstance(a);
-    expect(first.enableDeviceEmulation).toHaveBeenCalledOnce();
-    setBrowserViewport(null);
+    expect(first.enableDeviceEmulation).not.toHaveBeenCalled();
+    setBrowserViewport(a, 390, 844);
+    setBrowserViewport(a, null);
     expect(first.disableDeviceEmulation).toHaveBeenCalledOnce();
     expect(second.disableDeviceEmulation).not.toHaveBeenCalled();
     await setActiveBrowserInstance(b);
-    expect(second.disableDeviceEmulation).toHaveBeenCalledOnce();
+    expect(second.disableDeviceEmulation).not.toHaveBeenCalled();
+    expect(second.enableDeviceEmulation).toHaveBeenCalledOnce();
+    expect(lastPages().pages.map((page) => page.viewport)).toEqual([
+      { width: null, height: null },
+      { width: 412, height: 915 },
+    ]);
+  });
+
+  it("targets the original page even when its viewport request arrives after switching tabs", async () => {
+    const { a, b } = await pages();
+    setBrowserBounds(host);
+    const [first, second] = f.contents;
+    for (const wc of f.contents) wc.emit("did-navigate", {}, wc.getURL());
+    setBrowserViewport(a, 390, 844);
+    expect(first.enableDeviceEmulation).not.toHaveBeenCalled();
+    expect(second.enableDeviceEmulation).not.toHaveBeenCalled();
+    expect(lastPages().activePageId).toBe(b);
+    await setActiveBrowserInstance(a);
+    expect(first.enableDeviceEmulation).toHaveBeenCalledWith(
+      expect.objectContaining({ viewSize: { width: 390, height: 844 } }),
+    );
+    closeBrowserInstance(a);
+    expect(() => setBrowserViewport(a, 375, 667)).toThrow("页面不存在");
+    expect(() => setBrowserViewport("", 375, 667)).toThrow("页面不存在");
+    expect(getBrowserPagesSnapshot()).toMatchObject({
+      activePageId: b,
+      pages: [{ id: b, viewport: { width: null, height: null } }],
+    });
+    expect(second.enableDeviceEmulation).not.toHaveBeenCalled();
+  });
+
+  it("preserves page sizes on navigation and active-page close but not for replacement tabs", async () => {
+    const { a, b } = await pages();
+    setBrowserBounds(host);
+    for (const wc of f.contents) wc.emit("did-navigate", {}, wc.getURL());
+    setBrowserViewport(a, 768);
+    setBrowserViewport(b, 375, 812);
+    await navigateBrowser("https://b.test/next");
+    f.contents[1].emit("did-navigate", {}, f.contents[1].getURL());
+    expect(f.contents[1].enableDeviceEmulation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ viewSize: { width: 375, height: 812 } }),
+    );
+    closeBrowserInstance(b);
+    expect(lastPages()).toMatchObject({
+      activePageId: a,
+      pages: [{ id: a, viewport: { width: 768, height: null } }],
+    });
+    const c = createBrowserInstance();
+    expect(lastPages().pages.find((page) => page.id === c)?.viewport).toEqual({
+      width: null,
+      height: null,
+    });
+    expect(updateSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ browserViewportWidth: expect.anything() }),
+    );
   });
 });
 

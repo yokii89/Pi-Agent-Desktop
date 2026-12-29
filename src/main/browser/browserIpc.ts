@@ -2,11 +2,11 @@ import { ipcMain } from "electron";
 import type {
   BrowserBoundsRequest,
   BrowserCloseInstanceRequest,
-  BrowserInstanceInfo,
   BrowserNavigateRequest,
   BrowserOpenLocalFileRequest,
   BrowserOverlaySuppressedRequest,
   BrowserPageMetadata,
+  BrowserPagesSnapshot,
   BrowserPickModeRequest,
   BrowserReloadForReviewRequest,
   BrowserSaveScreenshotRequest,
@@ -33,10 +33,10 @@ import {
   ensureDefaultInstance,
   forceReloadBrowser,
   forwardBrowser,
+  getBrowserPagesSnapshot,
   inspectBoxModel,
   inspectDomTree,
   inspectStyles,
-  listBrowserInstances,
   navigateBrowser,
   openBrowserDevTools,
   openBrowserExternal,
@@ -241,7 +241,7 @@ export function registerBrowserIpc(): void {
     BROWSER_IPC.setViewport,
     (_event, req: BrowserViewportRequest): IpcResult<null> =>
       envelope(() => {
-        setBrowserViewport(req?.width ?? null, req?.height);
+        setBrowserViewport(req?.id, req?.width ?? null, req?.height);
         return null;
       }),
   );
@@ -340,10 +340,10 @@ export function registerBrowserIpc(): void {
 
   ipcMain.handle(
     BROWSER_IPC.listInstances,
-    (): IpcResult<BrowserInstanceInfo[]> =>
+    (): IpcResult<BrowserPagesSnapshot> =>
       envelope(() => {
         ensureDefaultInstance();
-        return listBrowserInstances();
+        return getBrowserPagesSnapshot();
       }),
   );
 }

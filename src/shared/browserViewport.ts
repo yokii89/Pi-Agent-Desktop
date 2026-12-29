@@ -1,4 +1,4 @@
-/** 竖屏逻辑像素，不是设备面板的物理分辨率。菜单、设置和主进程共用同一份尺寸表。 */
+/** 竖屏逻辑像素，不是设备面板的物理分辨率。菜单和主进程共用同一份尺寸表。 */
 export const PHONE_VIEWPORTS = [
   { model: "iPhone 5s", width: 320, height: 568 },
   { model: "Galaxy S5", width: 360, height: 640 },
@@ -24,7 +24,7 @@ export function findPhoneViewport(width: number | null, height: unknown) {
   return PHONE_VIEWPORTS.find((item) => item.width === width && item.height === height);
 }
 
-/** 旧设置和宽度快捷键只限制宽度，即使宽度恰好与某部手机相同也不启用模拟。 */
+/** 宽度快捷键只限制宽度，即使宽度恰好与某部手机相同也不启用模拟。 */
 export function normalizeBrowserViewport(width: unknown, height?: unknown): BrowserViewport {
   if (typeof width !== "number" || !Number.isSafeInteger(width) || width < 200) {
     return { width: null, height: null };

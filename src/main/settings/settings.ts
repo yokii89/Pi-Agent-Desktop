@@ -2,7 +2,6 @@ import path from "node:path";
 import { app } from "electron";
 import { normalizeAccentColor } from "../../shared/accentColor";
 import { normalizeAppIconId } from "../../shared/appIcon";
-import { normalizeBrowserViewport } from "../../shared/browserViewport";
 import { normalizeFontMonoPreset, normalizeFontUiPreset } from "../../shared/fontPresets";
 import { normalizeLocalePreference, resolveLocale, setI18nLocale } from "../../shared/i18n";
 import { normalizeInputBuddy } from "../../shared/inputBuddy";
@@ -114,7 +113,11 @@ export function isSettingsReadOnly(): boolean {
 /** 读失败仍可启动，但禁止用临时默认值覆盖原文件。 */
 export function getSettings(): PideskSettings {
   if (cache) return cache;
-  let loaded: Partial<PideskSettings> & { sessionTitles?: unknown } = {};
+  let loaded: Partial<PideskSettings> & {
+    sessionTitles?: unknown;
+    browserViewportWidth?: unknown;
+    browserViewportHeight?: unknown;
+  } = {};
   try {
     const value = readProfileObject(settingsFilePath());
     if (
@@ -136,22 +139,22 @@ export function getSettings(): PideskSettings {
   } catch {
     readFailed = true;
   }
-  const { sessionTitles: rawSessionTitles, ...settings } = loaded;
+  // 页签尺寸只在实例存活期间保留，旧的面板级尺寸不再透传或写回。
+  const {
+    sessionTitles: rawSessionTitles,
+    browserViewportWidth: _legacyViewportWidth,
+    browserViewportHeight: _legacyViewportHeight,
+    ...settings
+  } = loaded;
   if (rawSessionTitles !== undefined) {
     legacySessionTitles = sanitizeLegacySessionTitles(rawSessionTitles);
     legacySessionTitlesPresent = true;
   }
   const projects = Array.isArray(loaded.projects) ? loaded.projects : DEFAULT_SETTINGS.projects;
-  const viewport = normalizeBrowserViewport(
-    loaded.browserViewportWidth,
-    loaded.browserViewportHeight,
-  );
   cache = {
     ...DEFAULT_SETTINGS,
     ...settings,
     browserRecentUrls: sanitizeRecentUrls(loaded.browserRecentUrls) ?? [],
-    browserViewportWidth: viewport.width,
-    browserViewportHeight: viewport.height,
     locale: normalizeLocalePreference(loaded.locale),
     closeAction: isCloseAction(loaded.closeAction) ? loaded.closeAction : "ask",
     // 不把 closeAction==="tray" 当成 showInTray 的依据：托盘图标只在「隐藏那一刻」按需创建
@@ -225,14 +228,6 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   const current = getSettings();
   if (readFailed) throw new Error("SETTINGS_UNREADABLE");
   const next: PideskSettings = { ...current, ...patch };
-  if (patch.browserViewportWidth !== undefined || patch.browserViewportHeight !== undefined) {
-    const viewport = normalizeBrowserViewport(
-      next.browserViewportWidth,
-      patch.browserViewportHeight,
-    );
-    next.browserViewportWidth = viewport.width;
-    next.browserViewportHeight = viewport.height;
-  }
   next.projectFolders = normalizeProjectFolders(next.projectFolders, next.projects);
   next.locale = normalizeLocalePreference(next.locale);
   next.closeAction = isCloseAction(next.closeAction) ? next.closeAction : "ask";

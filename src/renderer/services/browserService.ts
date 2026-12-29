@@ -1,8 +1,8 @@
 import type {
   BrowserBoundsRequest,
   BrowserConsoleError,
-  BrowserInstanceInfo,
   BrowserPageMetadata,
+  BrowserPagesSnapshot,
   BrowserPickedElement,
   BrowserPickMode,
   BrowserPushMessage,
@@ -173,7 +173,7 @@ export const browserService = {
       ?.browser.setBounds(req)
       .catch(() => {});
   },
-  /** 应用整个面板的视口偏好，旧的仅宽度请求仍可用。 */
+  /** 更新指定页签的视口，主进程快照会同步给各窗口。 */
   setViewport(viewport: BrowserViewportRequest): void {
     pideskApi()
       ?.browser.setViewport(viewport)
@@ -270,11 +270,12 @@ export const browserService = {
     return unwrap(api.browser.setActiveInstance({ id })).then(() => undefined);
   },
 
-  /** 列出全部浏览器页面实例。 */
-  listInstances(): Promise<BrowserInstanceInfo[]> {
+  /** 同时读取全部页面配置及活跃页身份，供面板或检查器重新挂载。 */
+  listInstances(): Promise<BrowserPagesSnapshot> {
     const api = pideskApi();
-    if (!api) return Promise.resolve([]);
-    return unwrap(api.browser.listInstances()).catch(() => []);
+    const empty: BrowserPagesSnapshot = { pages: [], activePageId: "" };
+    if (!api) return Promise.resolve(empty);
+    return unwrap(api.browser.listInstances()).catch(() => empty);
   },
 
   /** 订阅浏览器推送。 */

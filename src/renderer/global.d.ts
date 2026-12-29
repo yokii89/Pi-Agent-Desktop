@@ -27,11 +27,11 @@ import type {
   ApplyAppIconResult,
   BrowserBoundsRequest,
   BrowserCloseInstanceRequest,
-  BrowserInstanceInfo,
   BrowserNavigateRequest,
   BrowserOpenLocalFileRequest,
   BrowserOverlaySuppressedRequest,
   BrowserPageMetadata,
+  BrowserPagesSnapshot,
   BrowserPickModeRequest,
   BrowserPushMessage,
   BrowserReloadForReviewRequest,
@@ -437,7 +437,7 @@ export interface PideskGlobalApi {
     createInstance(): Promise<IpcResult<{ id: string }>>;
     closeInstance(req: BrowserCloseInstanceRequest): Promise<IpcResult<null>>;
     setActiveInstance(req: BrowserSetActiveInstanceRequest): Promise<IpcResult<null>>;
-    listInstances(): Promise<IpcResult<BrowserInstanceInfo[]>>;
+    listInstances(): Promise<IpcResult<BrowserPagesSnapshot>>;
     onOutput(callback: (message: BrowserPushMessage) => void): () => void;
   };
   extension: {

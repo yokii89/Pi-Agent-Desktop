@@ -5,6 +5,7 @@
 
 import type { AccentColorPreference } from "./accentColor";
 import type { AppIconId } from "./appIcon";
+import type { BrowserViewport } from "./browserViewport";
 import type { SessionStartReason } from "./contribution";
 import type { MediaKind } from "./fileKinds";
 import type { FontMonoPreset, FontUiPreset } from "./fontPresets";
@@ -215,10 +216,6 @@ export interface PideskSettings {
   turnFileChangesHistory?: SavedTurnFileChanges[];
   /** 浏览器最近访问的 HTTP(S) 地址，按最近访问顺序去重，最新在前。 */
   browserRecentUrls: BrowserRecentUrl[];
-  /** 浏览器面板响应式视口宽度（px）；null 表示跟随面板宽度。 */
-  browserViewportWidth: number | null;
-  /** 仅手机预设保存高度；null 保留旧的自定义宽度 / 跟随面板行为。 */
-  browserViewportHeight: number | null;
   /** 添加/新建项目时文件夹选择器的默认起始目录；null 时落到用户目录下 PiDeskProjects。 */
   defaultProjectDir: string | null;
   /** 是否常驻系统托盘图标；关窗行为由 closeAction 决定。 */
@@ -2413,8 +2410,16 @@ export interface BrowserInstanceInfo {
   url: string;
   title: string;
   started: boolean;
+  /** 仅属于此页签的视口，导航和刷新保留，关闭页签后释放。 */
+  viewport: BrowserViewport;
   /** 页签站点图标（page-favicon-updated 推来的远程 URL；null/缺省=用兜底图标）。 */
   favicon?: string | null;
+}
+
+/** 主进程的页签快照；列表和活跃页身份必须一起读取。 */
+export interface BrowserPagesSnapshot {
+  pages: BrowserInstanceInfo[];
+  activePageId: string;
 }
 
 export interface BrowserSetActiveInstanceRequest {
@@ -2439,8 +2444,9 @@ export interface BrowserBoundsRequest {
   visible: boolean;
 }
 
-/** 高度与宽度命中手机预设时按该尺寸排版；旧调用只传 width。 */
+/** 只更新指定页签；宽高命中手机预设时按该尺寸排版，只传 width 时仅限制宽度。 */
 export interface BrowserViewportRequest {
+  id: string;
   width: number | null;
   height?: number | null;
 }
@@ -2709,7 +2715,7 @@ export type BrowserPushBody =
    */
   | {
       type: "pagesChanged";
-      payload: { pages: BrowserInstanceInfo[]; activePageId: string };
+      payload: BrowserPagesSnapshot;
     }
   | { type: "picked"; payload: BrowserPickedElement }
   | { type: "favicon"; payload: string | null }

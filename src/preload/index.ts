@@ -32,11 +32,11 @@ import type {
   ApplyAppIconResult,
   BrowserBoundsRequest,
   BrowserCloseInstanceRequest,
-  BrowserInstanceInfo,
   BrowserNavigateRequest,
   BrowserOpenLocalFileRequest,
   BrowserOverlaySuppressedRequest,
   BrowserPageMetadata,
+  BrowserPagesSnapshot,
   BrowserPickModeRequest,
   BrowserPushMessage,
   BrowserReloadForReviewRequest,
@@ -761,7 +761,7 @@ contextBridge.exposeInMainWorld("pidesk", {
     setActiveInstance: (req: BrowserSetActiveInstanceRequest): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(BROWSER_IPC.setActiveInstance, req),
     /** 列出全部浏览器页面实例。 */
-    listInstances: (): Promise<IpcResult<BrowserInstanceInfo[]>> =>
+    listInstances: (): Promise<IpcResult<BrowserPagesSnapshot>> =>
       ipcRenderer.invoke(BROWSER_IPC.listInstances),
     /** 订阅浏览器推送（navigated / picked / console / error / loading / pick / inspectInvalidated）。 */
     onOutput: (callback: (message: BrowserPushMessage) => void): (() => void) =>
