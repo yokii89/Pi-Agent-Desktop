@@ -2016,6 +2016,8 @@ export const GIT_IPC = {
   checkout: "pidesk:git:checkout",
   /** 读取提交图（只读 log，含父节点用于泳道布局）。 */
   log: "pidesk:git:log",
+  /** 只在展开图谱行后按完整提交 OID 读取正文，不含标题。 */
+  commitBody: "pidesk:git:commitBody",
   /** 暂存指定路径（git add）。 */
   stage: "pidesk:git:stage",
   /** 取消暂存指定路径。 */
@@ -2230,6 +2232,8 @@ export interface GitLogRequest {
   cwd: string;
   /** 最多返回的提交数；默认 200。 */
   maxCount?: number;
+  /** 仅用于匹配本次运行中同仓库、同窗口大小的基线，不作为 Git 参数。 */
+  baseRevision?: number;
 }
 
 export interface GitLogResult {
@@ -2241,6 +2245,19 @@ export interface GitLogResult {
   truncated: boolean;
   currentBranch: string | null;
 }
+
+/** 首次读取或基线失效时返回完整图谱；增量行按 Git 的最新顺序排列，数字指向基线行。 */
+export type GitLogResponse =
+  | { kind: "full"; revision: number; data: GitLogResult }
+  | { kind: "unchanged"; revision: number }
+  | {
+      kind: "delta";
+      baseRevision: number;
+      revision: number;
+      rows: (number | GitCommit)[];
+      truncated: boolean;
+      currentBranch: string | null;
+    };
 
 // ---------------------------------------------------------------------------
 // Git 写操作（docs/design 30 §2.1）：暂存 / 取消暂存 / 丢弃 / 提交 / 推送

@@ -42,7 +42,12 @@ describe("layoutGitGraph", () => {
     expect(merge.lane).toBe(0);
     expect(merge.parentLinks).toContainEqual({ lane: 0, fromLane: 0 });
     expect(merge.parentLinks).toContainEqual({ lane: 1, fromLane: 0 });
-    expect(merge.activeLanes).toEqual(expect.arrayContaining([0, 1]));
+    expect(merge.incomingLanes).toEqual([]);
+    expect(merge.activeLanes).toEqual([0, 1]);
+    expect(rows[1].incomingLanes).toEqual(merge.activeLanes);
+    expect(rows[2].activeLanes).toEqual([0]);
+    expect(rows[3].incomingLanes).toEqual([0]);
+    expect(rows[3].activeLanes).toEqual([]);
     expect(maxLaneCount(rows)).toBeGreaterThanOrEqual(2);
   });
 

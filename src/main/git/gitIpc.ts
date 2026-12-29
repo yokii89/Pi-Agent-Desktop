@@ -11,7 +11,7 @@ import type {
   GitDiscardResult,
   GitFileDiff,
   GitLogRequest,
-  GitLogResult,
+  GitLogResponse,
   GitPushPlan,
   GitPushRequest,
   GitPushResult,
@@ -33,6 +33,7 @@ import {
   discardPaths,
   getBranches,
   getChanges,
+  getCommitBody,
   getFileDiff,
   getLog,
   getPushPlan,
@@ -177,16 +178,26 @@ export function registerGitIpc(): void {
 
   ipcMain.handle(
     GIT_IPC.log,
-    (_event, req: GitLogRequest): Promise<IpcResult<GitLogResult>> =>
+    (_event, req: GitLogRequest): Promise<IpcResult<GitLogResponse>> =>
       envelopeAsync(async () => {
         if (typeof req?.cwd !== "string" || !req.cwd) throw new Error("参数不完整");
         return getLog({
           cwd: req.cwd,
+          baseRevision: Number.isSafeInteger(req.baseRevision) ? req.baseRevision : undefined,
           maxCount:
             typeof req.maxCount === "number" && Number.isFinite(req.maxCount)
               ? req.maxCount
               : undefined,
         });
+      }),
+  );
+
+  ipcMain.handle(
+    GIT_IPC.commitBody,
+    (_event, req: { cwd: string; oid: string }): Promise<IpcResult<string>> =>
+      envelopeAsync(async () => {
+        if (typeof req?.cwd !== "string" || !req.cwd) throw new Error("参数不完整");
+        return getCommitBody(req.cwd, req.oid);
       }),
   );
 

@@ -5,7 +5,9 @@ export interface GraphRow {
   commit: GitCommit;
   /** 提交圆点所在列。 */
   lane: number;
-  /** 本行需要竖线贯穿的列（含圆点列与仍存活的并行分支）。 */
+  /** 从上一行进入的列；新分出的泳道只画曲线，不能从行顶多画一条竖线。 */
+  incomingLanes: number[];
+  /** 离开本行的列，也是展开详情时需要延长的泳道。 */
   activeLanes: number[];
   /** 从本提交连向父提交的列；首父与本列重合时只画竖线，不画弯线。 */
   parentLinks: { lane: number; fromLane: number }[];
@@ -85,11 +87,11 @@ export function layoutGitGraph(commits: GitCommit[]): GraphRow[] {
     for (let i = 0; i < lanes.length; i += 1) {
       if (lanes[i] !== null) activeLanes.push(i);
     }
-    if (!activeLanes.includes(lane)) activeLanes.push(lane);
 
     rows.push({
       commit,
       lane,
+      incomingLanes: rows.at(-1)?.activeLanes ?? [],
       activeLanes,
       parentLinks,
       laneCount: Math.max(lanes.length, lane + 1),

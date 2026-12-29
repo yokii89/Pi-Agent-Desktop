@@ -18,7 +18,7 @@ export function ReviewHeaderActions() {
   const docked = reviewMode === "docked";
 
   const handleRefresh = (): void => {
-    void refresh();
+    if (reviewView === "changes") void refresh();
     bumpGraphRefresh();
   };
 

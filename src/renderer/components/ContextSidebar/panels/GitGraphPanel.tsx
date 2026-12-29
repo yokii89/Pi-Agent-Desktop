@@ -1,5 +1,5 @@
-import { GitBranch, Tag } from "@phosphor-icons/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { GitBranch } from "@phosphor-icons/react";
+import { useEffect, useMemo, useState } from "react";
 import type { GitCommit, GitLogResult } from "../../../../shared/ipc";
 import { useT } from "../../../hooks/useT";
 import { gitService } from "../../../services/gitService";
@@ -7,14 +7,16 @@ import { useUiStore } from "../../../stores/uiStore";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import { ContextMenu } from "../../ui/ContextMenu";
 import type { MenuItem } from "../../ui/Menu";
+import { GitCommitDetails } from "./GitCommitDetails";
 import styles from "./GitGraphPanel.module.css";
-import { layoutGitGraph, maxLaneCount } from "./gitGraphLayout";
+import { type GraphRow, layoutGitGraph, maxLaneCount } from "./gitGraphLayout";
 
 const ROW_H = 26;
 const LANE_W = 14;
 const DOT_R = 4;
 const PAD_Y = ROW_H / 2;
 const LANE_COLORS = 6;
+const laneCenter = (col: number) => col * LANE_W + LANE_W / 2;
 
 function laneVar(lane: number): string {
   return `var(--graph-lane-${((lane % LANE_COLORS) + LANE_COLORS) % LANE_COLORS})`;
@@ -40,21 +42,12 @@ function formatTime(unix: number): string {
  * 单行图谱格：竖线贯穿 + 跨泳道贝塞尔 + 实心点 / merge 空心点。
  * 连线画到行底，由下一行同泳道竖线接续（对齐 VS Code git graph 观感）。
  */
-function GraphCell({
-  lane,
-  activeLanes,
-  parentLinks,
-  laneCount,
-  isMerge,
-}: {
-  lane: number;
-  activeLanes: number[];
-  parentLinks: { lane: number; fromLane: number }[];
-  laneCount: number;
-  isMerge: boolean;
-}) {
-  const width = Math.max(laneCount, 1) * LANE_W;
-  const cx = (col: number) => col * LANE_W + LANE_W / 2;
+function GraphCell({ row, laneCount }: { row: GraphRow; laneCount: number }) {
+  const { lane, parentLinks, incomingLanes, activeLanes } = row;
+  const width = laneCount * LANE_W;
+  const startsHere = !incomingLanes.includes(lane);
+  const endsHere = !activeLanes.includes(lane);
+  const verticals = startsHere && !endsHere ? [...incomingLanes, lane] : incomingLanes;
 
   return (
     <svg
@@ -64,13 +57,13 @@ function GraphCell({
       viewBox={`0 0 ${width} ${ROW_H}`}
       aria-hidden="true"
     >
-      {activeLanes.map((col) => (
+      {verticals.map((col) => (
         <line
           key={`v-${col}`}
-          x1={cx(col)}
-          y1={0}
-          x2={cx(col)}
-          y2={ROW_H}
+          x1={laneCenter(col)}
+          y1={col === lane && startsHere ? PAD_Y : 0}
+          x2={laneCenter(col)}
+          y2={col === lane && endsHere ? PAD_Y : ROW_H}
           stroke={laneVar(col)}
           strokeWidth={1.5}
           strokeLinecap="round"
@@ -79,8 +72,8 @@ function GraphCell({
       {parentLinks
         .filter((link) => link.fromLane !== link.lane)
         .map((link) => {
-          const x1 = cx(link.fromLane);
-          const x2 = cx(link.lane);
+          const x1 = laneCenter(link.fromLane);
+          const x2 = laneCenter(link.lane);
           // 从提交点中心平滑落到目标泳道行底，下一行竖线衔接
           const d = `M ${x1} ${PAD_Y} C ${x1} ${PAD_Y + 8}, ${x2} ${PAD_Y - 8}, ${x2} ${ROW_H}`;
           return (
@@ -94,28 +87,31 @@ function GraphCell({
             />
           );
         })}
-      {isMerge ? (
+      {row.commit.parentOids.length >= 2 ? (
         <circle
           className={styles.dotMerge}
-          cx={cx(lane)}
+          cx={laneCenter(lane)}
           cy={PAD_Y}
           r={DOT_R + 0.5}
           stroke={laneVar(lane)}
         />
       ) : (
-        <circle className={styles.dot} cx={cx(lane)} cy={PAD_Y} r={DOT_R} fill={laneVar(lane)} />
+        <circle
+          className={styles.dot}
+          cx={laneCenter(lane)}
+          cy={PAD_Y}
+          r={DOT_R}
+          fill={laneVar(lane)}
+        />
       )}
     </svg>
   );
 }
 
 /** 行内分支徽标；当前分支 tip 用 ↑ 前缀（对齐参考图 ↑main）。 */
-function RefChips({ commit }: { commit: GitCommit }) {
+function RefChips({ commit, currentBranch }: { commit: GitCommit; currentBranch: string | null }) {
   if (commit.refs.length === 0) return null;
-  // 当前分支优先作 HEAD 徽标；无装饰名时退回首个本地分支
-  const headRef =
-    commit.refs.find((ref) => commit.isCurrentBranchTip && !ref.includes("/")) ??
-    (commit.isHead ? (commit.refs.find((ref) => !ref.includes("/")) ?? commit.refs[0]) : undefined);
+  const headRef = commit.isHead ? (currentBranch ?? commit.refs[0]) : undefined;
   const others = commit.refs.filter((ref) => ref !== headRef);
   return (
     <>
@@ -172,20 +168,25 @@ function Avatar({ name, avatarDataUrl }: { name: string; avatarDataUrl: string |
 
 interface Props {
   cwd: string | null;
-  /** 外部「刷新」递增时重新拉取。 */
+  /** 外部「刷新」递增时核对图谱。 */
   refreshSeq?: number;
 }
 
-/** 只读 Git 图谱：单行紧凑提交流 + 泳道连线；点击行展开完整 OID/时间。 */
+/** 只读 Git 图谱；点开一行后显示完整标题、提交说明和关联提交。 */
 export function GitGraphPanel({ cwd, refreshSeq = 0 }: Props) {
   const t = useT();
-  const [data, setData] = useState<GitLogResult | null>(null);
-  const [loading, setLoading] = useState(false);
+  if (!cwd) return <p className={styles.truncNote}>{t("context.graph.noProject")}</p>;
+  // 项目切换时同时清除展开行和右键菜单，不能短暂显示上一仓库的内容。
+  return <GitGraph key={cwd} cwd={cwd} refreshSeq={refreshSeq} />;
+}
+
+function GitGraph({ cwd, refreshSeq }: { cwd: string; refreshSeq: number }) {
+  const t = useT();
+  const [data, setData] = useState<GitLogResult | null>(() => gitService.cachedLog({ cwd }));
   const [error, setError] = useState<string | null>(null);
   const [expandedOid, setExpandedOid] = useState<string | null>(null);
   /** 右键菜单落点与被点的提交（行本身是「展开」按钮，复制不给整行加选区）。 */
   const [menuAt, setMenuAt] = useState<{ x: number; y: number; commit: GitCommit } | null>(null);
-  const seqRef = useRef(0);
   const { showToast } = useUiStore();
 
   const copy = (text: string): void => {
@@ -216,54 +217,34 @@ export function GitGraphPanel({ cwd, refreshSeq = 0 }: Props) {
       ]
     : [];
 
-  const load = useCallback(async () => {
-    if (!cwd) {
-      setData(null);
-      setError(null);
-      return;
-    }
-    seqRef.current += 1;
-    const seq = seqRef.current;
-    setLoading(true);
+  useEffect(() => {
+    let cancelled = false;
     setError(null);
-    try {
-      const result = await gitService.log({ cwd, maxCount: 200 });
-      if (seqRef.current !== seq) return;
-      setData(result);
-    } catch (err) {
-      if (seqRef.current !== seq) return;
-      setError(err instanceof Error ? err.message : t("context.graph.readFailed"));
-      setData(null);
-    } finally {
-      if (seqRef.current === seq) setLoading(false);
-    }
-  }, [cwd, t]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  // 外部「刷新」：仅在 refreshSeq 真正递增时重拉，避免与 load 变化重复触发
-  const lastRefreshSeq = useRef(refreshSeq);
-  useEffect(() => {
-    if (lastRefreshSeq.current === refreshSeq) return;
-    lastRefreshSeq.current = refreshSeq;
-    void load();
-  }, [refreshSeq, load]);
+    void gitService.log({ cwd }, refreshSeq).then(
+      (result) => {
+        if (!cancelled) setData(result);
+      },
+      (err: unknown) => {
+        if (!cancelled)
+          setError(err instanceof Error ? err.message : t("context.graph.readFailed"));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [cwd, refreshSeq, t]);
 
   const rows = useMemo(() => (data?.commits ? layoutGitGraph(data.commits) : []), [data]);
   const laneCount = useMemo(() => maxLaneCount(rows), [rows]);
 
-  if (!cwd) {
-    return <p className={styles.truncNote}>{t("context.graph.noProject")}</p>;
-  }
-  if (loading && !data) {
+  if (!error && !data) {
     return <p className={styles.truncNote}>{t("context.graph.loading")}</p>;
   }
-  if (error) {
+  if (error && !data?.commits.length) {
     return <p className={styles.truncNote}>{error}</p>;
   }
-  if (!data?.repoRoot) {
+  const repoRoot = data?.repoRoot;
+  if (!repoRoot) {
     return <p className={styles.truncNote}>{t("context.graph.notRepo")}</p>;
   }
   if (rows.length === 0) {
@@ -272,12 +253,13 @@ export function GitGraphPanel({ cwd, refreshSeq = 0 }: Props) {
 
   return (
     <div className={styles.scroll}>
+      {error && <p className={styles.truncNote}>{error}</p>}
       <ul className={styles.list}>
         {rows.map((row) => {
           const expanded = expandedOid === row.commit.oid;
-          const isMerge = row.commit.parentOids.length >= 2;
+          const authoredAt = formatTime(row.commit.authorTime);
           return (
-            <li key={row.commit.oid}>
+            <li key={row.commit.oid} className={styles.entry}>
               <button
                 type="button"
                 className={[styles.row, expanded ? styles.rowExpanded : ""].join(" ")}
@@ -287,51 +269,42 @@ export function GitGraphPanel({ cwd, refreshSeq = 0 }: Props) {
                   setMenuAt({ x: event.clientX, y: event.clientY, commit: row.commit });
                 }}
                 aria-expanded={expanded}
-                title={`${row.commit.subject}\n${row.commit.authorName} · ${formatTime(row.commit.authorTime)}\n${row.commit.oid}`}
+                title={`${row.commit.subject}\n${row.commit.authorName} · ${authoredAt}\n${row.commit.oid}`}
               >
-                <GraphCell
-                  lane={row.lane}
-                  activeLanes={row.activeLanes}
-                  parentLinks={row.parentLinks}
-                  laneCount={Math.max(laneCount, 1)}
-                  isMerge={isMerge}
-                />
-                <span className={styles.subject}>
-                  {row.commit.subject || t("context.graph.untitled")}
-                </span>
-                <span className={styles.chips}>
-                  <RefChips commit={row.commit} />
-                </span>
-                {/* 作者名不再重复展示：头像已承载，悬停 title 与展开详情里有全名 */}
-                <Avatar name={row.commit.authorName} avatarDataUrl={row.commit.avatarDataUrl} />
-              </button>
-              {expanded && (
-                <div className={styles.detail}>
-                  <span className={styles.detailStrong}>
+                <GraphCell row={row} laneCount={laneCount} />
+                <span className={styles.summary}>
+                  <span className={styles.subject}>
                     {row.commit.subject || t("context.graph.untitled")}
                   </span>
-                  <span>
-                    {row.commit.authorName} · {formatTime(row.commit.authorTime)}
-                  </span>
-                  <span
-                    className={styles.detailStrong}
-                    style={{ fontFamily: "var(--font-family-mono)" }}
-                  >
-                    {row.commit.oid}
-                  </span>
-                  <span>
-                    {row.commit.parentOids.length === 0
-                      ? t("context.graph.rootCommit")
-                      : t("context.graph.parentCommits", { count: row.commit.parentOids.length })}
-                    {row.commit.refs.length > 0 && (
-                      <>
-                        {" · "}
-                        <Tag size={10} weight="regular" style={{ verticalAlign: -1 }} />{" "}
-                        {row.commit.refs.join(", ")}
-                      </>
-                    )}
-                  </span>
-                </div>
+                  {!expanded && row.commit.refs.length > 0 && (
+                    <span className={styles.chips}>
+                      <RefChips commit={row.commit} currentBranch={data.currentBranch} />
+                    </span>
+                  )}
+                  <Avatar name={row.commit.authorName} avatarDataUrl={row.commit.avatarDataUrl} />
+                </span>
+              </button>
+              {expanded && (
+                <>
+                  {/* 展开变高时，只延长确实通往下一行的泳道，根提交和已汇入别列的线在节点处结束。 */}
+                  {row.activeLanes.map((col) => (
+                    <span
+                      key={col}
+                      className={styles.stem}
+                      aria-hidden="true"
+                      style={{ left: laneCenter(col), top: ROW_H, background: laneVar(col) }}
+                    />
+                  ))}
+                  <div className={styles.detail}>
+                    <GitCommitDetails
+                      repoRoot={repoRoot}
+                      commit={row.commit}
+                      currentBranch={data.currentBranch}
+                      authoredAt={authoredAt}
+                      onCopy={copy}
+                    />
+                  </div>
+                </>
               )}
             </li>
           );

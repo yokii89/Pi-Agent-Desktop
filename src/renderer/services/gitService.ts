@@ -1,6 +1,7 @@
 import type {
   GitBranchesResult,
   GitCheckoutRequest,
+  GitCommit,
   GitCommitRequest,
   GitCommitResult,
   GitCompareSnapshotRequest,
@@ -9,8 +10,6 @@ import type {
   GitDiscardRequest,
   GitDiscardResult,
   GitFileDiff,
-  GitLogRequest,
-  GitLogResult,
   GitPushPlan,
   GitPushRequest,
   GitPushResult,
@@ -21,8 +20,21 @@ import type {
   GitStatusResult,
   GitWriteResult,
 } from "../../shared/ipc";
+import { createGitLogCache } from "./gitLogCache";
 import { unwrap } from "./ipc";
 import { pideskApi } from "./pideskApi";
+
+// 增量刷新沿用未改动的提交对象；淘汰图谱后正文随对象一起释放，不再维护第二套历史。
+const bodies = new WeakMap<GitCommit, Promise<string>>();
+const graph = createGitLogCache(async (req) => {
+  const api = pideskApi();
+  if (api) return unwrap(api.git.log(req));
+  return {
+    kind: "full",
+    revision: 0,
+    data: { repoRoot: null, commits: [], truncated: false, currentBranch: null },
+  };
+});
 
 /** Git 审查数据服务（主进程 git 模块）：仓库状态总览 + 单文件 diff + 快照回滚 + 分支 + 提交图。 */
 export const gitService = {
@@ -73,17 +85,21 @@ export const gitService = {
     if (!api) return Promise.reject(new Error("preload 未就绪"));
     return unwrap(api.git.checkout(req));
   },
-  /** 读取提交图（只读 log）。 */
-  log(req: GitLogRequest): Promise<GitLogResult> {
+  /** 先显示上次图谱，再按版本核对本地 Git 窗口。 */
+  cachedLog: graph.peek,
+  log: graph.load,
+  /** 重复展开同一提交共用结果和在途读取；失败时下次展开可重试。 */
+  commitBody(cwd: string, commit: GitCommit): Promise<string> {
+    const cached = bodies.get(commit);
+    if (cached) return cached;
     const api = pideskApi();
-    if (!api)
-      return Promise.resolve({
-        repoRoot: null,
-        commits: [],
-        truncated: false,
-        currentBranch: null,
-      });
-    return unwrap(api.git.log(req));
+    if (!api) return Promise.resolve("");
+    const pending = unwrap(api.git.commitBody(cwd, commit.oid)).catch((error) => {
+      bodies.delete(commit);
+      throw error;
+    });
+    bodies.set(commit, pending);
+    return pending;
   },
   /** 暂存指定路径。 */
   stage(req: GitStageRequest): Promise<GitWriteResult> {

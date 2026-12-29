@@ -61,7 +61,7 @@ import type {
   GitDiscardResult,
   GitFileDiff,
   GitLogRequest,
-  GitLogResult,
+  GitLogResponse,
   GitPushPlan,
   GitPushRequest,
   GitPushResult,
@@ -390,7 +390,8 @@ export interface PideskGlobalApi {
     compareSnapshot(req: GitCompareSnapshotRequest): Promise<IpcResult<GitCompareSnapshotResult>>;
     branches(cwd: string): Promise<IpcResult<GitBranchesResult>>;
     checkout(req: GitCheckoutRequest): Promise<IpcResult<GitBranchesResult>>;
-    log(req: GitLogRequest): Promise<IpcResult<GitLogResult>>;
+    log(req: GitLogRequest): Promise<IpcResult<GitLogResponse>>;
+    commitBody(cwd: string, oid: string): Promise<IpcResult<string>>;
     stage(req: GitStageRequest): Promise<IpcResult<GitWriteResult>>;
     unstage(req: GitStageRequest): Promise<IpcResult<GitWriteResult>>;
     discard(req: GitDiscardRequest): Promise<IpcResult<GitDiscardResult>>;

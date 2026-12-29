@@ -67,7 +67,7 @@ import type {
   GitDiscardResult,
   GitFileDiff,
   GitLogRequest,
-  GitLogResult,
+  GitLogResponse,
   GitPushPlan,
   GitPushRequest,
   GitPushResult,
@@ -652,8 +652,11 @@ contextBridge.exposeInMainWorld("pidesk", {
     checkout: (req: GitCheckoutRequest): Promise<IpcResult<GitBranchesResult>> =>
       ipcRenderer.invoke(GIT_IPC.checkout, req),
     /** 读取提交图（只读 log）。 */
-    log: (req: GitLogRequest): Promise<IpcResult<GitLogResult>> =>
+    log: (req: GitLogRequest): Promise<IpcResult<GitLogResponse>> =>
       ipcRenderer.invoke(GIT_IPC.log, req),
+    /** 读取单条提交说明，图谱行展开时才请求。 */
+    commitBody: (cwd: string, oid: string): Promise<IpcResult<string>> =>
+      ipcRenderer.invoke(GIT_IPC.commitBody, { cwd, oid }),
     /** 暂存指定路径。 */
     stage: (req: GitStageRequest): Promise<IpcResult<GitWriteResult>> =>
       ipcRenderer.invoke(GIT_IPC.stage, req),

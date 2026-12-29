@@ -9,7 +9,6 @@ import type {
   GitChange,
   GitChangeStatus,
   GitCheckoutRequest,
-  GitCommit,
   GitCommitRequest,
   GitCommitResult,
   GitCompareItem,
@@ -21,8 +20,6 @@ import type {
   GitDiscardRequest,
   GitDiscardResult,
   GitFileDiff,
-  GitLogRequest,
-  GitLogResult,
   GitPushPlan,
   GitPushRequest,
   GitPushResult,
@@ -33,8 +30,7 @@ import type {
   GitStatusResult,
   GitWriteResult,
 } from "../../shared/ipc";
-import { readToken } from "../github/authStore";
-import { fetchGitHubAuthorAvatars, parseGitHubRepo } from "./gitAvatar";
+import { createGitLogReader } from "./gitLog";
 import { assertRollbackPath, writeRollbackFile } from "./gitRollbackFile";
 
 /**
@@ -1008,177 +1004,28 @@ export async function checkoutBranch(req: GitCheckoutRequest): Promise<GitBranch
   return getBranches(req.cwd);
 }
 
-/** log 字段分隔符：\x1f 字段、\x1e 提交，避免 subject/装饰名含空白时解析错位。 */
-const LOG_FIELD_SEP = "\x1f";
-const LOG_COMMIT_SEP = "\x1e";
-const DEFAULT_LOG_MAX = 200;
-const HARD_LOG_MAX = 1000;
+/** 图谱与其他 Git 操作共用命令边界；快照只保留在当前主进程。 */
+export const getLog = createGitLogReader(resolveRepoRoot, runGit);
 
-/** 解析 %D 装饰：本地分支 / HEAD / tag；忽略 remote。 */
-function parseDecorations(raw: string): { refs: string[]; isHead: boolean } {
-  const refs: string[] = [];
-  let isHead = false;
-  if (!raw.trim()) return { refs, isHead };
-  for (const part of raw.split(",")) {
-    const name = part.trim();
-    if (!name) continue;
-    if (name === "HEAD") {
-      isHead = true;
-      continue;
-    }
-    if (name.startsWith("HEAD -> ")) {
-      isHead = true;
-      const branch = name.slice("HEAD -> ".length).trim();
-      if (branch && !branch.includes("/")) refs.push(branch);
-      continue;
-    }
-    if (name.startsWith("tag: ")) continue;
-    // origin/xxx 等远程引用不进图谱标签，避免噪音
-    if (name.includes("/")) continue;
-    refs.push(name);
+/** 图谱列表不携带多行正文，展开时只解析一个明确的提交，不接受分支、路径或范围表达式。 */
+export async function getCommitBody(cwd: string, oid: string): Promise<string> {
+  if (typeof oid !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(oid)) {
+    throw new GitError(t("context.graph.bodyFailed"));
   }
-  return { refs, isHead };
-}
-
-/**
- * 读取提交图（只读 `git log --all`）：
- * 字段用 \x1f 分隔、提交用 \x1e，便于 subject 含空格/制表符时稳定解析。
- */
-export async function getLog(req: GitLogRequest): Promise<GitLogResult> {
-  const repoRoot = await resolveRepoRoot(req.cwd);
-  if (!repoRoot) {
-    return {
-      repoRoot: null,
-      commits: [],
-      truncated: false,
-      currentBranch: null,
-    };
-  }
-
-  const maxCount = Math.min(HARD_LOG_MAX, Math.max(1, Math.floor(req.maxCount ?? DEFAULT_LOG_MAX)));
-
-  // 空仓库：git log 失败或空输出
-  let headOid: string | null = null;
-  try {
-    headOid = (await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"])).trim() || null;
-  } catch {
-    headOid = null;
-  }
-  if (!headOid) {
-    return { repoRoot, commits: [], truncated: false, currentBranch: null };
-  }
-
-  const [logOut, branchOut] = await Promise.all([
-    runGit(repoRoot, [
-      "log",
-      "--all",
-      `--max-count=${maxCount + 1}`,
-      "--date-order",
-      `--pretty=format:%H${LOG_FIELD_SEP}%h${LOG_FIELD_SEP}%P${LOG_FIELD_SEP}%an${LOG_FIELD_SEP}%ae${LOG_FIELD_SEP}%at${LOG_FIELD_SEP}%s${LOG_FIELD_SEP}%D${LOG_COMMIT_SEP}`,
-    ]),
-    runGit(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => ""),
+  const body = await runGit(cwd, [
+    "log",
+    "--no-walk",
+    "-1",
+    "--no-show-signature",
+    "--no-decorate",
+    "--format=%b",
+    `${oid}^{commit}`,
+    "--",
   ]);
-
-  const currentBranch = branchOut.trim();
-  const currentBranchName = !currentBranch || currentBranch === "HEAD" ? null : currentBranch;
-
-  const records = logOut
-    .split(LOG_COMMIT_SEP)
-    .map((r) => r.trim())
-    .filter(Boolean);
-  const truncated = records.length > maxCount;
-  const commits: GitCommit[] = [];
-
-  for (const record of records.slice(0, maxCount)) {
-    const fields = record.split(LOG_FIELD_SEP);
-    if (fields.length < 7) continue;
-    const [
-      oid,
-      shortOid,
-      parentsRaw,
-      authorName,
-      authorEmail,
-      atRaw,
-      subject,
-      decorationsRaw = "",
-    ] = fields;
-    if (!oid) continue;
-    const { refs, isHead } = parseDecorations(decorationsRaw ?? "");
-    const parentOids = (parentsRaw ?? "").split(/\s+/).filter(Boolean);
-    commits.push({
-      oid,
-      shortOid: shortOid || oid.slice(0, 7),
-      subject: subject ?? "",
-      authorName: authorName ?? "",
-      authorEmail: authorEmail ?? "",
-      // 登录 + GitHub remote 时在下方统一补 avatarDataUrl；否则 null → 首字母
-      avatarDataUrl: null,
-      authorTime: Number.parseInt(atRaw ?? "0", 10) || 0,
-      parentOids,
-      refs,
-      isHead,
-      isCurrentBranchTip: isHead && !!currentBranchName,
-    });
-  }
-
-  await enrichAuthorAvatars(repoRoot, commits);
-  return { repoRoot, commits, truncated, currentBranch: currentBranchName };
-}
-
-/** 找到可解析为 GitHub 的 remote（优先 origin）。 */
-async function findGitHubRepo(repoRoot: string): Promise<{ owner: string; repo: string } | null> {
-  let remotes: string[] = [];
-  try {
-    remotes = (await runGit(repoRoot, ["remote"]))
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-  } catch {
-    return null;
-  }
-  const ordered = remotes.includes("origin")
-    ? ["origin", ...remotes.filter((r) => r !== "origin")]
-    : remotes;
-  for (const name of ordered) {
-    let url = "";
-    try {
-      url = (await runGit(repoRoot, ["remote", "get-url", name])).trim();
-    } catch {
-      continue;
-    }
-    const parsed = parseGitHubRepo(url);
-    if (parsed) return parsed;
-  }
-  return null;
-}
-
-/**
- * 登录后按 GitHub remote 解析作者头像写入 commits。
- * 未登录 / 非 GitHub remote / 网络失败：保持 null，渲染层首字母兜底。
- */
-async function enrichAuthorAvatars(repoRoot: string, commits: GitCommit[]): Promise<void> {
-  const token = readToken();
-  if (!token || commits.length === 0) return;
-  const repo = await findGitHubRepo(repoRoot);
-  if (!repo) return;
-  const emails = [...new Set(commits.map((c) => c.authorEmail).filter(Boolean))];
-  if (emails.length === 0) return;
-  try {
-    const avatars = await fetchGitHubAuthorAvatars({
-      token,
-      owner: repo.owner,
-      repo: repo.repo,
-      emails,
-    });
-    if (avatars.size === 0) return;
-    for (const commit of commits) {
-      const key = commit.authorEmail.trim().toLowerCase();
-      const dataUrl = key ? avatars.get(key) : undefined;
-      if (dataUrl) commit.avatarDataUrl = dataUrl;
-    }
-  } catch {
-    // 头像失败不影响图谱
-  }
+  // 特别长的提交说明不应让单个展开行占用过多 IPC 和布局资源。
+  const limit = 32 * 1024;
+  const text = body.trimEnd();
+  return text.length > limit ? text.slice(0, limit).concat("…") : text;
 }
 
 // ---------------------------------------------------------------------------

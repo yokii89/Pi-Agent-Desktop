@@ -6,14 +6,20 @@
   padding: var(--spacing-xs) 0;
 }
 
+/* 标题和详情共用第二列，首列由实际 SVG 决定，泳道变化时无需量 DOM 或同步缩进。 */
+.entry {
+  position: relative;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--spacing-sm);
+}
+
 .row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: start;
   min-width: 0;
-  height: 26px;
-  padding: 0 var(--spacing-sm);
   border-radius: var(--radius-sm);
   text-align: left;
   transition: background-color 0.12s ease;
@@ -29,7 +35,7 @@
 }
 
 .graphCell {
-  flex-shrink: 0;
+  margin-inline-start: var(--spacing-sm);
   display: block;
   line-height: 0;
 }
@@ -44,6 +50,28 @@
   stroke-width: 1.75;
 }
 
+.stem {
+  position: absolute;
+  bottom: 0;
+  margin-inline-start: var(--spacing-sm);
+  width: 1.5px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--spacing-sm);
+  padding-block: var(--spacing-xs);
+  margin-inline-end: var(--spacing-sm);
+}
+
+.rowExpanded .summary {
+  align-items: flex-start;
+}
+
 .subject {
   flex: 1 1 auto;
   min-width: 0;
@@ -53,6 +81,11 @@
   font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--color-text);
+}
+
+.rowExpanded .subject {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .chips {
@@ -125,21 +158,9 @@
 }
 
 .detail {
-  margin: 2px var(--spacing-sm) var(--spacing-xs);
-  padding: var(--spacing-sm);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface);
-  font-size: var(--font-size-sm);
-  color: var(--color-text-muted);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.detailStrong {
-  color: var(--color-text);
-  overflow-wrap: anywhere;
+  grid-column: 2;
+  margin-block: var(--spacing-xs);
+  margin-inline-end: var(--spacing-sm);
 }
 
 .truncNote {

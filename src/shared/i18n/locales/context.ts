@@ -344,6 +344,10 @@ export const contextMessages = defineMessages({
     "zh-CN": "读取提交历史失败",
     "en-US": "Failed to read commit history",
   },
+  "context.graph.bodyFailed": {
+    "zh-CN": "无法读取提交正文",
+    "en-US": "Could not read the commit body",
+  },
   "context.graph.noProject": {
     "zh-CN": "选择项目或开始会话后，这里会显示提交图谱。",
     "en-US": "Select a project or start a session to see the commit graph.",
@@ -358,6 +362,7 @@ export const contextMessages = defineMessages({
   "context.graph.copyHash": { "zh-CN": "复制提交哈希", "en-US": "Copy commit hash" },
   "context.graph.copyRefs": { "zh-CN": "复制分支与标签", "en-US": "Copy branch and tags" },
   "context.graph.rootCommit": { "zh-CN": "根提交", "en-US": "Root commit" },
+  "context.graph.parentCommit": { "zh-CN": "父提交", "en-US": "Parent" },
   "context.graph.parentCommits": {
     "zh-CN": "{count} 个父提交",
     "en-US": "{count} parent commits",
