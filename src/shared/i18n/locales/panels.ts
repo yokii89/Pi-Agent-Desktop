@@ -167,7 +167,8 @@ export const panelMessages = defineMessages({
   },
   "panels.files.office.slideLabel": { "zh-CN": "幻灯片", "en-US": "Slide" },
   "panels.files.office.readingPage": { "zh-CN": "阅读页", "en-US": "Reading page" },
-  "panels.files.office.rowBatch": { "zh-CN": "表格页", "en-US": "Table page" },
+  "panels.files.office.previousPage": { "zh-CN": "上一页", "en-US": "Previous page" },
+  "panels.files.office.nextPage": { "zh-CN": "下一页", "en-US": "Next page" },
   "panels.files.office.jumpPage": { "zh-CN": "跳转到页码", "en-US": "Page to jump to" },
   "panels.files.office.goPage": { "zh-CN": "跳转", "en-US": "Go to page" },
   "panels.files.office.invalidPage": {
@@ -198,12 +199,6 @@ export const panelMessages = defineMessages({
   "panels.files.office.copyCells": {
     "zh-CN": "复制预览范围内的单元格",
     "en-US": "Copy cells in preview range",
-  },
-  "panels.files.office.previousRows": { "zh-CN": "上一批行", "en-US": "Previous rows" },
-  "panels.files.office.nextRows": { "zh-CN": "下一批行", "en-US": "Next rows" },
-  "panels.files.office.rowPage": {
-    "zh-CN": "第 {start}–{end} 行 · 可预览 {total} 行",
-    "en-US": "Rows {start}–{end} · {total} rows available",
   },
   "panels.files.office.range": { "zh-CN": "预览范围：{range}", "en-US": "Preview range: {range}" },
   "panels.files.office.sheetSize": {

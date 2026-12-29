@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 import { formatOfficeQuote } from "../office/officeQuote";
 import { officeCellRanges } from "../office/officeSearch";
-import { frameSelectionSource, previewDocumentRoot, previewFrame } from "./previewDocument";
+import { frameSelectionSource, previewFrame } from "./previewDocument";
 import type { TextSelectionSource } from "./textSelection";
 
 function wordHeadingPath(root: HTMLElement, range: Range): string[] {
@@ -35,14 +35,20 @@ export function officeSelectionSource(
   const frameSource = frameSelectionSource(container);
   return {
     read() {
-      if (previewFrame(container.current)) {
+      const frame = previewFrame(container.current);
+      if (frame) {
         const snapshot = frameSource.read();
-        const selection = previewFrame(container.current)?.contentWindow?.getSelection();
-        const page = previewDocumentRoot(container.current)
-          ?.firstElementChild as HTMLElement | null;
-        if (!snapshot || !selection?.rangeCount || !page) return null;
+        const selection = frame.contentWindow?.getSelection();
+        if (!snapshot || !selection?.rangeCount || !frame.contentDocument) return null;
         const range = selection.getRangeAt(0).cloneRange();
+        // 一屏可同时看到多张幻灯片；引用以实际所选页面而不是工具栏当前页为准。
+        const pages = Array.from(
+          frame.contentDocument.querySelectorAll<HTMLElement>("[data-office-page]"),
+        ).filter((page) => range.intersectsNode(page));
+        const page = pages[0];
+        if (!page) return null;
         const number = Number(page.dataset.officePage);
+        const endPage = Number(pages.at(-1)?.dataset.officePage);
         return {
           ...snapshot,
           getQuoteText: () => {
@@ -50,10 +56,15 @@ export function officeSelectionSource(
             if (!Number.isSafeInteger(number) || number < 1) return text;
             return page.dataset.officeKind === "docx"
               ? formatOfficeQuote(
-                  { kind: "docx", page: number, headingPath: wordHeadingPath(page, range) },
+                  {
+                    kind: "docx",
+                    page: number,
+                    endPage,
+                    headingPath: wordHeadingPath(page, range),
+                  },
                   text,
                 )
-              : formatOfficeQuote({ kind: "pptx", page: number }, text);
+              : formatOfficeQuote({ kind: "pptx", page: number, endPage }, text);
           },
         };
       }

@@ -11,7 +11,16 @@ export function previewFrame(container: HTMLElement | null): HTMLIFrameElement |
 
 /** The current rendered page, or the normal in-page preview for other formats. */
 export function previewDocumentRoot(container: HTMLElement | null): HTMLElement | null {
-  return previewFrame(container)?.contentDocument?.getElementById("office-content") ?? container;
+  // 连续滚动中的相邻页可能仅为预渲染；查找与全选应和「复制本页」使用相同的阅读页。
+  const frame = previewFrame(container);
+  if (frame) {
+    return (
+      frame.contentDocument?.querySelector<HTMLElement>(
+        '[data-office-page][aria-current="page"]',
+      ) ?? null
+    );
+  }
+  return container;
 }
 
 /** A Range must be highlighted in its owning window, even when that document is inside a frame. */
@@ -20,26 +29,17 @@ export function previewHighlights(root: HTMLElement | null): typeof CSS.highligh
   return view?.CSS?.highlights;
 }
 
-/** Reveal a match using host coordinates; the iframe itself can be taller than the sidebar viewport. */
+/** Office 页与命中范围共用沙箱内的视口，不滚动外层文件面板。 */
 export function revealFrameRange(range: Range): boolean {
-  const frame = range.startContainer.ownerDocument?.defaultView?.frameElement;
-  if (!(frame instanceof HTMLElement)) return false;
+  const doc = range.startContainer.ownerDocument;
+  if (!doc?.defaultView?.frameElement) return false;
+  const scroller = doc.getElementById("office-content");
+  if (!scroller) return false;
   const rect = range.getBoundingClientRect();
-  const offset = frame.getBoundingClientRect();
-  let host = frame.parentElement;
-  while (host && host !== document.body) {
-    const overflow = getComputedStyle(host).overflowY;
-    if ((overflow === "auto" || overflow === "scroll") && host.clientHeight > 0) {
-      const bounds = host.getBoundingClientRect();
-      const top = offset.top + rect.top;
-      const bottom = offset.top + rect.bottom;
-      if (top < bounds.top) host.scrollTop += top - bounds.top;
-      else if (bottom > bounds.top + host.clientHeight)
-        host.scrollTop += bottom - bounds.top - host.clientHeight;
-      break;
-    }
-    host = host.parentElement;
-  }
+  const bounds = scroller.getBoundingClientRect();
+  if (rect.top < bounds.top) scroller.scrollTop += rect.top - bounds.top;
+  else if (rect.bottom > bounds.top + scroller.clientHeight)
+    scroller.scrollTop += rect.bottom - bounds.top - scroller.clientHeight;
   return true;
 }
 
@@ -53,10 +53,11 @@ export function frameSelectionSource(
       const selection = frame?.contentWindow?.getSelection();
       if (!frame || !selection || selection.isCollapsed || !selection.rangeCount) return null;
       const range = selection.getRangeAt(0);
-      const root = previewDocumentRoot(container.current);
+      const root = frame.contentDocument?.getElementById("office-content");
       if (!root?.contains(range.commonAncestorContainer)) return null;
       const rect = range.getBoundingClientRect();
       const offset = frame.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > offset.height) return null;
       return {
         rect: {
           left: rect.left + offset.left,

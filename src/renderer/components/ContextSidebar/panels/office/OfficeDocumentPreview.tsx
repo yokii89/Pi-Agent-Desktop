@@ -1,36 +1,32 @@
-import { CaretLeft, CaretRight, Copy } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import {
   OFFICE_PARSE_TIMEOUT_MS,
   type OfficePreviewIssue,
 } from "../../../../../shared/officePreview";
-import { useOfficeSearchHighlight } from "../../../../hooks/useOfficeSearchHighlight";
 import { useT } from "../../../../hooks/useT";
 import { officePreviewIssue } from "../../../../office/officeArchive";
-import type {
-  OfficeSearchProvider,
-  OfficeSearchTarget,
-} from "../../../../office/officeSearchTypes";
+import type { OfficeSearchProvider } from "../../../../office/officeSearchTypes";
 import type { OfficePageSource } from "../../../../office/renderOfficePages";
-import { searchOfficeDocument } from "../../../../office/searchOfficeDocument";
-import { useUiStore } from "../../../../stores/uiStore";
-import { copyTextToClipboard } from "../../../../utils/clipboard";
-import { PREVIEW_CONTENT_EVENT, PREVIEW_SELECTION_EVENT } from "../../../../utils/previewDocument";
-import { previewPageStep } from "../../../../utils/previewPageKeys";
-import { IconButton } from "../../../ui/IconButton";
-import { OfficePageJump } from "./OfficePageJump";
+import { PREVIEW_SELECTION_EVENT } from "../../../../utils/previewDocument";
+import { OfficeDocumentReader } from "./OfficeDocumentReader";
 import styles from "./OfficePreview.module.css";
 
 // Styles and file-provided URLs are confined to this document; scripts, network, forms and popups stay disabled.
 const FRAME_DOCUMENT = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; base-uri 'none'; form-action 'none'"><style>
-html,body{margin:0;padding:0;overflow:hidden;background:var(--office-paper);color:var(--office-ink)}
-#office-content{display:flow-root} [data-selectable-text]{user-select:text}
-section.docx{box-shadow:none;margin:0} .slide{isolation:isolate} a{color:inherit;cursor:text}
+html,body{margin:0;padding:0;overflow:hidden;background:var(--office-surface);color:var(--office-ink)}
+#office-content{height:100vh;overflow:auto;overflow-anchor:none;scrollbar-gutter:stable;outline:none}
+#office-content::-webkit-scrollbar{width:var(--office-scrollbar)}
+#office-content::-webkit-scrollbar-thumb{background:var(--office-thumb);border-radius:var(--office-radius)}
+.office-pages{position:relative}
+.office-slot{position:absolute;inset-inline:0;overflow:clip;background:var(--office-paper)}
+.office-slot [role=status]{color:var(--office-ink);user-select:none}
+#office-content [data-office-page]{box-shadow:none;margin:0 auto}
+[data-selectable-text]{user-select:text} .slide{isolation:isolate} a{color:inherit;cursor:text}
 ::selection{background:var(--office-selection)}
 ::highlight(pidesk-find){background:var(--office-find)}
 ::highlight(pidesk-find-active),::highlight(pidesk-office-find-active){background:var(--office-selection)}
 ::highlight(pidesk-office-find){background:var(--office-find)}
-</style></head><body><div id="office-styles"></div><div id="office-content" data-selectable-text></div></body></html>`;
+</style></head><body><div id="office-styles"></div><div id="office-content" tabindex="0" data-selectable-text></div></body></html>`;
 
 interface Props {
   data: Uint8Array;
@@ -41,7 +37,7 @@ interface Props {
   onCloseSearch: () => void;
 }
 
-/** Paginated sandboxed document. Host controls stay outside the frame and keep the normal theme. */
+/** Continuous sandboxed document. Host controls stay outside the frame and keep the normal theme. */
 export function OfficeDocumentPreview({
   data,
   format,
@@ -51,38 +47,15 @@ export function OfficeDocumentPreview({
   onCloseSearch,
 }: Props) {
   const t = useT();
-  const { showToast } = useUiStore();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [doc, setDoc] = useState<Document | null>(null);
   const [source, setSource] = useState<OfficePageSource | null>(null);
-  const [current, setCurrent] = useState<HTMLElement | null>(null);
-  const [page, setPage] = useState(0);
-  const [target, setTarget] = useState<OfficeSearchTarget | null>(null);
-  const targetTick = useRef(0);
-
-  useEffect(() => {
-    if (!source) return;
-    onSearchProvider({
-      kind: format,
-      clearTarget: () => setTarget(null),
-      search: (query, _scope, update, signal) =>
-        searchOfficeDocument(source, query, update, signal),
-      navigate(hit, query) {
-        if (hit.location.kind !== "page") return;
-        setPage(hit.location.page);
-        setTarget({ hit, query, tick: ++targetTick.current });
-      },
-    });
-    return () => onSearchProvider(null);
-  }, [source, format, onSearchProvider]);
 
   useEffect(() => {
     if (!doc) return;
     const controller = new AbortController();
     let opened: OfficePageSource | null = null;
     setSource(null);
-    setCurrent(null);
-    setPage(0);
     const timeout = window.setTimeout(() => {
       controller.abort();
       onFailure("tooLarge");
@@ -103,36 +76,9 @@ export function OfficeDocumentPreview({
     return () => {
       controller.abort();
       opened?.dispose();
-      doc.getElementById("office-content")?.replaceChildren();
       window.clearTimeout(timeout);
     };
   }, [data, doc, format, onFailure]);
-
-  useEffect(() => {
-    if (!source || !doc) return;
-    const controller = new AbortController();
-    setCurrent(null);
-    doc.getElementById("office-content")?.replaceChildren();
-    frameRef.current?.dispatchEvent(new Event(PREVIEW_CONTENT_EVENT, { bubbles: true }));
-    frameRef.current?.dispatchEvent(new Event(PREVIEW_SELECTION_EVENT, { bubbles: true }));
-    const timeout = window.setTimeout(() => {
-      controller.abort();
-      onFailure("tooLarge");
-    }, OFFICE_PARSE_TIMEOUT_MS);
-    void source
-      .getPage(page, controller.signal)
-      .then((element) => {
-        if (!controller.signal.aborted) setCurrent(element);
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) onFailure(officePreviewIssue(error));
-      })
-      .finally(() => window.clearTimeout(timeout));
-    return () => {
-      controller.abort();
-      window.clearTimeout(timeout);
-    };
-  }, [source, page, doc, onFailure]);
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -153,14 +99,6 @@ export function OfficeDocumentPreview({
       );
     };
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!searchOpen) {
-        const step = previewPageStep(event);
-        if (step !== null) {
-          event.preventDefault();
-          setPage((value) => Math.min(source.length - 1, Math.max(0, value + step)));
-          return;
-        }
-      }
       if (event.key === "Escape" && searchOpen) {
         event.preventDefault();
         onCloseSearch();
@@ -188,6 +126,10 @@ export function OfficeDocumentPreview({
     const syncTheme = (): void => {
       const tokens = getComputedStyle(frame);
       for (const [local, token] of [
+        ["surface", "--color-bg-surface"],
+        ["scrollbar", "--scrollbar-size"],
+        ["thumb", "--color-border-strong"],
+        ["radius", "--radius-sm"],
         ["paper", "--color-document-paper"],
         ["ink", "--color-document-ink"],
         ["selection", "--color-selection"],
@@ -202,12 +144,15 @@ export function OfficeDocumentPreview({
       attributeFilter: ["data-theme", "style"],
     });
     syncTheme();
+    const scroller = doc.getElementById("office-content");
+    scroller?.addEventListener("scroll", notify);
     doc.addEventListener("selectionchange", notify);
     doc.addEventListener("contextmenu", onContextMenu);
     doc.addEventListener("keydown", onKeyDown);
     doc.addEventListener("click", onClick);
     return () => {
       theme.disconnect();
+      scroller?.removeEventListener("scroll", notify);
       doc.removeEventListener("selectionchange", notify);
       doc.removeEventListener("contextmenu", onContextMenu);
       doc.removeEventListener("keydown", onKeyDown);
@@ -215,69 +160,20 @@ export function OfficeDocumentPreview({
     };
   }, [doc, searchOpen, onCloseSearch, source]);
 
-  useEffect(() => {
-    const frame = frameRef.current;
-    const root = doc?.getElementById("office-content");
-    if (!frame || !root || !current) return;
-    root.replaceChildren(current);
-    const resize = (): void => {
-      const width = current.offsetWidth;
-      if (!width || !frame.clientWidth) return;
-      const zoom = String(Math.min(1, frame.clientWidth / width));
-      if (root.style.zoom !== zoom) root.style.zoom = zoom;
-      const height = `${Math.ceil(root.getBoundingClientRect().height)}px`;
-      if (frame.style.height !== height) frame.style.height = height;
-    };
-    const observer = new ResizeObserver(resize);
-    observer.observe(frame);
-    observer.observe(current);
-    resize();
-    frame.dispatchEvent(new Event(PREVIEW_CONTENT_EVENT, { bubbles: true }));
-    frame.dispatchEvent(new Event(PREVIEW_SELECTION_EVENT, { bubbles: true }));
-    return () => observer.disconnect();
-  }, [doc, current]);
-
-  const highlighted =
-    searchOpen && target?.hit.location.kind === "page" && target.hit.location.page === page
-      ? target
-      : null;
-  useOfficeSearchHighlight(
-    current,
-    highlighted?.query ?? "",
-    highlighted?.hit.location.kind === "page" ? highlighted.hit.location.occurrence : 0,
-    highlighted?.tick,
-  );
-
-  const copyPage = (): void => {
-    void copyTextToClipboard(current?.innerText ?? "").then((ok) =>
-      showToast(t(ok ? "toast.copied" : "toast.copyFailed")),
-    );
-  };
+  const scroller = doc?.getElementById("office-content");
   return (
     <>
-      {source && (
-        <div className={styles.toolbar}>
-          <IconButton
-            title={t("panels.files.backPrevious")}
-            disabled={page === 0}
-            onClick={() => setPage((value) => value - 1)}
-          >
-            <CaretLeft size={16} weight="regular" />
-          </IconButton>
-          <OfficePageJump kind={format} page={page} total={source.length} onChange={setPage} />
-          <IconButton
-            title={t("panels.files.forwardNext")}
-            disabled={page === source.length - 1}
-            onClick={() => setPage((value) => value + 1)}
-          >
-            <CaretRight size={16} weight="regular" />
-          </IconButton>
-          <IconButton title={t("panels.files.copyPageText")} disabled={!current} onClick={copyPage}>
-            <Copy size={16} weight="regular" />
-          </IconButton>
-        </div>
-      )}
-      {!current && (
+      {source && scroller && frameRef.current ? (
+        <OfficeDocumentReader
+          frame={frameRef.current}
+          scroller={scroller}
+          source={source}
+          format={format}
+          onFailure={onFailure}
+          onSearchProvider={onSearchProvider}
+          searchOpen={searchOpen}
+        />
+      ) : (
         <p className={styles.note} role="status">
           {t("panels.files.office.loading")}
         </p>
@@ -287,7 +183,7 @@ export function OfficeDocumentPreview({
         title={t("panels.files.office.document")}
         className={styles.documentFrame}
         data-office-preview=""
-        data-loading={!current || undefined}
+        data-loading={!source || undefined}
         sandbox="allow-same-origin"
         srcDoc={FRAME_DOCUMENT}
         onLoad={() => setDoc(frameRef.current?.contentDocument ?? null)}

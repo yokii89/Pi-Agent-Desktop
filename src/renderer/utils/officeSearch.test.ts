@@ -106,7 +106,7 @@ describe("Office search and source navigation", () => {
     expect(last?.limited).toBe(true);
   });
 
-  it("finds cells outside the current UI page while preserving sparse coordinates", () => {
+  it("finds off-screen cells while preserving sparse coordinates", () => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(
       book,
@@ -175,5 +175,11 @@ describe("Office search and source navigation", () => {
       formatOfficeQuote({ kind: "spreadsheet", sheet: "预算", range: "D50000:F50100" }, original),
     ).toContain("D50000:F50100");
     expect(formatOfficeQuote({ kind: "pptx", page: 18 }, original)).toContain(original);
+    expect(formatOfficeQuote({ kind: "pptx", page: 2, endPage: 4 }, original)).toContain(
+      "幻灯片 2–4",
+    );
+    expect(
+      formatOfficeQuote({ kind: "docx", page: 4, endPage: 5, headingPath: [] }, original),
+    ).toContain("阅读页 4–5（非原文档打印页码）");
   });
 });

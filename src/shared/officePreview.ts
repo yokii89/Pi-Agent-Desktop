@@ -8,8 +8,8 @@ export const OFFICE_MAX_ENTRIES = 4096;
 export const OFFICE_MAX_PAGES = 200;
 export const OFFICE_MAX_ROWS = 500;
 export const OFFICE_MAX_COLUMNS = 50;
-/** Keep layout work bounded without virtualizing selectable table text. */
-export const OFFICE_TABLE_PAGE_ROWS = 50;
+/** A rendering block, not a limit on how far the worksheet can scroll. */
+export const OFFICE_TABLE_BLOCK_ROWS = 50;
 /** Long unpaginated DOCX documents are split at top-level paragraph/table boundaries. */
 export const OFFICE_DOCX_PAGE_ELEMENTS = 250;
 export const OFFICE_PAGE_CACHE_SIZE = 3;

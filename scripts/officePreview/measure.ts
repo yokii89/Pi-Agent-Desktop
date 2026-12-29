@@ -79,11 +79,9 @@ export async function measureOfficePreview(label: string, runs = 3): Promise<voi
         let pageMs: number | null = null;
         if (state === "document" && (file.pages ?? 0) > 1) {
           const start = performance.now();
-          await evaluate(
-            "[...document.querySelectorAll('button')].find(button=>button.title.includes('前进')).click()",
-          );
+          await evaluate(`document.querySelector('button[title="下一页"]').click()`);
           await wait(
-            "document.querySelector('iframe').contentDocument.getElementById('office-content').firstElementChild?.dataset.officePage === '2'",
+            `document.querySelector('iframe').contentDocument.querySelector('[data-office-page="2"][aria-current="page"]')`,
           );
           pageMs = performance.now() - start;
         }

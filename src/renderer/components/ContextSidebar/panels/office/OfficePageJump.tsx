@@ -15,7 +15,7 @@ export function OfficePageJump({
   page: number;
   total: number;
   onChange: (index: number) => void;
-  kind: "docx" | "pptx" | "rows";
+  kind: "docx" | "pptx";
 }) {
   const t = useT();
   const [value, setValue] = useState(String(page + 1));
@@ -40,11 +40,7 @@ export function OfficePageJump({
       <label>
         <span>
           {t(
-            kind === "pptx"
-              ? "panels.files.office.slideLabel"
-              : kind === "rows"
-                ? "panels.files.office.rowBatch"
-                : "panels.files.office.readingPage",
+            kind === "pptx" ? "panels.files.office.slideLabel" : "panels.files.office.readingPage",
           )}
         </span>
         <input

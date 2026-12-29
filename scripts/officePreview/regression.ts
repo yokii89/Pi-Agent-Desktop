@@ -10,9 +10,38 @@ export async function checkOfficePreview(): Promise<void> {
     if (!(await evaluate(expression))) throw new Error(name);
     checks.push(name);
   }
-  const next =
-    "[...document.querySelectorAll('button')].find(button=>button.title.includes('前进')).click()";
-  const text = "document.querySelector('iframe').contentDocument.body.innerText";
+  const next = `document.querySelector('button[title="下一页"]').click()`;
+  const doc = "document.querySelector('iframe').contentDocument";
+  const page = `${doc}.querySelector('[data-office-page][aria-current="page"]')`;
+  const text = `(${page}?.innerText ?? '')`;
+  const scroll = `${doc}.getElementById('office-content')`;
+  const grid = "document.querySelector('table[data-office-sheet]').parentElement";
+  async function checkScroll(kind: string) {
+    await evaluate(
+      `(() => {const h=${page}.getBoundingClientRect().height; ${scroll}.scrollTop=h-Math.min(h,${scroll}.clientHeight)*0.3;})()`,
+    );
+    await wait(
+      `${page}?.dataset.officePage === '2' && document.querySelector('input[aria-label="跳转到页码"]').value==='2'`,
+    );
+    await check(
+      `${kind} 连续滚动跨页、两页同时可见并同步页码`,
+      `(() => {const first=${doc}.querySelector('[data-office-page="1"]').getBoundingClientRect();const second=${page}.getBoundingClientRect();return first.top<0 && first.bottom>0 && second.top>first.bottom && second.top<${scroll}.clientHeight && document.querySelector('input[aria-label="跳转到页码"]').value==='2';})()`,
+    );
+    await evaluate(`${scroll}.scrollTop=0`);
+    await wait(`${page}?.dataset.officePage==='1'`);
+    const point = await evaluate<{ x: number; y: number }>(
+      "(() => { const r=document.querySelector('iframe').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}; })()",
+    );
+    await send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      ...point,
+      deltaX: 0,
+      deltaY: 120,
+    });
+    await wait(`${scroll}.scrollTop>0`);
+    await check(`${kind} 滚轮在页内滚动而非翻页`, `${page}.dataset.officePage==='1'`);
+    await evaluate(`${scroll}.scrollTop=0`);
+  }
   try {
     await send("Runtime.enable");
     await send("Page.enable");
@@ -29,30 +58,31 @@ export async function checkOfficePreview(): Promise<void> {
       "偶数页眉与第二页脚注",
       `${text}.includes('Even header')&&${text}.includes('footnote text 2')&&!${text}.includes('footnote text 1')`,
     );
-    await check(
-      "跨页编号从第二项继续",
-      "document.querySelector('iframe').contentDocument.querySelector('section.docx').style.counterReset.endsWith(' 1')",
-    );
+    await check("跨页编号从第二项继续", `${page}.style.counterReset.endsWith(' 1')`);
     await evaluate(next);
     await wait(`${text}.includes('第 3 页')`);
     await check(
       "默认页眉、尾注全集",
       `${text}.includes('Default header')&&[1,2,3].every(n=>${text}.includes('endnote text '+n))`,
     );
-    await check(
-      "第三页编号累计正确",
-      "document.querySelector('iframe').contentDocument.querySelector('section.docx').style.counterReset.endsWith(' 2')",
-    );
-    await evaluate(
-      "[...document.querySelectorAll('button')].find(button=>button.title.includes('后退')||button.title.includes('返回上一个')).click()",
-    );
+    await check("第三页编号累计正确", `${page}.style.counterReset.endsWith(' 2')`);
+    await evaluate(`document.querySelector('button[title="上一页"]').click()`);
     await wait(`${text}.includes('第 2 页')`);
-    await check(
-      "回看页面脚注未累加",
-      `document.querySelector('iframe').contentDocument.querySelectorAll('sup').length===2`,
-    );
+    await check("回看页面脚注未累加", `${page}.querySelectorAll('sup').length===2`);
     await evaluate("bench.open('word-long.docx')");
     await wait("bench.ready()");
+    await checkScroll("Word");
+    await evaluate(`${scroll}.scrollTop=${scroll}.scrollHeight`);
+    await wait(`${page}?.dataset.officePage==='120'`);
+    await evaluate(
+      "new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))",
+    );
+    await check(
+      "Word 末页补测后仍能看到文档末尾",
+      `${scroll}.scrollHeight-${scroll}.scrollTop-${scroll}.clientHeight<2`,
+    );
+    await evaluate(`${scroll}.scrollTop=0`);
+    await wait(`${page}?.dataset.officePage==='1'`);
     for (let page = 2; page <= 9; page++) {
       await evaluate(next);
       await wait(`${text}.includes('第 ${page} 页')`);
@@ -81,24 +111,54 @@ export async function checkOfficePreview(): Promise<void> {
     checks.push("无分页标记文档可继续阅读");
     await evaluate("bench.open('deck-long.pptx')");
     await wait("bench.ready()");
+    await checkScroll("PPT");
     for (let page = 2; page <= 6; page++) {
       await evaluate(next);
       await wait(`${text}.includes('第 ${page} 张')`);
     }
     await send("HeapProfiler.collectGarbage");
     const deckDom = await send("Memory.getDOMCounters");
-    if ((deckDom.nodes ?? 0) > 1500) throw new Error(`Slide cache grew to ${deckDom.nodes}`);
-    checks.push(`PPT 翻 6 张后缓存节点 ${deckDom.nodes}`);
+    const mounted = await evaluate<number>(`${doc}.querySelectorAll('[data-office-page]').length`);
+    if (mounted > 7 || (deckDom.nodes ?? 0) > 1500 + mounted * 350)
+      throw new Error(`Slide window grew to ${mounted} slides / ${deckDom.nodes} nodes`);
+    checks.push(`PPT 阅读 6 张后挂载 ${mounted} 张，含缓存节点 ${deckDom.nodes}`);
+    const panel = "document.getElementById('benchmark-panel')";
+    await evaluate(`${panel}.style.width='360px'`);
+    await wait(`${page}?.getBoundingClientRect().width<360`);
+    await check(
+      "调窄侧栏后仍停在第 6 张",
+      `${page}.dataset.officePage==='6' && Math.abs(${page}.getBoundingClientRect().top)<2`,
+    );
+    await evaluate(`${panel}.style.width='520px'`);
+    await wait(`${page}?.getBoundingClientRect().width>400`);
+    await evaluate(`${scroll}.scrollTop=${scroll}.scrollHeight`);
+    await wait(`${page}?.dataset.officePage==='120'`);
+    await check("PPT 快速滚动到末张，回收前页", `!${doc}.querySelector('[data-office-page="6"]')`);
     await evaluate("bench.open('grid-large.xlsx')");
     await wait("bench.ready()");
-    await check("Excel 首批仅渲染50行", "document.querySelectorAll('tbody tr').length===50");
-    for (let page = 1; page <= 9; page++) {
-      await evaluate("document.querySelector('button[title=\"下一批行\"]').click()");
-      await wait(`document.querySelector('tbody th').textContent==='${page * 50 + 1}'`);
-    }
     await check(
-      "Excel 可读至预览范围末行",
-      "document.querySelector('tbody tr:last-child th').textContent==='500'&&document.querySelector('button[title=\"下一批行\"]').disabled",
+      "Excel 按需挂载首批行且不再分页",
+      "document.querySelectorAll('tbody th').length===50 && !document.querySelector('form')",
+    );
+    await evaluate(
+      `(() => {const grid=${grid};grid.scrollLeft=300;grid.scrollTop=document.querySelector('[data-office-cell="A50"]').getBoundingClientRect().top-grid.getBoundingClientRect().top-grid.clientHeight/2})()`,
+    );
+    await wait(`document.querySelector('[data-office-cell="A51"]')`);
+    await check(
+      "Excel 第50/51行连续且横向位置不变",
+      `(() => {const grid=${grid},a=document.querySelector('[data-office-cell="A50"]').getBoundingClientRect(), b=document.querySelector('[data-office-cell="A51"]').getBoundingClientRect();return grid.scrollLeft===300 && Math.abs(a.bottom-b.top)<0.5 && b.top>grid.getBoundingClientRect().top && b.bottom<grid.getBoundingClientRect().bottom;})()`,
+    );
+    await evaluate(`${grid}.scrollTop=${grid}.scrollHeight`);
+    await wait(`document.querySelector('[data-office-cell="A500"]')`);
+    await check(
+      "Excel 滚动至末行、回收旧行、固定表头与行号",
+      `(() => {const grid=${grid},r=grid.getBoundingClientRect(), last=document.querySelector('[data-office-cell="A500"]');return last.getBoundingClientRect().bottom<=r.bottom && !document.querySelector('[data-office-cell="A1"]') && grid.scrollLeft===300 && last.previousElementSibling.getBoundingClientRect().left>=r.left && document.querySelector('thead th').getBoundingClientRect().top>=r.top;})()`,
+    );
+    await evaluate(`${grid}.scrollTop=0`);
+    await wait(`document.querySelector('[data-office-cell="A1"]')`);
+    await check(
+      "Excel 回到表头且保留横向滚动",
+      `${grid}.scrollLeft===300 && !document.querySelector('[data-office-cell="A500"]')`,
     );
     await evaluate("bench.open('grid-many-sheets.xlsx')");
     await wait("bench.ready()");

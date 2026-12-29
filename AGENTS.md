@@ -236,8 +236,8 @@ import { Play } from "@phosphor-icons/react";
 - 首批 DOCX / PPTX / XLSX / XLS / XLSM / XLSB 使用应用内置解析；Office/WPS 保存的兼容格式同路处理。DOC / PPT 与 WPS / DPS / ET 等专有格式明确提示另存为兼容格式，保留系统打开。
 - 格式、大小与解析预算只认 `shared/officePreview.ts`。主进程通过 `fs:read` 返回 `kind: "office"`，不得误判为可编辑文本；不增加原文件写入口。
 - DOCX/PPTX 只在 `components/ContextSidebar/panels/office/` 的禁脚本 iframe 内呈现，禁止把文档 HTML / CSS 注入应用正文或放宽主页面 CSP。文档原有配色/字号属于内容，宿主控件仍用主题令牌；选区、查找与右键经 `utils/previewDocument.ts` 衔接。
-- Excel 解析在按需创建的 Worker 中；先读目录、按需解析选中工作表，最多缓存 3 个预览结果；每页展示 50 行，保留原始行列坐标。切文件/卸载必须终止 Worker；每次工作表请求都需超时保护。公式仅显示已保存的结果，不执行宏；行列截断必须显式提示。
-- DOCX/PPTX 通过固定版本的 `pnpm patch` 提供按页解析接口（`patches/`）；适配层最多缓存 3 页，切页请求串行并支持取消，禁止回到全量页面 DOM。升级解析库必须复跑 `pnpm fixtures:office` / `pnpm bench:office`（工具说明见 `scripts/officePreview/README.md`）；Word 的阅读页可能与原文档物理分页不同。
+- Excel 解析在按需创建的 Worker 中；先读目录、按需解析选中工作表，最多缓存 3 个预览结果；预览范围内上下连续滚动，每 50 行一个按需渲染块，保留横向查列与原始行列坐标。切文件/卸载必须终止 Worker；每次工作表请求都需超时保护。公式仅显示已保存的结果，不执行宏；行列截断必须显式提示。
+- DOCX/PPTX 通过固定版本的 `pnpm patch` 提供按页解析接口（`patches/`）；适配层最多缓存 3 页，页面请求串行并支持取消；沙箱内上下连续滚动，仅挂载可见页和邻近缓冲页，禁止回到全量页面 DOM。升级解析库必须复跑 `pnpm fixtures:office` / `pnpm bench:office`（工具说明见 `scripts/officePreview/README.md`）；Word 的阅读页可能与原文档物理分页不同。
 - Office 搜索由预览组件负责：DOCX/PPTX 读取文本索引，禁止为搜索全量生成页面或解码图片；Excel 默认搜索当前预览窗口，全工作簿必须由用户显式启动独立 Worker，取消/换文件必须终止。预算只认 `shared/officePreview.ts`，超过预算明确显示部分结果。
 - 选择文本的复制保持原文；引用通过 `TextSelectionSnapshot.getQuoteText` 携带来源，Word 必须标明阅读页不等于打印页，Excel 保留真实行列坐标和实际选中的区间。引用前不清理选区，切文件重置工具条快照。
 - 预览关闭时必须释放查找高亮的注册表引用；仅删除 Highlight 条目仍可能让旧 iframe 文档存活。

@@ -133,7 +133,7 @@ function App() {
           if (
             frame &&
             !frame.hasAttribute("data-loading") &&
-            frame.contentDocument?.getElementById("office-content")?.firstElementChild
+            frame.contentDocument?.querySelector('[data-office-page][aria-current="page"]')
           ) {
             const images = [...frame.contentDocument.querySelectorAll("img")];
             if (images.every((image) => image.complete && image.naturalWidth > 0))
@@ -210,7 +210,7 @@ function App() {
       {find.open && (
         <PreviewFindBar {...find} onQuery={find.setQuery} onStep={find.step} onClose={find.close} />
       )}
-      <div ref={ref} style={{ overflow: "auto", minHeight: 0, padding: 8 }}>
+      <div ref={ref} style={{ flex: 1, overflow: "auto", minHeight: 0, padding: 8 }}>
         {current && (
           <OfficePreview
             key={current.id}

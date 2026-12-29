@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   OFFICE_PARSE_TIMEOUT_MS,
   OFFICE_SEARCH_MAX_RESULTS,
-  OFFICE_TABLE_PAGE_ROWS,
   type OfficePreviewIssue,
 } from "../../../../../shared/officePreview";
 import { useT } from "../../../../hooks/useT";
@@ -56,7 +55,6 @@ export function SpreadsheetPreview({
   const [sheets, setSheets] = useState<string[]>([]);
   const [index, setIndex] = useState(0);
   const [view, setView] = useState<SheetView | null>(null);
-  const [page, setPage] = useState(0);
   const state = useRef({ sheets, view, index });
   state.current = { sheets, view, index };
 
@@ -74,7 +72,6 @@ export function SpreadsheetPreview({
     setSheets([]);
     setIndex(0);
     setView(null);
-    setPage(0);
     let timeout = 0;
     const armTimeout = (): void => {
       window.clearTimeout(timeout);
@@ -112,10 +109,7 @@ export function SpreadsheetPreview({
       } else if (message.id === requested.current) {
         window.clearTimeout(timeout);
         const target = pendingTarget.current;
-        const location = target?.hit.location;
-        const offset =
-          location?.kind === "cell" ? location.row + 1 - (message.sheet.rows[0]?.number ?? 1) : 0;
-        setPage(Math.max(0, Math.floor(offset / OFFICE_TABLE_PAGE_ROWS)));
+        pendingTarget.current = undefined;
         setView({ index: message.index, sheet: message.sheet, target });
       }
     };
@@ -162,11 +156,9 @@ export function SpreadsheetPreview({
       -1;
     setIndex(location.sheet);
     if (current?.index === location.sheet && row >= 0 && column >= 0) {
-      setPage(Math.floor(row / OFFICE_TABLE_PAGE_ROWS));
       setView({ ...current, target });
     } else {
       setView(null);
-      setPage(0);
       requestSheet.current?.(location.sheet, target);
     }
   }, []);
@@ -188,7 +180,6 @@ export function SpreadsheetPreview({
     const next = Number(value);
     setIndex(next);
     setView(null);
-    setPage(0);
     requestSheet.current?.(next);
   };
   const sheet = view?.sheet;
@@ -249,8 +240,6 @@ export function SpreadsheetPreview({
           <SpreadsheetTable
             sheet={sheet}
             name={sheets[index]}
-            page={page}
-            onPage={setPage}
             target={searchOpen ? (view?.target ?? null) : null}
           />
           <p className={styles.note}>{t("panels.files.office.valuesOnly")}</p>

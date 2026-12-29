@@ -7,8 +7,7 @@ export async function checkOfficeSearch(): Promise<void> {
   const checks: string[] = [];
   const timings: Record<string, number> = {};
   const searchPanel = "document.querySelector('section[aria-label=\"搜索文档（Ctrl+F）\"]')";
-  const page =
-    "document.querySelector('iframe').contentDocument.getElementById('office-content').firstElementChild";
+  const page = `document.querySelector('iframe').contentDocument.querySelector('[data-office-page][aria-current="page"]')`;
   const doc = "document.querySelector('iframe').contentDocument";
   const results = `${searchPanel}.querySelectorAll('ol li button')`;
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -110,6 +109,14 @@ export async function checkOfficeSearch(): Promise<void> {
       `!${doc}.defaultView.CSS.highlights.get('pidesk-office-find-active')`,
     );
     await open("deck-long.pptx");
+    const secondSlide = `${doc}.querySelector('[data-office-page="2"]')`;
+    await wait(secondSlide);
+    await selectText(secondSlide);
+    await toolbar("添加到输入栏");
+    await check(
+      "同屏选择相邻页引用实际幻灯片，不误用工具栏页码",
+      `${page}.dataset.officePage==='1' && window.benchmarkQuote.includes('幻灯片 2') && window.benchmarkQuote.includes('PERFORMANCE-2')`,
+    );
     await search("PERFORMANCE-117");
     await check(
       "PPT 全文结果来自第117张",
@@ -148,12 +155,16 @@ export async function checkOfficeSearch(): Promise<void> {
     await wait(`!${searchPanel}`);
     checks.push("结果列表支持 Esc 关闭");
     await open("grid-large.xlsx");
+    await evaluate("document.querySelector('table').parentElement.scrollLeft=300");
     await search("Mock Excel 1/400");
     await evaluate(`${results}[0].click()`);
     await wait(
       "document.querySelector('[data-office-cell=\"A401\"]')&&CSS.highlights.get('pidesk-office-find-active')?.size===1",
     );
-    checks.push("预览范围搜索跳到第401行并高亮");
+    await check(
+      "预览范围搜索跳到第401行并高亮，固定表头和行号不遮挡命中",
+      `(() => {const corner=document.querySelector('thead th').getBoundingClientRect(); const hit=Array.from(CSS.highlights.get('pidesk-office-find-active'))[0].getBoundingClientRect();return hit.left>=corner.right && hit.top>=corner.bottom;})()`,
+    );
     await selectText("document.querySelector('[data-office-cell=\"A401\"]')");
     await toolbar("添加到输入栏");
     await check(

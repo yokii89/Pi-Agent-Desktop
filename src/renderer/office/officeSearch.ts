@@ -49,7 +49,7 @@ export function searchOfficePage(
   });
 }
 
-/** Search all preview rows, including those on another UI page; one result per matching cell. */
+/** Search all preview rows, including those outside the viewport; one result per matching cell. */
 export function searchSheetPreview(
   sheet: SheetPreview,
   index: number,
