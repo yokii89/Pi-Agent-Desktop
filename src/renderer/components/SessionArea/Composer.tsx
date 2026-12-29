@@ -77,7 +77,7 @@ export interface ComposerHandle {
    * 只回写空/非空，不走 onTextChange——召回不是敲字，不该顺手弹出 @ / 建议面板。
    */
   setDraftText: (text: string) => void;
-  /** 原子替换光标前的 @token；同一路径只保留一枚芯片。 */
+  /** 只替换光标前的 @token，不移动同一路径的其他引用。 */
   insertFileMention: (item: FileMention) => boolean;
   /** 原子替换光标前的 /token 为斜杠命令芯片（视觉与 @ 引用一致；技能带 PuzzlePiece 且不截断）。 */
   insertSlashCommand: (name: string) => boolean;
@@ -89,13 +89,12 @@ export interface ComposerHandle {
 
 interface ComposerProps {
   draftContent: ComposerDraftPart[];
-  onDraftChange: (content: ComposerDraftPart[]) => void;
+  onDraftChange: (content: ComposerDraftPart[], insertedFile?: FileMention) => void;
   /** 与 store 对齐的元素列表；新增会插入光标处，移除会删掉对应芯片。 */
   elements: BrowserContextItem[];
   onRemoveElement: (id: string) => void;
-  /** @ 引用的文件/文件夹；与文字穿插的内联芯片。 */
-  fileMentions?: FileMention[];
-  onRemoveFileMention?: (path: string) => void;
+  /** 同一路径共用一份元数据，芯片数量和位置由 draftContent 决定。 */
+  fileMentions: FileMention[];
   onSend: () => void;
   /** 粘贴/拖入的图片 Blob（docs/design/21）；由上层规范化后入附件条。 */
   onImages?: (files: Blob[], names?: string[]) => void;
@@ -180,7 +179,6 @@ export function Composer({
   elements,
   onRemoveElement,
   fileMentions,
-  onRemoveFileMention,
   onSend,
   onImages,
   onFiles,
@@ -233,37 +231,42 @@ export function Composer({
     [],
   );
 
-  const reportDraft = useCallback(() => {
-    const root = rootRef.current;
-    if (root) onDraftChange(readComposerDraft(root));
-  }, [onDraftChange]);
+  const reportDraft = useCallback(
+    (insertedFile?: FileMention) => {
+      const root = rootRef.current;
+      if (root) onDraftChange(readComposerDraft(root), insertedFile);
+    },
+    [onDraftChange],
+  );
 
-  const reportContent = useCallback(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const empty = !hasVisibleContent(root);
-    setIsEmpty(empty);
-    onContentChange?.(!empty);
-    onTextChange?.(textBeforeCaret(root)?.text ?? "");
-    reportDraft();
-  }, [onContentChange, onTextChange, reportDraft]);
+  const reportContent = useCallback(
+    (insertedFile?: FileMention) => {
+      const root = rootRef.current;
+      if (!root) return;
+      const empty = !hasVisibleContent(root);
+      setIsEmpty(empty);
+      onContentChange?.(!empty);
+      onTextChange?.(textBeforeCaret(root)?.text ?? "");
+      reportDraft(insertedFile);
+    },
+    [onContentChange, onTextChange, reportDraft],
+  );
 
   const removeChip = useCallback(
     (chip: HTMLElement): boolean => {
       const root = rootRef.current;
       if (!root) return false;
       const elementId = chip.getAttribute(EL_ID_ATTR);
-      const filePath = chip.getAttribute(FILE_ID_ATTR);
       if (!removeComposerChip(root, chip, chip.hasAttribute(SLASH_CMD_ATTR))) return false;
       // 先报告合并后的真实正文，避免 store 仅过滤芯片后留下相邻 text 片段而触发整体恢复。
       reportContent();
       if (elementId) {
         setDetail(null);
         onRemoveElement(elementId);
-      } else if (filePath) onRemoveFileMention?.(filePath);
+      }
       return true;
     },
-    [onRemoveElement, onRemoveFileMention, reportContent],
+    [onRemoveElement, reportContent],
   );
 
   const paintChip = useCallback(
@@ -347,7 +350,7 @@ export function Composer({
         return createSlashChip(part.name, pickSvgIconNode(skillIconRef.current));
       }
       if (part.kind === "file") {
-        const mention = fileMentions?.find((item) => item.path === part.path);
+        const mention = fileMentions.find((item) => item.path === part.path);
         return mention ? paintFileChip(mention) : null;
       }
       const element = elements.find((item) => item.id === part.id);
@@ -445,36 +448,6 @@ export function Composer({
   useEffect(() => {
     syncElements(elements);
   }, [elements, syncElements]);
-
-  /** store → DOM：@ 文件芯片与文字穿插。 */
-  const syncFileMentions = useCallback(
-    (items: FileMention[]) => {
-      const root = rootRef.current;
-      if (!root) return;
-      const current = new Map<string, HTMLElement>();
-      for (const node of root.querySelectorAll(`[${FILE_ID_ATTR}]`)) {
-        const el = node as HTMLElement;
-        const id = el.getAttribute(FILE_ID_ATTR);
-        if (id) current.set(id, el);
-      }
-      for (const item of items) {
-        if (current.has(item.path)) continue;
-        insertNodeAtCaret(root, paintFileChip(item));
-      }
-      const alive = new Set(items.map((item) => item.path));
-      for (const [id, el] of current) {
-        if (!alive.has(id)) el.remove();
-      }
-      refreshChipClassNames(root);
-      reportContent();
-    },
-    [paintFileChip, refreshChipClassNames, reportContent],
-  );
-
-  useEffect(() => {
-    if (!fileMentions) return;
-    syncFileMentions(fileMentions);
-  }, [fileMentions, syncFileMentions]);
 
   // 挂载时回写一次类名：从旧内容哈希类名迁到稳定类名后，已有芯片需要对齐
   useEffect(() => {
@@ -576,12 +549,8 @@ export function Composer({
       insertFileMention: (item) => {
         const root = rootRef.current;
         if (!root) return false;
-        const existing = Array.from(root.querySelectorAll<HTMLElement>(`[${FILE_ID_ATTR}]`)).find(
-          (chip) => chip.getAttribute(FILE_ID_ATTR) === item.path,
-        );
         const chip = paintFileChip(item);
         if (!replaceCaretToken(root, /^@[^\s@]*$/, chip)) return false;
-        existing?.remove();
         const spacer = document.createTextNode(" ");
         chip.after(spacer);
         const range = document.createRange();
@@ -590,7 +559,7 @@ export function Composer({
         const selection = window.getSelection();
         selection?.removeAllRanges();
         selection?.addRange(range);
-        reportContent();
+        reportContent(item);
         return true;
       },
       insertSlashCommand: (name) => {
@@ -818,13 +787,8 @@ export function Composer({
             scheduleLinkify();
           }
           const root = rootRef.current;
-          if (root) {
-            const { filePaths, itemIds } = readComposerDom(root);
-            const remaining = new Set(filePaths);
-            for (const item of fileMentions ?? []) {
-              if (!remaining.has(item.path)) onRemoveFileMention?.(item.path);
-            }
-            const elementsRemaining = new Set(itemIds);
+          if (root && elements.length > 0) {
+            const elementsRemaining = new Set(readComposerDom(root).itemIds);
             for (const item of elements) {
               if (!elementsRemaining.has(item.id)) onRemoveElement(item.id);
             }
@@ -836,7 +800,7 @@ export function Composer({
         onKeyUp={(event) => {
           if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) reportContent();
         }}
-        onMouseUp={reportContent}
+        onMouseUp={() => reportContent()}
         // 浮窗按芯片视口坐标定位：输入区内部滚动后锚点会漂移，直接收起
         onScroll={() => {
           if (detail) setDetail(null);

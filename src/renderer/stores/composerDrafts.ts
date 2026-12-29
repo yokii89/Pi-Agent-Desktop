@@ -21,6 +21,7 @@ export interface ComposerDraftEdit {
 
 export interface ComposerDraftContent {
   content: ComposerDraftPart[];
+  /** 按路径共享元数据；每次 @ 出现的位置只由 content 中的 file 片段记录。 */
   fileMentions: FileMention[];
   imageAttachments: ComposerImageAttachment[];
   fileAttachments: ComposerFileAttachment[];
@@ -148,20 +149,17 @@ export class ComposerDraftHandle {
     this.replaceSnapshot(update(this.snapshot));
   };
 
-  /** 只恢复本草稿已知、且由 DOM 重新上报的芯片；普通文本不会生成引用。 */
-  setContent = (content: ComposerDraftPart[]): void => {
+  /** 新选中的文件与正文一起提交；撤销时只恢复本草稿已知的引用。 */
+  setContent = (content: ComposerDraftPart[], insertedFile?: FileMention): void => {
     this.update((draft) => {
-      const files = new Set(draft.fileMentions.map((item) => item.path));
+      const files = new Map<string, FileMention>();
       const elements = new Set(draft.chatElements.map((item) => item.id));
-      let fileMentions = draft.fileMentions;
       let chatElements = draft.chatElements;
       for (const part of content) {
-        if (part.kind === "file" && !files.has(part.path)) {
-          const item = this.knownFiles.get(part.path);
-          if (item) {
-            files.add(part.path);
-            fileMentions = [...fileMentions, item];
-          }
+        if (part.kind === "file") {
+          const item =
+            insertedFile?.path === part.path ? insertedFile : this.knownFiles.get(part.path);
+          if (item) files.set(part.path, item);
         } else if (part.kind === "element" && !elements.has(part.id)) {
           const known = this.knownElements.get(part.id);
           if (known) {
@@ -173,6 +171,11 @@ export class ComposerDraftHandle {
           }
         }
       }
+      const fileMentions =
+        files.size === draft.fileMentions.length &&
+        draft.fileMentions.every((item) => files.get(item.path) === item)
+          ? draft.fileMentions
+          : [...files.values()];
       return sameComposerContent(draft.content, content) &&
         fileMentions === draft.fileMentions &&
         chatElements === draft.chatElements
@@ -251,9 +254,6 @@ export class ComposerDraftHandle {
       ];
     };
     this.update((draft) => {
-      const inlineFiles = new Set(
-        draft.content.filter((part) => part.kind === "file").map((part) => part.path),
-      );
       const inlineElements = new Set(
         draft.content.filter((part) => part.kind === "element").map((part) => part.id),
       );
@@ -267,9 +267,7 @@ export class ComposerDraftHandle {
       const content = alreadyPresent
         ? []
         : recovered.content.filter(
-            (part) =>
-              (part.kind !== "file" || !inlineFiles.has(part.path)) &&
-              (part.kind !== "element" || !inlineElements.has(part.id)),
+            (part) => part.kind !== "element" || !inlineElements.has(part.id),
           );
       return {
         ...draft,

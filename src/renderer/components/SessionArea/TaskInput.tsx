@@ -131,8 +131,6 @@ export function TaskInput({
     edits,
     takeEdits,
     fileMentions,
-    addFileMention,
-    removeFileMention,
     imageAttachments,
     addImageAttachment,
     removeImageAttachment,
@@ -479,14 +477,13 @@ export function TaskInput({
       if (suggestions.getSnapshot().request?.kind === "file") {
         const hit = item.file;
         if (!hit || !composer.insertFileMention(hit)) return;
-        addFileMention({ path: hit.path, displayPath: hit.displayPath, kind: hit.kind });
       } else {
         composer.insertSlashCommand(item.id);
       }
       closeSuggest();
       composer.focus();
     },
-    [suggestions, addFileMention, closeSuggest],
+    [suggestions, closeSuggest],
   );
 
   const onComposerTextChange = useCallback(
@@ -929,7 +926,6 @@ export function TaskInput({
             elements={chatElements}
             onRemoveElement={browser.removeChatElement}
             fileMentions={fileMentions}
-            onRemoveFileMention={removeFileMention}
             onSend={() => void doSend()}
             onImages={(blobs, names) => void onImages(blobs, names)}
             onFiles={onAttachFiles}

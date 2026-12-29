@@ -575,15 +575,30 @@ describe("native undo reference reconciliation", () => {
   }
 
   function removeInline(draft: ComposerDraftHandle): void {
-    // Composer.onInput removes missing references before reporting the DOM content.
+    // Composer.onInput removes missing browser elements before reporting the DOM content.
     draft.removeChatElement("picked");
-    draft.update((current) => ({
-      ...current,
-      content: current.content.filter((part) => part.kind !== "file"),
-      fileMentions: [],
-    }));
     draft.setContent([{ kind: "text", text: "inspect " }]);
   }
+
+  it("shares file metadata until the last occurrence is deleted and restores both on undo", () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("session:a");
+    const chip = { kind: "file", path: mention.path } as const;
+    const first: ComposerDraftPart[] = [{ kind: "text", text: "查看 " }, chip];
+    const both: ComposerDraftPart[] = [...first, { kind: "text", text: "，帮我修改 " }, chip];
+    draft.setContent(first, mention);
+    draft.setContent(both, { ...mention });
+    expect(store.bind("session:a").capture()).toMatchObject({
+      content: both,
+      fileMentions: [mention],
+    });
+    draft.setContent(first);
+    expect(draft.capture()).toMatchObject({ content: first, fileMentions: [mention] });
+    draft.setContent([]);
+    expect(draft.capture().fileMentions).toEqual([]);
+    draft.setContent(both);
+    expect(draft.capture()).toMatchObject({ content: both, fileMentions: [mention] });
+  });
 
   it("restores file and element metadata on undo for both remount and immediate send", async () => {
     const store = new ComposerDraftStore();

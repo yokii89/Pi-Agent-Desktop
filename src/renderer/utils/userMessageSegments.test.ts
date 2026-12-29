@@ -158,6 +158,19 @@ describe("file mention round trips", () => {
     expect(prompt).not.toContain("D:\\项目");
   });
 
+  it("keeps repeated chips in place without promoting identical typed text or repeating path notes", () => {
+    const text = "查看 @src/a.ts，帮我修改 @src/a.ts 中的 XXX，保留手打的 @src/a.ts";
+    const first = text.indexOf("@");
+    const second = text.indexOf("@", first + 1);
+    const mentions = [first, second].map((offset) => ({ ...file, offset }));
+    const prompt = formatFileMentionPrompt(text, mentions);
+    expect(prompt.split("引用路径：\n")[1]).toBe("- src/a.ts");
+    expect(files(prompt)).toEqual(mentions.map((item) => ({ ...item, path: file.displayPath })));
+    expect(readableUserMessage(parseUserMessageSegments(prompt))).toBe(
+      "查看 @a.ts，帮我修改 @a.ts 中的 XXX，保留手打的 @src/a.ts",
+    );
+  });
+
   it("preserves same-name files, directories, spaces, Unicode and chip order", () => {
     const text = "@src/a.ts @test/a.ts @文 档";
     const prompt = formatFileMentionPrompt(text, [

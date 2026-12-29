@@ -233,7 +233,8 @@ function renderSegments(
     if (!parts) return contextChips ? renderText(content) : renderRichText(content);
     return parts.map((part, index) =>
       part.kind === "file" ? (
-        <FileMentionChip key={part.mention.path} {...part.mention} />
+        // biome-ignore lint/suspicious/noArrayIndexKey: immutable fragments may mention the same path repeatedly
+        <FileMentionChip key={index} {...part.mention} />
       ) : (
         // biome-ignore lint/suspicious/noArrayIndexKey: immutable message fragments
         <span key={index}>{contextChips ? renderText(part.text) : renderRichText(part.text)}</span>

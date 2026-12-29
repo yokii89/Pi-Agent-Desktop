@@ -54,15 +54,14 @@ export function readFileMentionMetadata(
   try {
     const parsed: unknown = JSON.parse(value);
     if (!Array.isArray(parsed)) return null;
+    // Distinct, non-overlapping positions may refer to the same path.
     let end = 0;
-    const seen = new Set<string>();
     for (const item of parsed) {
       if (!item || typeof item !== "object") return null;
       const m = item as Record<string, unknown>;
       if (
         typeof m.path !== "string" ||
         !paths.includes(m.path) ||
-        seen.has(m.path) ||
         typeof m.displayPath !== "string" ||
         !m.displayPath ||
         (m.kind !== undefined && m.kind !== "file" && m.kind !== "dir") ||
@@ -73,7 +72,6 @@ export function readFileMentionMetadata(
       )
         return null;
       end = m.offset + m.displayPath.length + 1;
-      seen.add(m.path);
     }
     return parsed as PositionedFileMention[];
   } catch {

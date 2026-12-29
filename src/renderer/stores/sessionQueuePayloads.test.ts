@@ -231,6 +231,7 @@ describe("queued message payload recovery", () => {
     ]);
     expect(a.getSnapshot().fileAttachments).toEqual(current.fileAttachments);
     expect(a.getSnapshot().fileMentions).toEqual(current.fileMentions);
+    expect(a.getSnapshot().content.filter((part) => part.kind === "file")).toHaveLength(3);
     expect(a.getSnapshot().content[0]).toEqual(current.content[0]);
     expect(b.getSnapshot()).toBe(other);
   });

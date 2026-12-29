@@ -2,7 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { type ComposerFileAttachment, MAX_ATTACH_FILES } from "../utils/fileAttach";
 import { type ComposerImageAttachment, MAX_ATTACH_IMAGES } from "../utils/imageAttach";
 import { moveById } from "../utils/listReorder";
-import { type FileMention, useComposerStore } from "./composerStore";
+import { useComposerStore } from "./composerStore";
 
 /** 同一个首页 key 被下一任务复用时，订阅草稿对象的变化。 */
 export function useComposerDraftHandle(key: string) {
@@ -20,23 +20,6 @@ export function useComposerDraft(key: string) {
       getSnapshot: record.getSnapshot,
       setContent: record.setContent,
       processAttachments: record.processAttachments,
-      addFileMention(item: FileMention): void {
-        record.update((draft) =>
-          draft.fileMentions.some((mention) => mention.path === item.path)
-            ? draft
-            : { ...draft, fileMentions: [...draft.fileMentions, item] },
-        );
-      },
-      removeFileMention(path: string): void {
-        record.update((draft) => {
-          if (!draft.fileMentions.some((mention) => mention.path === path)) return draft;
-          return {
-            ...draft,
-            content: draft.content.filter((part) => part.kind !== "file" || part.path !== path),
-            fileMentions: draft.fileMentions.filter((mention) => mention.path !== path),
-          };
-        });
-      },
       addImageAttachment(item: ComposerImageAttachment): boolean {
         const draft = record.getSnapshot();
         if (draft.imageAttachments.length >= MAX_ATTACH_IMAGES) return false;
