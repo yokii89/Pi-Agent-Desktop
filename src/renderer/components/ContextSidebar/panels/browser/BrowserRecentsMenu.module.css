@@ -44,6 +44,14 @@
   color: var(--color-text-muted);
 }
 
+.favicon {
+  display: block;
+  flex-shrink: 0;
+  width: var(--spacing-md);
+  height: var(--spacing-md);
+  object-fit: contain;
+}
+
 .url {
   overflow: hidden;
   text-overflow: ellipsis;

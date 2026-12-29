@@ -2,6 +2,7 @@ import { Globe } from "@phosphor-icons/react";
 import { useRef, useState } from "react";
 import type { BrowserRecentUrl } from "../../../../../shared/ipc";
 import { useBrowserMenuOverlay } from "../../../../hooks/useBrowserMenuOverlay";
+import { useFavicon } from "../../../../hooks/useFavicon";
 import { useT } from "../../../../hooks/useT";
 import { settingsService } from "../../../../services/settingsService";
 import { useBrowserStore } from "../../../../stores/browserStore";
@@ -59,6 +60,22 @@ export function BrowserRecentsMenu() {
 // 仅限制单次渲染量，向下滚动即可继续访问更早的地址。
 const BATCH_SIZE = 50;
 
+/** 与正文链接共用主进程抓取和站点缓存，菜单不直接加载外站图片。 */
+function RecentUrlIcon({ url }: { url: string }) {
+  const favicon = useFavicon(url);
+  const [failed, setFailed] = useState(false);
+  if (!favicon || failed) return <Globe size={16} weight="regular" />;
+  return (
+    <img
+      src={favicon}
+      alt=""
+      className={styles.favicon}
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function RecentList({ recents, close }: { recents: BrowserRecentUrl[]; close: () => void }) {
   const t = useT();
   const { navigate } = useBrowserStore();
@@ -83,7 +100,7 @@ function RecentList({ recents, close }: { recents: BrowserRecentUrl[]; close: ()
           title: url,
           node: (
             <>
-              <Globe size={16} weight="regular" />
+              <RecentUrlIcon url={url} />
               <span className={styles.url}>{url}</span>
             </>
           ),
