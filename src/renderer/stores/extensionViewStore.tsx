@@ -15,6 +15,7 @@ import type {
   ExtensionContribution,
   SessionRuntimeSnapshot,
 } from "../../shared/contribution";
+import { NATIVE_PANEL_IDS } from "../../shared/nativeFeatures";
 import type {
   ExtensionViewPush,
   ExtensionViewState,
@@ -343,7 +344,7 @@ function containsSubagent(node: ViewNode): boolean {
 
 /** Keep the Subagents panel from stealing focus until the session has a child agent. */
 export function shouldAutoOpenPanel(panel: Pick<ExtensionViewEntry, "panelId" | "root">): boolean {
-  return panel.panelId !== "subagents" || containsSubagent(panel.root);
+  return panel.panelId !== NATIVE_PANEL_IDS.agents || containsSubagent(panel.root);
 }
 
 const ExtensionViewStoreContext = createContext<ExtensionViewStoreValue | null>(null);
@@ -790,7 +791,14 @@ export function ExtensionViewProvider({ children }: { children: ReactNode }) {
         continue;
       }
       deferredIds.delete(panel.id);
-      openSidebarTab(extensionPanelTabId(panelId));
+      // 冷态点击已选中目标页签。随会话一起注册的常驻面板不能按到达顺序抢走焦点。
+      dispatch({
+        type: "setRightSidebar",
+        open: true,
+        tab: extensionPanelTabId(panelId),
+        preserveActivePanel:
+          panelId === NATIVE_PANEL_IDS.jobs || panelId === NATIVE_PANEL_IDS.telegram,
+      });
     }
     const alive = new Set(panels.map((p) => p.id));
     for (const id of knownPanelIdsRef.current) {
@@ -799,7 +807,7 @@ export function ExtensionViewProvider({ children }: { children: ReactNode }) {
         deferredIds.delete(id);
       }
     }
-  }, [panels, openSidebarTab, hiddenSidebarPanelIds]);
+  }, [panels, dispatch, hiddenSidebarPanelIds]);
 
   useEffect(() => {
     return extensionViewService.subscribe((message) => {

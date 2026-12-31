@@ -9,6 +9,7 @@ import { ArchivedSessionsPanel } from "./ArchivedSessionsPanel";
 import { ExtensionsSettingsPanel } from "./ExtensionsSettingsPanel";
 import { GeneralPanel } from "./GeneralPanel";
 import { LiveSessionsPanel } from "./LiveSessionsPanel";
+import { NativeFeaturesPanel } from "./NativeFeaturesPanel";
 import { NotificationsPanel } from "./NotificationsPanel";
 import { PersonalizationPanel } from "./PersonalizationPanel";
 import { ProfilePanel } from "./ProfilePanel";
@@ -38,6 +39,7 @@ const SECTION_TITLE_KEYS: Record<SettingsSectionId, string> = {
   startup: "settings.section.startup",
   shortcuts: "settings.section.shortcuts",
   notifications: "settings.section.notifications",
+  nativeFeatures: "native.title",
   environment: "settings.section.environment",
   projects: "settings.section.projects",
   scheduled: "settings.section.scheduled",
@@ -88,6 +90,8 @@ export function SettingsDialog() {
         return <ConfigPanel onNavigateSection={setActive} />;
       case "models":
         return <ModelsPanel />;
+      case "nativeFeatures":
+        return <NativeFeaturesPanel />;
       case "environment":
         return <EnvironmentPanel />;
       case "projects":

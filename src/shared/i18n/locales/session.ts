@@ -970,6 +970,10 @@ export const sessionMessages = defineMessages({
   },
 
   "session.access.full": { "zh-CN": "完全访问", "en-US": "Full access" },
+  "session.access.planDetail": {
+    "zh-CN": "只读，已禁用编辑和写入工具",
+    "en-US": "Read-only. Edit and write tools are disabled.",
+  },
   "session.access.fullDesc": {
     "zh-CN": "pi 默认运行方式",
     "en-US": "pi's default run mode",

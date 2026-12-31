@@ -6,6 +6,7 @@ import { t } from "../shared/i18n";
 import { browserWindowOpenResponse, isBrowserContents } from "./browser/browserPolicy";
 import { registerBrowserLifecycle } from "./browser/browserView";
 import { disposeExtensionWorker } from "./extension/extensionWorkerManager";
+import { telegramService } from "./extension/telegramService";
 import { registerWatcherLifecycle } from "./fs/watcher";
 import { registerIpc } from "./ipc";
 import {
@@ -107,6 +108,7 @@ app.whenReady().then(async () => {
   // 后台会话空闲回收（docs/design/138）：依赖 powerMonitor 与上面的占用注入，启动越晚越安全
   initIdleReclaim();
   void remoteService.start();
+  void telegramService.restore().catch(() => {});
   // 应用更新静默检查：窗口已建后延迟触发，失败不打扰（docs/design/35）
   scheduleStartupCheck();
 
@@ -126,6 +128,7 @@ app.on("will-quit", () => {
   disposeTaskScheduler();
   disposeIdleReclaim();
   remoteService.dispose();
+  telegramService.dispose();
   disposeUpdater();
   // 检查器浮窗：退出前强制销毁，避免残留独立窗
   disposeInspectorWindow();

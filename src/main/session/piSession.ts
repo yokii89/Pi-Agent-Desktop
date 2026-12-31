@@ -573,6 +573,32 @@ export async function startRecoveredSession(
 /** 先分流控制消息与扩展交互，只有白名单事件进入会话流。 */
 function handleAgentOutput(inst: SessionInstance, message: AgentOutput): void {
   switch (message.kind) {
+    case "service": {
+      const child = inst.child;
+      if (!child || inst.shuttingDown) return;
+      const reply = (
+        result: Extract<
+          import("../../shared/agent/protocol").AgentInput,
+          { kind: "serviceResult" }
+        >,
+      ) => {
+        if (inst.child === child && !inst.shuttingDown) child.send(result);
+      };
+      void import("../extension/nativeServices.js")
+        .then(({ sessionServiceCall }) => sessionServiceCall(inst.id, child, message.call))
+        .then(
+          (data) => reply({ kind: "serviceResult", id: message.id, ok: true, data }),
+          () =>
+            reply({
+              kind: "serviceResult",
+              id: message.id,
+              ok: false,
+              error: "Application service unavailable or configuration changed",
+            }),
+        )
+        .catch(() => {});
+      return;
+    }
     case "result": {
       const pending = inst.pendingRequests.get(message.id);
       if (!pending) return;
@@ -861,6 +887,13 @@ export async function fetchSessionMessages(sessionId: SessionId): Promise<unknow
 /** 读取 pi 可用斜杠命令。 */
 export function fetchSlashCommands(sessionId: SessionId): Promise<unknown> {
   return request(sessionId, { op: "commands" });
+}
+
+export function deliverTelegram(
+  sessionId: SessionId,
+  command: Extract<AgentCommand, { op: "telegram" }>,
+) {
+  return request(sessionId, command);
 }
 
 /** 设置思考档位（pi 会按当前模型能力 clamp）。 */

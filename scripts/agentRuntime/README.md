@@ -10,6 +10,21 @@ PiDesk 使用官方 Pi SDK。以下是本分支的实现和验收范围，不代
 - 冷导出使用临时快照，避免 SDK 在导出旧历史时原地迁移源文件。扩展包安装和卸载共用写入锁，任务停止后再解锁。设置 Worker 只加载显式启用的 worker-safe 入口，使用内存会话，不提供会话工具。
 - 外部 Pi CLI 启动器与 RPC 对照驱动已移除，旧的可执行路径设置不再生效。SDK 启动失败时报告错误，不切换后端、不重发提示词。Git、包管理器、Bash 和 MCP 服务程序仍按需由用户提供。
 
+## 内置能力分级验证
+
+`src/shared/nativeFeatures.ts` 是内置能力分级的共享目录。Telegram、技能管理、NewAPI 配置与模型目录由主进程服务管理；会话任务服务由 `openRuntime` 持有，托管于会话隔离进程并跨扩展重载复用；SDK 工具与控制适配器仍留在 `src/runtime/native/`。计划文件与模式控制使用同一开关，任务服务不等同于额外的 OS 进程。
+
+```powershell
+pnpm exec vitest run --config src/main/vitest.config.ts extension/newapi/service.test.ts session/nativeTaskServices.test.ts session/nativeBackgroundServices.test.ts
+pnpm run build:view-sdk
+pnpm exec tsc -p tsconfig.main.json
+node scripts/agentRuntime/check.ts --native
+```
+
+纯逻辑测试覆盖 NewAPI 同端点/凭据并发发现合并、缓存写入与清理顺序、隔离凭据、服务复用及异常关闭、并发计划文件不覆盖、重载期间 Bash 输出与通知保留、子代理结果只投递到当前绑定以及退出取消。`--native` 使用内置能力与本机回环模型，不加载外部扩展、不访问付费模型；其中真实执行 NewAPI 登录、图片落盘、结构化提问、计划门禁、子代理、并行工作流、技能安装/重载，并检查运行中的 Bash 作业与子代理结果在重载后仍可使用。随后验证 Windows 进程归属、停止与重启后的孤儿作业恢复。需已安装 Git Bash，非默认位置使用 `PIDESK_TEST_BASH`。
+
+Windows 归档构建后用 `node scripts/agentRuntime/check.ts --packaged <win-unpacked目录> --native` 复测。会话进程崩溃后的子代理/图片恢复不在实现范围内；Bash 仍遵守既有孤儿作业和不可重接输出的约定。
+
 ## Windows 离线回归
 
 在仓库根目录执行。构建依赖与 Electron 发行包需已安装或缓存；测试本身不需要外部 Pi、真实密钥和外网。

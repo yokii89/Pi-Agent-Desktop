@@ -1,23 +1,14 @@
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { t } from "../../../shared/i18n";
-import { sdk } from "../sdk";
+import type { AgentTaskService } from "../../taskServices/agents/service";
 import { choose } from "../ui";
-import { runChild } from "./child";
 import { createAgentPanel } from "./panel";
-import { AgentRegistry, type AgentRun, MAX_TURNS, type Task } from "./registry";
+import { agentTaskParameters } from "./parameters";
+import type { AgentRun, Task } from "./registry";
+import { registerWorkflow } from "./workflow";
 
 const text = Type.String({ minLength: 1 });
-const task = Type.Object({
-  prompt: text,
-  description: Type.String({ minLength: 1, maxLength: 256 }),
-  subagent_type: Type.Optional(
-    Type.Union([Type.Literal("Explore"), Type.Literal("Plan"), Type.Literal("general-purpose")]),
-  ),
-  name: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
-  run_in_background: Type.Optional(Type.Boolean()),
-  max_turns: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_TURNS })),
-});
 function info(run: AgentRun) {
   return {
     id: run.id,
@@ -31,50 +22,56 @@ function info(run: AgentRun) {
 }
 function output(run: AgentRun) {
   return {
-    content: [{ type: "text" as const, text: run.id + " · " + run.state + "\n" + run.result }],
+    content: [{ type: "text" as const, text: `${run.id} · ${run.state}\n${run.result}` }],
     details: info(run),
   };
 }
 
-export function agents(pi: ExtensionAPI, workflows: boolean) {
+export function agents(pi: ExtensionAPI, workflows: boolean, service: AgentTaskService) {
   let panel: ReturnType<typeof createAgentPanel>;
-  const registry = new AgentRegistry(
-    () => panel?.refresh(),
-    (run) =>
-      pi.sendMessage(
-        {
-          customType: "subagent-result",
-          content: output(run).content,
-          details: info(run),
-          display: true,
-        },
-        { triggerTurn: true, deliverAs: "followUp" },
-      ),
-  );
+  const registry = service.registry;
+  let detach: (() => void) | undefined;
+  let attached = false;
   pi.on("session_start", () => {
+    attached = true;
     panel = createAgentPanel(registry);
+    detach = service.attach({
+      changed: () => panel?.refresh(),
+      completed: (run) =>
+        pi.sendMessage(
+          {
+            customType: "subagent-result",
+            content: output(run).content,
+            details: info(run),
+            display: true,
+          },
+          { triggerTurn: true, deliverAs: "followUp" },
+        ),
+    });
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", () => {
+    attached = false;
+    detach?.();
     panel?.dispose();
     panel = undefined;
-    await registry.close();
   });
   async function execute(input: Task, ctx: ExtensionToolContext, signal?: AbortSignal) {
-    const run = registry.start(
+    const run = service.start(
       { ...input, subagent_type: input.subagent_type ?? "general-purpose" },
-      async (child) => {
-        pi.events.emit("subagents:created", info(child));
-        pi.events.emit("subagents:started", info(child));
-        return runChild(sdk, ctx, child, pi.getActiveTools());
-      },
+      ctx,
+      pi.getActiveTools(),
       signal,
     );
+    pi.events.emit("subagents:created", info(run));
+    pi.events.emit("subagents:started", info(run));
     void run.done
-      .then(() =>
-        pi.events.emit(
-          run.state === "completed" ? "subagents:completed" : "subagents:failed",
-          info(run),
-        ),
+      .then(
+        () =>
+          attached &&
+          pi.events.emit(
+            run.state === "completed" ? "subagents:completed" : "subagents:failed",
+            info(run),
+          ),
       )
       .catch(() => undefined);
     if (!input.run_in_background) await run.done;
@@ -85,30 +82,10 @@ export function agents(pi: ExtensionAPI, workflows: boolean) {
     label: t("native.agents"),
     description:
       "Delegate a task to an isolated subagent. Explore, Plan and background tasks are read-only. Use the returned agent_id to inspect or steer it.",
-    parameters: task,
+    parameters: agentTaskParameters,
     execute: (_id, input, signal, _update, ctx) => execute(input, ctx, signal),
   });
-  if (workflows)
-    pi.registerTool({
-      name: "SubagentWorkflow",
-      label: t("native.workflows"),
-      description:
-        "Run up to four independent tasks in parallel. Results are returned in input order.",
-      parameters: Type.Object({ tasks: Type.Array(task, { minItems: 1, maxItems: 4 }) }),
-      async execute(_id, { tasks }, signal, _update, ctx) {
-        const results = await Promise.allSettled(
-          tasks.map((item) => execute({ ...item, run_in_background: false }, ctx, signal)),
-        );
-        return {
-          content: results.flatMap((r) =>
-            r.status === "fulfilled"
-              ? r.value.content
-              : [{ type: "text" as const, text: String(r.reason) }],
-          ),
-          details: { count: results.length },
-        };
-      },
-    });
+  if (workflows) registerWorkflow(pi, execute);
   pi.registerTool({
     name: "get_subagent_result",
     label: "Agent result",
@@ -140,7 +117,7 @@ export function agents(pi: ExtensionAPI, workflows: boolean) {
         ctx,
         t("native.agents"),
         runs,
-        (r) => r.task.description + " · " + r.state,
+        (r) => `${r.task.description} · ${r.state}`,
       );
       if (!run) return;
       if (run.state === "running") {
@@ -159,7 +136,7 @@ export function agents(pi: ExtensionAPI, workflows: boolean) {
           : "general-purpose";
     return {
       action: "transform",
-      text: "Use the Agent tool with subagent_type " + type + " for this request:\n" + match[2],
+      text: `Use the Agent tool with subagent_type ${type} for this request:\n${match[2]}`,
     };
   });
 }

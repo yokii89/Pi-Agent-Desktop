@@ -5,6 +5,7 @@ export type PanelCatalogState = "advertised" | "activating" | "failed" | "suspen
 
 /** 右侧栏启动页 / 加号菜单 / 冷态占位使用的 Catalog panel 投影。 */
 export interface PanelCatalogRow {
+  applicationTelegram?: boolean;
   key: string;
   contributionKey: string;
   /** 稳定页签 id（= live 的 placementHint.panelId）。 */
@@ -66,6 +67,9 @@ export function projectPanelCatalogRows(input: PanelCatalogInput): PanelCatalogR
       }
       return {
         key: entry.key,
+        ...(entry.packageId === "pidesk-telegram" && entry.id === "telegram-bridge"
+          ? { applicationTelegram: true }
+          : {}),
         contributionKey: entry.key,
         id: entry.id,
         title: entry.title,

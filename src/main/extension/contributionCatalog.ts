@@ -9,12 +9,22 @@ import path from "node:path";
 import type {
   ContributionCatalogSnapshot,
   ContributionDiagnostic,
+  ContributionIconName,
   ExtensionContribution,
 } from "../../shared/contribution";
 import { CATALOG_IPC } from "../../shared/contribution";
+import { t } from "../../shared/i18n";
 import type { PiPackageEntry } from "../../shared/ipc";
+import {
+  NATIVE_PANEL_IDS,
+  type NativePanelFeature,
+  nativeCatalogFeatures,
+} from "../../shared/nativeFeatures";
+import { nativePlanMode } from "../../shared/nativePlanMode";
+import { getSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import {
+  buildContributionKey,
   computeCatalogFingerprint,
   computeContextId,
   contributionsFromPackage,
@@ -107,6 +117,53 @@ function packageInputsForScope(
   });
 }
 
+/** 内置能力没有安装包清单。同一挂载位置和 id 已有外部声明时，优先使用外部扩展。 */
+function nativeContributions(
+  contextId: string,
+  external: readonly ExtensionContribution[],
+): ExtensionContribution[] {
+  const { nativeFeatures } = getSettings();
+  const labels: Record<
+    NativePanelFeature,
+    { title: string; description: string; icon: ContributionIconName }
+  > = {
+    jobs: { title: "PiBash", description: t("native.jobs"), icon: "terminal-window" },
+    agents: { title: t("native.agents"), description: t("nativeAgents.panelHint"), icon: "robot" },
+    telegram: { title: "Telegram", description: t("native.telegram"), icon: "chat-circle" },
+  };
+  const entries: ExtensionContribution[] = [];
+  for (const feature of nativeCatalogFeatures) {
+    if (!nativeFeatures[feature]) continue;
+    const descriptor =
+      feature === "plan"
+        ? { placement: "access-mode" as const, ...nativePlanMode() }
+        : {
+            placement: "panel" as const,
+            id: NATIVE_PANEL_IDS[feature],
+            ...labels[feature],
+            activation: "onSessionView" as const,
+          };
+    const { placement, id } = descriptor;
+    if (external.some((e) => e.placement === placement && e.id === id)) continue;
+    const packageId = `pidesk-${feature}`;
+    entries.push({
+      key: buildContributionKey({
+        contextId,
+        scope: "user",
+        packageKey: packageKeyIdentity("builtin", packageId),
+        placement,
+        id,
+      }),
+      catalogContextId: contextId,
+      packageId,
+      scope: "user",
+      ...descriptor,
+      workerSafe: false,
+    });
+  }
+  return entries;
+}
+
 /** 构建指定上下文的 Catalog 快照（不读缓存）。 */
 export function buildCatalogSnapshot(
   projectDir: string | null | undefined,
@@ -171,6 +228,7 @@ export function buildCatalogSnapshot(
     diagnostics.push(...result.diagnostics);
   }
 
+  const native = nativeContributions(contextId, entries);
   return {
     contextId,
     projectDir: normalized ?? undefined,
@@ -178,6 +236,8 @@ export function buildCatalogSnapshot(
       .update(
         JSON.stringify({
           contributions: computeCatalogFingerprint(entries),
+          // 切换语言只刷新文案，不应让存活会话的扩展绑定失效。
+          native: native.map((entry) => entry.key),
           packages: [...snapshot.user, ...snapshot.project].map((entry) => ({
             source: entry.source,
             version: entry.version,
@@ -189,7 +249,7 @@ export function buildCatalogSnapshot(
       )
       .digest("hex")
       .slice(0, 16),
-    entries,
+    entries: [...entries, ...native],
     diagnostics,
   };
 }

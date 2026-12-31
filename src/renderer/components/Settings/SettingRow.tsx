@@ -27,10 +27,23 @@ export function SettingRow({ label, description, control, stack }: SettingRowPro
 }
 
 /** 设置分组卡片；`title` 省略时不渲染标题行（如热力图区，标题由布局本身表达）。 */
-export function SettingsSection({ title, children }: { title?: string; children: ReactNode }) {
+export function SettingsSection({
+  title,
+  actions,
+  children,
+}: {
+  title?: string;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <section className={styles.section}>
-      {title ? <h2 className={styles.sectionTitle}>{title}</h2> : null}
+      {title ? (
+        <div className={styles.sectionHeader}>
+          <h2 className={styles.sectionTitle}>{title}</h2>
+          {actions}
+        </div>
+      ) : null}
       <div className={styles.sectionBody}>{children}</div>
     </section>
   );

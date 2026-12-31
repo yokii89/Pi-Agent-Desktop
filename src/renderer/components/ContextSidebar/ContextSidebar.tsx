@@ -176,7 +176,7 @@ export function ContextSidebar() {
 
   const activateCatalogPanel = useCallback(
     (row: SidebarCatalogPanel): void => {
-      if (row.state === "activating") return;
+      if (row.applicationTelegram || row.state === "activating") return;
       void activateViewOpen({
         contributionKey: row.contributionKey,
         prepareSession: () => ensureSession("view-action"),
@@ -457,7 +457,10 @@ export function ContextSidebar() {
             {activeTab === "review" && reviewMode === "docked" && <ReviewPanel />}
             {activeTab === "browser" && browserEnabled && <BrowserPanel />}
             {activePanel && <PanelMount entry={activePanel} />}
-            {!activePanel && activeCatalogPanel && (
+            {!activePanel && activeCatalogPanel?.applicationTelegram && (
+              <TelegramControls sidebar />
+            )}
+            {!activePanel && activeCatalogPanel && !activeCatalogPanel.applicationTelegram && (
               <CatalogPanelBody
                 row={activeCatalogPanel}
                 onOpen={() => activateCatalogPanel(activeCatalogPanel)}
@@ -515,3 +518,5 @@ function UnavailablePanel({ title, hint }: { title: string; hint: string }) {
     </div>
   );
 }
+
+import { TelegramControls } from "../Settings/TelegramControls";

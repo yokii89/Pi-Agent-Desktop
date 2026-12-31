@@ -26,7 +26,6 @@ import { Menu, type MenuItem } from "../ui/Menu";
 import { Segmented } from "../ui/Segmented";
 import { Toggle } from "../ui/Toggle";
 import { AccentSwatch } from "./AccentSwatch";
-import { NativeFeaturesSection } from "./NativeFeaturesSection";
 import { PiCacheSection } from "./PiCacheSection";
 import { SettingRow, SettingsSection } from "./SettingRow";
 import styles from "./Settings.module.css";
@@ -233,7 +232,6 @@ export function ConfigPanel({ onNavigateSection }: ConfigPanelProps) {
           }
         />
       </SettingsSection>
-      <NativeFeaturesSection />
       <PiCacheSection />
     </div>
   );

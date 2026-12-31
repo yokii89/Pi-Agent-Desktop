@@ -107,9 +107,9 @@ async function prepareProfile() {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert(address && typeof address !== "string");
-  endpoint = "http://127.0.0.1:" + address.port;
+  endpoint = `http://127.0.0.1:${address.port}`;
   if (!packages) {
-    process.env.YOKI_IMAGE_BASE_URL = endpoint + "/v1";
+    process.env.YOKI_IMAGE_BASE_URL = `${endpoint}/v1`;
     process.env.YOKI_IMAGE_API_KEY = "local-image-key";
     const settings: typeof import("../../src/main/settings/settings") = require(
       main("settings/settings"),
@@ -206,7 +206,68 @@ async function run() {
       },
     },
   });
-  const id = await api.startSession({ cwd, sessionFile: restart?.sessionFile });
+  let id: string;
+  if (!packages && !restart) {
+    const {
+      getCatalogSnapshot,
+    }: typeof import("../../src/main/extension/contributionCatalog") = require(
+      main("extension/contributionCatalog"),
+    );
+    const {
+      activateContribution,
+    }: typeof import("../../src/main/view/contributionActivation") = require(
+      main("view/contributionActivation"),
+    );
+    const { entries } = getCatalogSnapshot(cwd);
+    const plan = entries.find(
+      (entry) => entry.placement === "access-mode" && entry.id === "yoki-plan",
+    );
+    assert(plan && plan.icon === "clipboard");
+    assert.deepEqual(api.listLiveSessions(), []);
+    const active = await activateContribution({
+      cwd,
+      contributionKey: plan.key,
+      actionId: "mode:activate",
+    });
+    const mode = liveViews.get(active.liveViewId)?.placementHint?.mode;
+    assert.equal(mode?.title, plan.title);
+    assert.equal(mode?.icon, plan.icon);
+    assert.equal(host.getViewModeState(active.liveViewId)?.active, true);
+    const full = await activateContribution({
+      cwd,
+      sessionId: active.sessionId,
+      contributionKey: plan.key,
+      actionId: "mode:deactivate",
+    });
+    assert.equal(full.liveViewId, active.liveViewId);
+    assert.equal(host.getViewModeState(full.liveViewId)?.active, false);
+    api.disposeSession(active.sessionId);
+    await api.waitForSessionDisposal(active.sessionId);
+    console.log("Native plan mode: cold activation and return to full access: OK");
+    const panels = entries.filter((entry) => entry.placement === "panel");
+    assert.deepEqual(
+      panels.map((entry) => entry.id),
+      ["bash-jobs", "subagents", "telegram-bridge"],
+    );
+    assert.deepEqual(api.listLiveSessions(), []);
+    let sessionId: string | undefined;
+    for (const panel of panels) {
+      const result = await activateContribution({
+        cwd,
+        sessionId,
+        contributionKey: panel.key,
+        actionId: "view:open",
+      });
+      sessionId ??= result.sessionId;
+      assert.equal(result.sessionId, sessionId);
+      assert.equal(liveViews.get(result.liveViewId)?.placementHint?.panelId, panel.id);
+    }
+    assert(sessionId);
+    id = sessionId;
+    console.log("Native sidebar: cold catalog and live panel activation: OK");
+  } else {
+    id = await api.startSession({ cwd, sessionFile: restart?.sessionFile });
+  }
   const { sessionFile } = (await api.fetchSessionState(id, 30000)) as { sessionFile: string };
   const { commands } = (await api.fetchSlashCommands(id)) as { commands: { name: string }[] };
   for (const name of [
@@ -435,6 +496,29 @@ async function run() {
   }
   // Git Bash 可内建 sleep，需要独立且有界的子进程验证 Windows 归属。
   const { live, owned } = await startJob("echo ready; ping.exe -n 55 127.0.0.1", "ping.exe");
+  if (!packages) {
+    const previous = opened("bash-workspace");
+    assert(previous);
+    await api.reloadSessionConfig(id);
+    await wait("task service survives reload", () => {
+      const current = opened("bash-workspace");
+      const job = jobs().find((item) => item.id === live.id);
+      return (
+        !!current &&
+        current.id !== previous.id &&
+        !liveViews.has(previous.id) &&
+        job?.status === "running" &&
+        job.pid === live.pid
+      );
+    });
+    const priorAgent = (childResult.result as { details?: { id?: string } }).details?.id;
+    assert(priorAgent);
+    const retained = await turn("get_subagent_result", { agent_id: priorAgent });
+    assert(JSON.stringify(retained.result).includes("completed"));
+    console.log(
+      "Native task services: live Bash and subagent results survive extension reload: OK",
+    );
+  }
   const view = opened("bash-workspace");
   assert(view);
   assert.equal(host.getBashJobContext(view.id, live.id).sessionId, id);

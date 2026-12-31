@@ -18,6 +18,20 @@ function state(overrides: Partial<SidebarTabsState> = {}): SidebarTabsState {
 }
 
 describe("openSidebarTab", () => {
+  it("会话启动时常驻面板依次注册，仍保留手动选中的扩展页签", () => {
+    const selected = openSidebarTab(state(), "ext:subagents");
+    const jobs = openSidebarTab(selected, "ext:bash-jobs", true);
+    const ready = openSidebarTab(jobs, "ext:telegram-bridge", true);
+    expect(ready.rightSidebarTabs).toEqual([
+      "ext:subagents",
+      "ext:bash-jobs",
+      "ext:telegram-bridge",
+    ]);
+    expect(ready.rightSidebarTab).toBe("ext:subagents");
+    expect(openSidebarTab(ready, "ext:bash-jobs").rightSidebarTab).toBe("ext:bash-jobs");
+    expect(openSidebarTab(state(), "ext:bash-jobs", true).rightSidebarTab).toBe("ext:bash-jobs");
+  });
+
   it("新页签追加到末尾并激活，同时展开侧栏", () => {
     const next = openSidebarTab(
       state({ rightSidebarOpen: false, rightSidebarTabs: ["files"], rightSidebarTab: "files" }),

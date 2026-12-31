@@ -80,7 +80,6 @@ export const ModelOverridesSection = memo(function ModelOverridesSection({
   return (
     <section className={styles.ovSection}>
       <h2 className={styles.sectionTitle}>{t("settings.models.overrides.title")}</h2>
-      <p className={styles.ovHint}>{t("settings.models.overrides.sectionHint")}</p>
 
       <div className={styles.ovToolbar}>
         <Segmented

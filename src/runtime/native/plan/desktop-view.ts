@@ -13,6 +13,8 @@
  * TUI / dialog primitives.
  */
 
+import { t } from "../../../shared/i18n";
+import { nativePlanMode } from "../../../shared/nativePlanMode";
 import {
   ACCESS_MODE_ACTIONS,
   type AccessModeHandle,
@@ -127,7 +129,7 @@ export function buildPostPlanSpecForTest(steps: readonly PlanStep[]): ViewSpec {
   return buildPostPlanSpec(steps);
 }
 
-export const PLAN_MODE_DETAIL = "只读：edit/write 已禁用";
+export const PLAN_MODE_DETAIL = t("session.access.planDetail");
 
 /**
  * Host 注入的 contributionKey 映射。
@@ -136,14 +138,7 @@ export const PLAN_MODE_DETAIL = "只读：edit/write 已禁用";
  */
 export { resolveContributionKey as readContributionKey } from "../desktop.js";
 
-export const PLAN_MODE = defineAccessMode({
-  id: "yoki-plan",
-  title: "Plan",
-  description: "Read-only exploration",
-  icon: "clipboard",
-  accent: "warning",
-  activation: "onAccessMode",
-});
+export const PLAN_MODE = defineAccessMode(nativePlanMode());
 /** Chip detail line driven by controller truth. */
 export function planModeDetailFor(mode: AgentWorkMode): string | undefined {
   return mode === "plan" ? PLAN_MODE_DETAIL : undefined;

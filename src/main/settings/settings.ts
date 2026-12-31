@@ -7,7 +7,7 @@ import { normalizeLocalePreference, resolveLocale, setI18nLocale } from "../../s
 import { normalizeInputBuddy } from "../../shared/inputBuddy";
 import { normalizeInputEffect } from "../../shared/inputEffect";
 import type { PideskSettings } from "../../shared/ipc";
-import { nativeFeatures } from "../../shared/nativeFeatures";
+import { nativeCatalogFeatures, nativeFeatures } from "../../shared/nativeFeatures";
 import { clampNavWidth } from "../../shared/navWidth";
 import { normalizeNotificationSettings } from "../../shared/notification";
 import { normalizeProjectFolders } from "../../shared/projectFolders";
@@ -53,6 +53,14 @@ import {
 
 let cache: PideskSettings | null = null;
 let readFailed = false;
+
+const catalogListeners = new Set<(featuresChanged: boolean) => void>();
+
+/** 仅在面板、访问模式开关或语言变更成功落盘后刷新目录。 */
+export function subscribeNativeCatalogSettings(listener: (featuresChanged: boolean) => void) {
+  catalogListeners.add(listener);
+  return () => catalogListeners.delete(listener);
+}
 
 /**
  * 旧版会话标题（settings.sessionTitles）只用于一次性迁移到 pi 的 session_info。
@@ -273,6 +281,18 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   // 写盘失败时保留已生效的设置，媒体协议不能读到尚未保存的新壁纸路径。
   cache = next;
   setI18nLocale(resolveLocale(next.locale, app.getLocale()));
+  const featuresChanged = nativeCatalogFeatures.some(
+    (key) => current.nativeFeatures[key] !== next.nativeFeatures[key],
+  );
+  if (featuresChanged || current.locale !== next.locale) {
+    for (const listener of catalogListeners) {
+      try {
+        listener(featuresChanged);
+      } catch {
+        // 目录刷新失败不影响已保存的设置。
+      }
+    }
+  }
   if (patch.projects !== undefined || patch.projectFolders !== undefined)
     publishProjectCatalogChange();
   return next;

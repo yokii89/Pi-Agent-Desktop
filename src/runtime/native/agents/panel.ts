@@ -1,4 +1,5 @@
 import { t } from "../../../shared/i18n";
+import { NATIVE_PANEL_IDS } from "../../../shared/nativeFeatures";
 import {
   acquireProcessViewClient,
   type LiveViewSession,
@@ -43,9 +44,9 @@ export function createAgentPanel(registry: AgentRegistry) {
       if (!(await desktop.ensureConnected())) return { ok: false, reason: "no-host" };
       if (disposed || !supportsAgentWorkspace(desktop)) return { ok: false, reason: "invalid" };
       const opened = await openPanelResult(desktop, {
-        panelId: "subagents",
+        panelId: NATIVE_PANEL_IDS.agents,
         title: t("native.agents"),
-        contributionKey: resolveContributionKey("subagents"),
+        contributionKey: resolveContributionKey(NATIVE_PANEL_IDS.agents),
         root: frame(),
         onEvent(event, session) {
           if (

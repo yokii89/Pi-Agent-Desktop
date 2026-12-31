@@ -23,7 +23,18 @@ const deadline = setTimeout(() => {
 // 使用真实 SDK 的 OpenAI 适配器、鉴权与 read 工具，不需要 API 密钥或互联网。
 let requests = 0;
 let readSucceeded = false;
+let modelRequests = 0;
 const server = http.createServer(async (req, res) => {
+  if (req.method === "GET" && req.url === "/v1/models") {
+    modelRequests++;
+    if (req.headers.authorization !== "Bearer draft-only") {
+      res.writeHead(401).end();
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "gateway-model", name: "Gateway Model" }] }));
+    return;
+  }
   let body = "";
   for await (const chunk of req) body += chunk;
   requests++;
@@ -171,6 +182,39 @@ async function run(): Promise<void> {
   const models = await probe.fetchAvailableModelsOnce(15000, "fixture", { cwd });
   assert.match(JSON.stringify(models), /Offline/);
   assert.doesNotMatch(JSON.stringify(models), /fixture-only|127\.0\.0\.1/);
+  const credentials: typeof import("../../src/main/session/piCredentials") = require(
+    main("session/piCredentials"),
+  );
+  const catalog: typeof import("../../src/main/session/piCredentialModels") = require(
+    main("session/piCredentialModels"),
+  );
+  const draft = credentials.resolveCredentialAuthForModelProbe({
+    provider: "newapi",
+    apiKey: "draft-only",
+    baseUrl: `http://127.0.0.1:${address.port}/v1/`,
+    api: "openai-responses",
+  });
+  const discovered = await catalog.fetchModelsForCredential(draft);
+  assert.equal(modelRequests, 1);
+  assert.deepEqual(
+    discovered.map(({ provider, modelId, label }) => [provider, modelId, label]),
+    [["newapi", "gateway-model", "Gateway Model"]],
+  );
+  assert.doesNotMatch(JSON.stringify(discovered), /draft-only|127\.0\.0\.1/);
+  const settings: typeof import("../../src/main/settings/settings") = require(
+    main("settings/settings"),
+  );
+  const { nativeFeatures } = settings.getSettings();
+  settings.updateSettings({ nativeFeatures: { ...nativeFeatures, newapi: false } });
+  try {
+    assert.deepEqual(await catalog.fetchModelsForCredential(draft), []);
+    assert.equal(modelRequests, 1);
+  } finally {
+    settings.updateSettings({ nativeFeatures });
+  }
+  assert(!fs.existsSync(path.join(agentDir, "newapi-models.json")));
+  assert.deepEqual(api.listLiveSessions(), []);
+  console.log("SDK isolated New API credential catalog: OK");
   const id = await api.startSession({ cwd });
   const state = (await api.fetchSessionState(id, 15000)) as {
     sessionId: string;

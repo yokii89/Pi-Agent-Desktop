@@ -1,31 +1,13 @@
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import type { ImageTaskService } from "../../taskServices/images";
 /**
  * yoki-image-gen — generate_image tool (OpenAI Images / OpenRouter chat images)
  * plus a live master switch via `/image-gen on|off`.
  */
 
-import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
-import { projectYokiDomain } from "../config/index.js";
-import {
-  isEnabled,
-  loadConfig,
-  loadGuidance,
-  resolveAuth,
-  resolveDefaultQuality,
-  resolveDefaultSize,
-  setEnabled,
-} from "./config.js";
-import {
-  buildAuthErrorMessage,
-  extensionForMime,
-  type ImageQuality,
-  type ImageSize,
-  mapCountForModel,
-} from "./helpers.js";
-import { generateImages, ImageGenError } from "./images-api.js";
+import { isEnabled, loadConfig, loadGuidance, resolveAuth, setEnabled } from "./config.js";
+import type { ImageQuality, ImageSize } from "./helpers.js";
 
 const TOOL_NAME = "generate_image";
 const COMMAND_NAME = "image-gen";
@@ -73,34 +55,6 @@ const GenerateImageParams = Type.Object({
   ),
 });
 
-interface GenerateImageDetails {
-  provider?: string;
-  model?: string;
-  paths?: string[];
-  error?: string;
-  disabled?: boolean;
-}
-
-function resolveOutputDir(cwd: string, configDir?: string): string {
-  if (configDir?.trim()) return configDir.trim();
-  return projectYokiDomain(cwd, "artifacts", "images");
-}
-
-function saveImages(
-  outputDir: string,
-  images: Array<{ data: string; mimeType: string }>,
-): string[] {
-  mkdirSync(outputDir, { recursive: true });
-  const paths: string[] = [];
-  const stamp = randomUUID();
-  for (const [i, image] of images.entries()) {
-    const file = join(outputDir, `gen-${stamp}-${i + 1}${extensionForMime(image.mimeType)}`);
-    writeFileSync(file, Buffer.from(image.data, "base64"), { flag: "wx" });
-    paths.push(file);
-  }
-  return paths;
-}
-
 function buildStatusReport(enabled: boolean, authReady: boolean): string {
   const config = loadConfig();
   const lines = [
@@ -117,7 +71,7 @@ function buildStatusReport(enabled: boolean, authReady: boolean): string {
   return lines.join("\n");
 }
 
-export function register(pi: ExtensionAPI): void {
+export function register(pi: ExtensionAPI, service: ImageTaskService): void {
   // Live master switch is read at execute time so /image-gen on|off works
   // without restarting the session. Registration itself is gated at load so a
   // disabled install does not pollute the tool list; /image-gen on registers
@@ -146,82 +100,7 @@ export function register(pi: ExtensionAPI): void {
           n?: number;
         };
 
-        if (!isEnabled()) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: "Error: generate_image is disabled. Run /image-gen on to enable it.",
-              },
-            ],
-            details: { disabled: true, error: "disabled" } satisfies GenerateImageDetails,
-          };
-        }
-
-        const auth = resolveAuth();
-        if (!auth) {
-          return {
-            content: [{ type: "text", text: buildAuthErrorMessage() }],
-            details: { error: "unconfigured" } satisfies GenerateImageDetails,
-          };
-        }
-
-        const config = loadConfig();
-        const size = typed.size ?? resolveDefaultSize(config);
-        const quality = typed.quality ?? resolveDefaultQuality(config);
-        const n = mapCountForModel(auth.model, typed.n);
-
-        try {
-          const result = await generateImages(
-            auth,
-            {
-              prompt: typed.prompt,
-              model: auth.model,
-              size,
-              quality,
-              n,
-            },
-            signal,
-          );
-
-          const paths = saveImages(resolveOutputDir(ctx.cwd, config.outputDir), result.images);
-
-          const content: Array<
-            { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
-          > = [];
-          for (const image of result.images) {
-            content.push({ type: "image", data: image.data, mimeType: image.mimeType });
-          }
-
-          const notes: string[] = [
-            `Generated ${result.images.length} image(s) via ${result.provider} / ${result.model}.`,
-          ];
-          if (result.text) notes.push(result.text);
-          if (paths.length) notes.push(`Saved to:\n${paths.map((p) => `- ${p}`).join("\n")}`);
-          content.push({ type: "text", text: notes.join("\n") });
-
-          return {
-            content,
-            details: {
-              provider: result.provider,
-              model: result.model,
-              paths,
-            } satisfies GenerateImageDetails,
-          };
-        } catch (err) {
-          const message =
-            err instanceof ImageGenError
-              ? err.message
-              : `Image generation failed: ${err instanceof Error ? err.message : String(err)}`;
-          return {
-            content: [{ type: "text", text: message }],
-            details: {
-              provider: auth.provider,
-              model: auth.model,
-              error: message,
-            } satisfies GenerateImageDetails,
-          };
-        }
+        return service.generate(typed, ctx.cwd, signal);
       },
     });
   };

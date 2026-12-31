@@ -1,7 +1,11 @@
 import os from "node:os";
 import { t } from "../../shared/i18n";
 import { startSdkProcess, stopAgentProcess } from "../agent/agentProcess";
+import { newApiApplicationService } from "../extension/newapi/applicationService";
+import { createNewApiService } from "../extension/newapi/service";
+import { getSettings } from "../settings/settings";
 import { PiDiagnostics } from "./piDiagnostics";
+import { getPiAgentDir } from "./piInfo";
 
 export interface ModelListProbeOptions {
   /** 凭据探测时将 agent 目录指向隔离副本，不借用任何存活会话的凭据。 */
@@ -23,14 +27,52 @@ export function fetchAvailableModelsOnce(
     const diagnostics = new PiDiagnostics(undefined, (line) => {
       if (!firstError) firstError = line.slice(0, 500);
     });
+    // Credential probes use their host-selected temporary profile, never the user's global service.
+    const service = options.env
+      ? createNewApiService(getPiAgentDir(options.env), options.env)
+      : newApiApplicationService();
     const child = startSdkProcess(
       {
         cwd: options.cwd ?? os.homedir(),
-        env: options.env ?? process.env,
+        env: {
+          ...(options.env ?? process.env),
+          PIDESK_NATIVE_FEATURES: JSON.stringify(getSettings().nativeFeatures),
+        },
         target: { kind: "models" },
       },
       (message) => {
         if (settled) return;
+        if (message.kind === "service") {
+          const call = message.call;
+          if (call.service !== "newapi") return;
+          void Promise.resolve()
+            .then(() => {
+              if (!getSettings().nativeFeatures.newapi) throw new Error("NewAPI disabled");
+              return service.run(call.request);
+            })
+            .then(
+              (value) => {
+                if (!settled)
+                  child.send({
+                    kind: "serviceResult",
+                    id: message.id,
+                    ok: true,
+                    data: { service: "newapi", value },
+                  });
+              },
+              () => {
+                if (!settled)
+                  child.send({
+                    kind: "serviceResult",
+                    id: message.id,
+                    ok: false,
+                    error: "NewAPI service unavailable",
+                  });
+              },
+            )
+            .catch(() => {});
+          return;
+        }
         if (message.kind === "warning")
           diagnostics.write(Buffer.from(`Warning: ${message.message}\n`));
         if (message.kind === "error") processError = message.message;

@@ -5,8 +5,8 @@ import type { PiInfo } from "../../shared/ipc";
 import { embeddedPiVersion } from "../agent/agentBackend";
 
 /** pi 的 agent 配置目录：PI_CODING_AGENT_DIR 环境变量优先，否则 ~/.pi/agent。 */
-export function getPiAgentDir(): string {
-  const envDir = process.env.PI_CODING_AGENT_DIR;
+export function getPiAgentDir(env: NodeJS.ProcessEnv = process.env): string {
+  const envDir = env.PI_CODING_AGENT_DIR;
   if (envDir && envDir.trim().length > 0) {
     const expanded = envDir.startsWith("~") ? path.join(os.homedir(), envDir.slice(1)) : envDir;
     return path.resolve(expanded);

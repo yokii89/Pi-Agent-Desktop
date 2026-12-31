@@ -3,6 +3,7 @@ import { registerBrowserIpc } from "../browser/browserIpc";
 import { registerClipboardIpc } from "../clipboard/clipboardIpc";
 import { registerCatalogIpc } from "../extension/catalogIpc";
 import { registerExtensionIpc } from "../extension/extensionIpc";
+import { registerNativeServices } from "../extension/nativeServices";
 import { registerWorkerIpc } from "../extension/workerIpc";
 import { registerFaviconIpc } from "../favicon/faviconIpc";
 import { registerFsIpc } from "../fs/fsIpc";
@@ -55,6 +56,7 @@ export function registerIpc(): void {
     registerModelOverridesIpc,
     registerBrowserIpc,
     registerExtensionIpc,
+    registerNativeServices,
     registerCatalogIpc,
     registerWorkerIpc,
     registerFaviconIpc,

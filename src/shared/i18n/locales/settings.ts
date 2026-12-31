@@ -1392,11 +1392,6 @@ export const settingsMessages = defineMessages({
     "zh-CN": "选择后立即切换当前会话的模型，并保存为默认模型。",
     "en-US": "Your selection applies to the current session and is saved as the default.",
   },
-  "settings.models.defaultModel.descriptionIdle": {
-    "zh-CN": "从激活凭据的可用模型中选择新会话的默认模型。",
-    "en-US":
-      "Choose a default for new sessions from the models available to the active credential.",
-  },
   "settings.models.selectModel": {
     "zh-CN": "选择模型",
     "en-US": "Select model",
@@ -1434,17 +1429,6 @@ export const settingsMessages = defineMessages({
   "settings.models.group.credentials": {
     "zh-CN": "已保存的凭据",
     "en-US": "Saved credentials",
-  },
-  "settings.models.credentials.hintBefore": {
-    "zh-CN": "同一厂商可添加多份命名凭据（如公司 / 个人），激活后密钥写入",
-    "en-US":
-      "Keep multiple named credentials per provider (e.g. work / personal). Activating one writes the key to",
-  },
-  "settings.models.credentials.hintAfter": {
-    "zh-CN":
-      "对应的标准键。注册表保存在 PiDesk 数据目录。官方源使用固定端点；New API 可自定义 Base URL 与协议。",
-    "en-US":
-      " the matching standard key. The registry lives in the PiDesk data folder. Official sources use fixed endpoints; New API can set a custom Base URL and protocol.",
   },
   "settings.models.credential.create": {
     "zh-CN": "新增凭据",
@@ -1688,10 +1672,6 @@ export const settingsMessages = defineMessages({
   "settings.models.overrides.title": {
     "zh-CN": "模型能力",
     "en-US": "Model capabilities",
-  },
-  "settings.models.overrides.sectionHint": {
-    "zh-CN": "默认值来自模型目录，可能不准。改完立即生效。",
-    "en-US": "Defaults come from the model catalog and may be wrong. Changes apply immediately.",
   },
   "settings.models.overrides.searchPlaceholder": {
     "zh-CN": "搜索模型名称、ID 或来源",

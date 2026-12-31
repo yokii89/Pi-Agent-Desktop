@@ -26,15 +26,10 @@ export function SavedCredentialsSection({
   const t = useT();
 
   return (
-    <SettingsSection title={t("settings.models.group.credentials")}>
-      <div className={styles.authSectionBar}>
-        <p className={styles.authHint}>
-          {t("settings.models.credentials.hintBefore")} <code>~/.pi/agent/auth.json</code>
-          {t("settings.models.credentials.hintAfter")}
-        </p>
-        <Button onClick={onCreate}>{t("settings.models.credential.create")}</Button>
-      </div>
-
+    <SettingsSection
+      title={t("settings.models.group.credentials")}
+      actions={<Button onClick={onCreate}>{t("settings.models.credential.create")}</Button>}
+    >
       {auth && auth.providers.length > 0 ? (
         <div className={styles.authList}>
           {auth.providers.map((credential) => (

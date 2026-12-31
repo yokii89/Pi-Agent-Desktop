@@ -1,5 +1,6 @@
 import type { AgentInput, AgentOutput } from "../shared/agent/protocol";
 import { ExtensionUiBridge } from "./extensionUiBridge";
+import { closeNativeServiceClient, receiveServiceResult } from "./native/serviceClient";
 import { type AgentRuntime, openRuntime } from "./sessionRuntime";
 import { runTask } from "./standaloneTasks";
 
@@ -24,6 +25,7 @@ async function stop(): Promise<void> {
     await task;
     const runtime = await opening;
     await runtime?.dispose();
+    closeNativeServiceClient();
     process.exit(0);
   } catch (error) {
     send({ kind: "error", message: errorMessage(error) });
@@ -54,8 +56,11 @@ async function invoke({ id, command }: Extract<AgentInput, { kind: "request" }>)
 
 // 不能串行 await 整轮，否则中断、插话和扩展对话框会排在它们要解开的操作之后。
 port.on("message", ({ data }: { data: AgentInput }) => {
-  if (stopping) return;
+  if (stopping && data.kind !== "serviceResult") return;
   switch (data.kind) {
+    case "serviceResult":
+      receiveServiceResult(data);
+      break;
     case "task":
       if (opening || task) return;
       task = runTask(data.task, cancellation.signal, (message) =>

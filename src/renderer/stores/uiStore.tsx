@@ -241,7 +241,7 @@ type UiAction =
   | { type: "setNavWidth"; width: number }
   | { type: "setTheme"; theme: Theme }
   | { type: "setLocalePreference"; preference: LocalePreference }
-  | { type: "setRightSidebar"; open: boolean; tab?: RightSidebarTab }
+  | { type: "setRightSidebar"; open: boolean; tab?: RightSidebarTab; preserveActivePanel?: boolean }
   | { type: "closeSidebarTab"; tab: RightSidebarTab }
   | { type: "setRightSidebarWidth"; width: number }
   | { type: "toggleRightSidebar" }
@@ -408,7 +408,7 @@ function uiReducer(state: UiState, action: UiAction): UiState {
     case "setRightSidebar": {
       if (!action.open) return { ...state, rightSidebarOpen: false };
       return action.tab
-        ? applyTabState(state, openTab(state, action.tab))
+        ? applyTabState(state, openTab(state, action.tab, action.preserveActivePanel))
         : { ...state, rightSidebarOpen: true };
     }
     case "closeSidebarTab":

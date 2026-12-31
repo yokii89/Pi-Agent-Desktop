@@ -4,6 +4,9 @@ import { fetchAvailableModelsOnce } from "./piModelList";
 
 const fork = vi.hoisted(() => vi.fn());
 vi.mock("electron", () => ({ utilityProcess: { fork } }));
+vi.mock("../settings/settings", () => ({
+  getSettings: () => ({ nativeFeatures: { newapi: false } }),
+}));
 
 beforeEach(() => {
   fork.mockReset();
@@ -25,6 +28,7 @@ describe("fetchAvailableModelsOnce", () => {
     const options = fork.mock.calls[0][2];
     expect(options.cwd).toBe("project");
     expect(options.env.PI_CODING_AGENT_DIR).toBe("probe-agent");
+    expect(JSON.parse(options.env.PIDESK_NATIVE_FEATURES).newapi).toBe(false);
     expect(child.postMessage.mock.calls).toStrictEqual([
       [{ kind: "open", target: { kind: "models" } }],
       [{ kind: "request", id: 1, command: { op: "models" } }],

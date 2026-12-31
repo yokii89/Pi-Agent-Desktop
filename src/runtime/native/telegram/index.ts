@@ -1,3 +1,5 @@
+import { callNativeService } from "../serviceClient";
+import { bindTelegramSession } from "./sessionPort";
 /**
  * Telegram bridge extension entrypoint and orchestration layer
  * Zones: telegram, pi agent, orchestration
@@ -197,10 +199,6 @@ export function register(pi: Pi.ExtensionAPI) {
       persist: configStore.persist,
       markConfigChange: telegramSyncStateRuntime.markConfigChange,
     });
-  const persistTelegramPollingOffset = Config.createTelegramPollingOffsetPersister(
-    configStore,
-    persistTelegramConfigWithSync,
-  );
   const currentInstanceThreadRuntime = Threads.createTelegramCurrentInstanceThreadRuntime({
     instanceId: telegramInstanceId,
     listRecords: threadStore.list,
@@ -369,8 +367,6 @@ export function register(pi: Pi.ExtensionAPI) {
   const {
     call: callTelegramApi,
     callMultipart,
-    deleteWebhook,
-    getUpdates,
     setMyCommands,
     sendTypingAction,
     sendChatAction,
@@ -815,17 +811,18 @@ export function register(pi: Pi.ExtensionAPI) {
       },
     });
   const telegramBusFollowerRegistration = telegramBusFollowerAssembly.registration;
-  const pollingRuntime = Polling.createTelegramPollingControllerRuntime({
+  // The application owns getUpdates and the durable cursor. Only the elected session
+  // consumes its events and routes them through the existing per-topic bridge.
+  const handleUpdate = Updates.createTelegramUpdateHandle({
+    defaultHandle: inboundRouteRuntime.handleUpdate,
+  });
+  const pollingRuntime = Polling.createTelegramPollingController<Pi.ExtensionContext>({
     state: pollingControllerState,
-    getConfig: configStore.get,
     hasBotToken: configStore.hasBotToken,
-    deleteWebhook,
-    getUpdates,
-    persistConfig: persistTelegramPollingOffset,
-    prepareUpdateBatch: textGroupRuntime.prepareUpdateBatch,
-    handleUpdate: Updates.createTelegramUpdateHandle({
-      defaultHandle: inboundRouteRuntime.handleUpdate,
-    }),
+    runPollLoop: (_ctx, signal) =>
+      new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      ),
     stopTypingLoop: typing.stop,
     updateStatus,
     recordRuntimeEvent,
@@ -925,6 +922,16 @@ export function register(pi: Pi.ExtensionAPI) {
     },
     startPolling: async (ctx, options) => {
       await threadAwarePollingPorts.startPolling(ctx, options);
+      try {
+        await callNativeService({
+          service: "telegram",
+          action: "attach",
+          profile: configStore.getActiveProfileName(),
+        });
+      } catch (error) {
+        await threadAwarePollingPorts.stopPolling();
+        throw error;
+      }
       void topicTitleSync.sync(Pi.getExtensionSessionName(pi));
     },
     stopPolling: threadAwarePollingPorts.stopPolling,
@@ -1004,6 +1011,31 @@ export function register(pi: Pi.ExtensionAPI) {
     },
   });
 
+  const unbind = bindTelegramSession(async (command) => {
+    const ctx = telegramSessionContextStore.get();
+    if (!ctx) throw new Error("Telegram session is unavailable");
+    if (command.action === "stop") {
+      if (configStore.getActiveProfileName() === command.profile) await lockedPollingRuntime.stop();
+      return;
+    }
+    if (!pollingRuntime.isActive()) {
+      await configStore.load();
+      if (!configStore.activateProfile(command.profile))
+        throw new Error("Telegram profile missing");
+      const result = await lockedPollingRuntime.start(ctx);
+      if (!result.ok) throw new Error("Telegram session unavailable");
+    }
+    if (
+      configStore.getActiveProfileName() !== command.profile ||
+      !lockRuntime.owns(ctx) ||
+      !pollingRuntime.isActive()
+    )
+      throw new Error("Telegram ownership changed");
+    if (command.batch)
+      textGroupRuntime.prepareUpdateBatch(command.batch as TelegramApi.TelegramUpdate[]);
+    await handleUpdate(command.update as TelegramApi.TelegramUpdate, ctx);
+  });
+  pi.on("session_shutdown", () => unbind());
   // --- Extension API Bindings ---
 
   Bindings.registerTelegramCommandsAndTools({
@@ -1014,7 +1046,15 @@ export function register(pi: Pi.ExtensionAPI) {
     isSessionContextActive: telegramSessionContextStore.isCurrent,
     activeTurnRuntime,
     lockedPollingRuntime,
-    stopPolling: disconnectTelegramAndDeleteCurrentThread,
+    stopPolling: async () => {
+      if (lockRuntime.owns())
+        await callNativeService({
+          service: "telegram",
+          action: "disconnect",
+          profile: configStore.getActiveProfileName(),
+        });
+      return disconnectTelegramAndDeleteCurrentThread();
+    },
     getDisconnectThreadName() {
       const record = findCurrentThreadRecord();
       if (!record?.target.threadId) return undefined;

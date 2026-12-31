@@ -5,13 +5,14 @@
  * lists, buttons and message cards so typography and themes match the sidebar.
  * SDK imports remain type-only; credentials never enter a view tree.
  */
+import { NATIVE_PANEL_IDS } from "../../../../shared/nativeFeatures";
 import type { ViewAction, ViewLimits, ViewNode } from "../../desktop.js";
 import type { TelegramInboxMessage, TelegramInboxSnapshot } from "./desktop-inbox.js";
 import type { TelegramBridgeStatusLineState } from "./status.js";
 import { getTelegramTargetKey } from "./target.js";
 import type { TelegramTopicTargetRecord } from "./threads.js";
 
-export const TELEGRAM_PANEL_ID = "telegram-bridge";
+export const TELEGRAM_PANEL_ID = NATIVE_PANEL_IDS.telegram;
 export const TELEGRAM_PANEL_TITLE = "Telegram";
 export const TELEGRAM_THREAD_LIST_ID = "tg:threads";
 export const PANEL_THREAD_PAGE_SIZE = 20;

@@ -10,6 +10,7 @@ import {
   Palette,
   PuzzlePiece,
   Rocket,
+  SlidersHorizontal,
   Sparkle,
   Stack,
   TerminalWindow,
@@ -21,6 +22,7 @@ import { type ReactNode, useState } from "react";
 import { useSelectionPill } from "../../hooks/useSelectionPill";
 import { useT } from "../../hooks/useT";
 import { useUpdateStatus } from "../../stores/updateStore";
+import { nativeFeatureKeywords } from "./nativeFeatureOptions";
 import styles from "./Settings.module.css";
 
 /** 设置浮窗左侧导航的分区 ID。 */
@@ -35,6 +37,7 @@ export type SettingsSectionId =
   | "startup"
   | "shortcuts"
   | "notifications"
+  | "nativeFeatures"
   | "environment"
   | "projects"
   | "scheduled"
@@ -147,6 +150,12 @@ const NAV_GROUPS: NavGroup[] = [
   {
     labelKey: "settings.navGroup.coding",
     items: [
+      {
+        id: "nativeFeatures",
+        labelKey: "native.nav",
+        icon: <SlidersHorizontal size={20} weight="regular" />,
+        keywords: nativeFeatureKeywords,
+      },
       {
         id: "environment",
         labelKey: "settings.section.environment",

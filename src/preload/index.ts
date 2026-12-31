@@ -175,6 +175,11 @@ import {
   WALLPAPER_IPC,
   WINDOW_IPC,
 } from "../shared/ipc";
+import {
+  NATIVE_SERVICE_IPC,
+  type SkillsRequest,
+  type TelegramRequest,
+} from "../shared/nativeServices";
 import type {
   NotificationPushMessage,
   SystemToastActivated,
@@ -764,6 +769,9 @@ contextBridge.exposeInMainWorld("pidesk", {
   },
 
   extension: {
+    skills: (request: SkillsRequest) => ipcRenderer.invoke(NATIVE_SERVICE_IPC.skills, request),
+    telegram: (request: TelegramRequest) =>
+      ipcRenderer.invoke(NATIVE_SERVICE_IPC.telegram, request),
     /** 读取 pi packages 快照（全局 + 项目 + 本地资源目录）。 */
     list: (projectDir?: string | null): Promise<IpcResult<PiPackagesSnapshot>> =>
       ipcRenderer.invoke(EXTENSION_IPC.list, {

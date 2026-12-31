@@ -4,10 +4,15 @@ import { CATALOG_IPC } from "../../shared/contribution";
 import type { IpcResult } from "../../shared/ipc";
 import { envelope, envelopeAsync } from "../ipc/envelope";
 import { markExtensionStale } from "../session/runtimeCoordinator";
+import { subscribeNativeCatalogSettings } from "../settings/settings";
 import { getCatalogSnapshot, invalidateCatalog } from "./contributionCatalog";
 
 /** Contribution Catalog IPC（docs/design/16 Phase A）。 */
 export function registerCatalogIpc(): void {
+  subscribeNativeCatalogSettings((featuresChanged) => {
+    invalidateCatalog();
+    if (featuresChanged) markExtensionStale();
+  });
   ipcMain.handle(
     CATALOG_IPC.list,
     (_event, req: { projectDir?: string | null }): IpcResult<ContributionCatalogSnapshot> =>

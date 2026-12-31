@@ -438,6 +438,12 @@ export interface PideskGlobalApi {
     onOutput(callback: (message: BrowserPushMessage) => void): () => void;
   };
   extension: {
+    skills(
+      request: import("../shared/nativeServices").SkillsRequest,
+    ): Promise<IpcResult<import("../shared/nativeServices").SkillsSnapshot>>;
+    telegram(
+      request: import("../shared/nativeServices").TelegramRequest,
+    ): Promise<IpcResult<import("../shared/nativeServices").TelegramSnapshot>>;
     list(projectDir?: string | null): Promise<IpcResult<PiPackagesSnapshot>>;
     install(req: PiPackageInstallRequest): Promise<IpcResult<null>>;
     remove(req: PiPackageRemoveRequest): Promise<IpcResult<null>>;

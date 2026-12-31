@@ -360,9 +360,7 @@ export function ModelsPanel() {
         <SettingRow
           label={t("settings.models.defaultModel")}
           description={
-            processAlive
-              ? t("settings.models.defaultModel.descriptionActive")
-              : t("settings.models.defaultModel.descriptionIdle")
+            processAlive ? t("settings.models.defaultModel.descriptionActive") : undefined
           }
           control={
             <div className={styles.controlWithBadge}>

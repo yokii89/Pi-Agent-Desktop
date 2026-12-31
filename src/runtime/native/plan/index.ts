@@ -1,3 +1,4 @@
+import type { PlanFileService } from "../../taskServices/plans";
 /**
  * @yoki/yoki-plan — plan/edit agent mode for Pi.
  *
@@ -47,7 +48,7 @@ export {
   PLAN_MODE_PREFERRED_TOOLS,
 } from "./tools.js";
 
-export function register(pi: ExtensionAPI): void {
+export function register(pi: ExtensionAPI, plans: PlanFileService): void {
   /**
    * Desktop access-mode chip. Lifecycle is SDK-built-in
    * (re-register on closed, backoff, shutdown); one supervisor per process.
@@ -138,7 +139,7 @@ export function register(pi: ExtensionAPI): void {
       }
       if (raw === "model") return openModelSelector(pi, ctx);
       if (raw === "save") {
-        await savePlanFromLastAssistant(controller, ctx, { requireReady: false });
+        await savePlanFromLastAssistant(controller, ctx, { requireReady: false }, plans);
         return;
       }
       if (raw === "new" || raw === "execute-new") {
@@ -197,7 +198,7 @@ export function register(pi: ExtensionAPI): void {
   // Post-plan TUI when agent is truly idle (not mid-retry/compact/follow-up).
   pi.on("agent_settled", async (_event, ctx) => {
     lastCtx = ctx;
-    await handlePostPlanSettled(pi, controller, ctx);
+    await handlePostPlanSettled(pi, controller, ctx, plans);
   });
 
   pi.on("session_start", async (_event, ctx) => {

@@ -1,35 +1,8 @@
-import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { sdk } from "../sdk";
+import type { SkillsRequest } from "../../../shared/nativeServices";
+import { callNativeService } from "../serviceClient";
 import { choose } from "../ui";
-import { BUNDLED_SKILLS, doctor } from "./catalog.js";
-import { ManagedSkillInstaller } from "./installer.js";
-import type { SkillCommand } from "./types.js";
-
-const packageRoot = join(__dirname, "../../../../assets/native-tools");
-const extensionVersion = "0.1.0";
-function loadedSkills(pi: ExtensionAPI): SkillCommand[] {
-  return pi
-    .getCommands()
-    .filter((command) => command.source === "skill")
-    .map((command) => ({
-      name: command.name,
-      description: command.description,
-      path: command.sourceInfo.path,
-      sourceInfo: {
-        source: command.sourceInfo.source,
-        scope: command.sourceInfo.scope,
-        origin: command.sourceInfo.origin,
-      },
-    }));
-}
-
-export function register(pi: ExtensionAPI): void {
-  const installer = new ManagedSkillInstaller({
-    packageRoot,
-    agentDir: sdk.getAgentDir(),
-    extensionVersion,
-  });
+export function register(pi: ExtensionAPI) {
   pi.registerCommand("skills", {
     description: "Browse and manage Pi-adapted Codex skills",
     getArgumentCompletions(prefix) {
@@ -41,7 +14,15 @@ export function register(pi: ExtensionAPI): void {
     },
     handler: async (args, ctx) => {
       let [action, name] = args.trim().split(/\s+/, 2);
-      const commands = loadedSkills(pi);
+      const commands = pi
+        .getCommands()
+        .filter((c) => c.source === "skill")
+        .map((c) => ({ name: c.name, path: c.sourceInfo.path }));
+      const request = async (request: SkillsRequest) => {
+        const result = await callNativeService({ service: "skills", request, loaded: commands });
+        if (!result) throw new Error("Skill service unavailable");
+        return result;
+      };
       if (!action) {
         const options = [
           "doctor",
@@ -60,7 +41,10 @@ export function register(pi: ExtensionAPI): void {
         action = choice;
       }
       if (action === "doctor") {
-        ctx.ui.notify(formatDoctor(doctor(installer.readManifest(), commands)), "info");
+        ctx.ui.notify(
+          (await request({ action: "list" })).diagnostics.join("\n") || "No Pi Skills diagnostics.",
+          "info",
+        );
         return;
       }
       if (
@@ -75,58 +59,26 @@ export function register(pi: ExtensionAPI): void {
         (await choose(
           ctx,
           "Pi Skills",
-          BUNDLED_SKILLS.map((s) => s.name),
+          (await request({ action: "list" })).skills.map((s) => s.name),
           (s) => s,
         ));
       if (!skill) return;
-      const plan = installer.plan(action, skill, commands);
-      if (!plan.canApply) {
-        ctx.ui.notify(formatPlan(plan), "warning");
-        return;
+      const { plan } = await request({ action: "preview", operation: action, name: skill });
+      if (!plan) return;
+      const message = [
+        action + " " + skill,
+        plan.target,
+        plan.files + " files",
+        ...plan.warnings,
+      ].join("\n");
+      if (!plan.canApply) return ctx.ui.notify(message, "warning");
+      if (!(await ctx.ui.confirm("Pi Skills", message, { signal: ctx.signal }))) return;
+      await request({ action: "apply", operation: action, name: skill, revision: plan.revision });
+      try {
+        await ctx.reload();
+      } catch {
+        ctx.ui.notify("Restart the session to reload skills.", "warning");
       }
-      if (!(await ctx.ui.confirm("Pi Skills", formatPlan(plan), { signal: ctx.signal }))) return;
-      await installer.apply(plan);
-      await reloadAfterWrite(ctx, installer, skill, action);
     },
   });
-}
-async function reloadAfterWrite(
-  ctx: Parameters<Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]>[1],
-  installer: ManagedSkillInstaller,
-  skill: string,
-  operation: "install" | "update" | "repair" | "uninstall",
-): Promise<void> {
-  try {
-    await ctx.reload();
-    // Pi invalidates this extension context after a successful reload. Do not use the
-    // stale context to inspect commands or write a loader result; /skills doctor in the
-    // new session remains the authoritative post-reload check.
-  } catch (error) {
-    await installer.recordLoaderResult(skill, "reload-failed");
-    const message = error instanceof Error ? error.message : "Unknown reload failure";
-    ctx.ui.notify(
-      `Pi Skills ${operation} completed, but reload failed: ${message}. Restart Pi, then run /skills doctor.`,
-      "warning",
-    );
-  }
-}
-
-function formatDoctor(items: ReturnType<typeof doctor>): string {
-  return items.length === 0
-    ? "No Pi Skills diagnostics."
-    : items.map((item) => `[${item.severity}] ${item.message} Next: ${item.nextStep}`).join("\n");
-}
-
-function formatPlan(plan: {
-  operation: string;
-  skill: string;
-  target: string;
-  files: { relativePath: string }[];
-  diagnostics: { severity: string; message: string }[];
-  canApply: boolean;
-}): string {
-  const diagnostics =
-    plan.diagnostics.map((item) => `[${item.severity}] ${item.message}`).join("\n") ||
-    "No blocking diagnostics.";
-  return `${plan.operation} ${plan.skill}\nTarget: ${plan.target}\nFiles: ${plan.files.map((file) => file.relativePath).join(", ")}\n${diagnostics}\n\nApply this plan?`;
 }

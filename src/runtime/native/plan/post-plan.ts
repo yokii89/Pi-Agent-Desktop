@@ -3,11 +3,11 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { PlanFileService } from "../../taskServices/plans";
 import { presentPostPlanOnDesktop } from "./desktop-view.js";
 import type { PlanStep } from "./extract.js";
 import { extractPlanSteps, parseReadyPlan, planFingerprint } from "./extract.js";
 import type { PlanModeController } from "./mode.js";
-import { writePlanArtifact } from "./persist.js";
 import { POST_PLAN_OPTIONS, POST_PLAN_SELECT_TITLE } from "./post-plan-options.js";
 
 interface AssistantLike {
@@ -75,6 +75,7 @@ export async function handlePostPlanSettled(
   pi: ExtensionAPI,
   controller: PlanModeController,
   ctx: ExtensionContext,
+  plans: PlanFileService,
 ): Promise<void> {
   if (controller.getMode() !== "plan") return;
   if (!ctx.hasUI) return;
@@ -106,15 +107,15 @@ export async function handlePostPlanSettled(
   }
 
   if (choice === POST_PLAN_OPTIONS[0]) {
-    await executeSameSession(pi, controller, ctx, steps, fingerprint);
+    await executeSameSession(pi, controller, ctx, steps, fingerprint, plans);
     return;
   }
   if (choice === POST_PLAN_OPTIONS[1]) {
-    await executeNewSession(pi, controller, ctx, steps, fingerprint);
+    await executeNewSession(pi, controller, ctx, steps, fingerprint, plans);
     return;
   }
   if (choice === POST_PLAN_OPTIONS[3]) {
-    await saveOnly(controller, ctx, steps, fingerprint);
+    await saveOnly(controller, ctx, steps, fingerprint, plans);
   }
 }
 
@@ -124,8 +125,9 @@ async function executeSameSession(
   ctx: ExtensionContext,
   steps: readonly PlanStep[],
   fingerprint: string,
+  plans: PlanFileService,
 ): Promise<void> {
-  const written = await writePlanArtifact({ cwd: ctx.cwd, steps });
+  const written = await plans.save({ cwd: ctx.cwd, steps });
   controller.setLastPlan(fingerprint, written.relativePath);
   controller.enterEdit(ctx);
   pi.sendMessage(
@@ -153,8 +155,9 @@ async function executeNewSession(
   ctx: ExtensionContext,
   steps: readonly PlanStep[],
   fingerprint: string,
+  plans: PlanFileService,
 ): Promise<void> {
-  const written = await writePlanArtifact({ cwd: ctx.cwd, steps });
+  const written = await plans.save({ cwd: ctx.cwd, steps });
   controller.setLastPlan(fingerprint, written.relativePath);
 
   ctx.ui.notify(
@@ -170,8 +173,9 @@ async function saveOnly(
   ctx: ExtensionContext,
   steps: readonly PlanStep[],
   fingerprint: string,
+  plans: PlanFileService,
 ): Promise<void> {
-  const written = await writePlanArtifact({ cwd: ctx.cwd, steps });
+  const written = await plans.save({ cwd: ctx.cwd, steps });
   controller.setLastPlan(fingerprint, written.relativePath);
   // Stay in plan mode.
   ctx.ui.notify(`Plan saved to ${written.relativePath}`, "info");
@@ -184,7 +188,8 @@ async function saveOnly(
 export async function savePlanFromLastAssistant(
   controller: PlanModeController,
   ctx: ExtensionContext,
-  options: { requireReady?: boolean } = {},
+  options: { requireReady?: boolean },
+  plans: PlanFileService,
 ): Promise<string | undefined> {
   const text = getLastAssistantText(ctx);
   if (!text) {
@@ -198,7 +203,7 @@ export async function savePlanFromLastAssistant(
       ctx.ui.notify("Last message has no [PLAN READY] + Plan: steps.", "warning");
       return undefined;
     }
-    const written = await writePlanArtifact({ cwd: ctx.cwd, steps: parsed.steps });
+    const written = await plans.save({ cwd: ctx.cwd, steps: parsed.steps });
     controller.setLastPlan(parsed.fingerprint, written.relativePath);
     ctx.ui.notify(`Plan saved to ${written.relativePath}`, "info");
     return written.relativePath;
@@ -210,7 +215,7 @@ export async function savePlanFromLastAssistant(
     steps = [{ step: 1, text: excerpt || "Saved plan" }];
   }
   const fingerprint = planFingerprint(steps) || `force-${Date.now()}`;
-  const written = await writePlanArtifact({
+  const written = await plans.save({
     cwd: ctx.cwd,
     steps,
     overview: text.slice(0, 500),

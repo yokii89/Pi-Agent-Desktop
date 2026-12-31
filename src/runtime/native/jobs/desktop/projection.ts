@@ -1,4 +1,5 @@
 /** Pure registry/ring projection. Viewing never consumes the model's completion notice. */
+import { NATIVE_PANEL_IDS } from "../../../../shared/nativeFeatures";
 import {
   frameBudgetViolations,
   type ViewAction,
@@ -13,7 +14,7 @@ import { stripAnsi } from "../infra/ansi.js";
 import { jobLogExists } from "../infra/paths.js";
 import { tailWithinBytes } from "../infra/ring.js";
 
-export const BASH_PANEL_ID = "bash-jobs";
+export const BASH_PANEL_ID = NATIVE_PANEL_IDS.jobs;
 export const BASH_WORKSPACE_ID = "bash-jobs:workspace";
 export const MAX_QUERY_BYTES = 512;
 export const MAX_PAGE_JOBS = 40;

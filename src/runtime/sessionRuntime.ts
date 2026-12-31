@@ -12,6 +12,7 @@ import {
 import type { ExtensionUiBridge } from "./extensionUiBridge";
 import { type PiSdk, runtimeSettings } from "./runtimeSettings";
 import { modelList, runCommand } from "./sessionCommands";
+import { SessionTaskScope } from "./taskServices/scope";
 
 type Send = (output: AgentOutput) => void;
 
@@ -25,11 +26,12 @@ async function loadServices(
   cwd: string,
   agentDir: string,
   send: Send,
-  workerPaths?: string[],
-  userSession = false,
+  target: AgentTarget,
+  tasks?: SessionTaskScope,
 ): Promise<AgentSessionServices> {
+  const isWorker = target.kind === "worker";
   // noExtensions 只过滤最终加载集合，SDK 仍会解析设置里的包。Worker 用空设置避免自动安装。
-  const settingsManager = workerPaths
+  const settingsManager = isWorker
     ? sdk.SettingsManager.inMemory({}, { projectTrusted: false })
     : runtimeSettings(sdk, cwd, agentDir);
   const services = await sdk.createAgentSessionServices({
@@ -37,10 +39,10 @@ async function loadServices(
     agentDir,
     settingsManager,
     modelRuntimeSignal: AbortSignal.timeout(15_000),
-    resourceLoaderOptions: workerPaths
+    resourceLoaderOptions: isWorker
       ? {
           noExtensions: true,
-          additionalExtensionPaths: workerPaths,
+          additionalExtensionPaths: target.extensionPaths,
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
@@ -50,12 +52,14 @@ async function loadServices(
           packageCommandOutput: "capture",
           // 与 CLI 一致地允许用户禁用 builtin:…，或由同名第三方工具取代。
           extensionFactories: [
-            ...(userSession
-              ? await (await import("./native/index.js")).sessionFeatures(
-                  sdk,
-                  settingsManager.getShellPath(),
-                )
-              : []),
+            ...(await (
+              await import("./native/index.js")
+            ).nativeExtensions(
+              sdk,
+              target.kind === "models" ? "models" : "session",
+              settingsManager.getShellPath(),
+              tasks,
+            )),
             {
               name: "codemode",
               factory: sdk.createCodemodeExtension(),
@@ -109,7 +113,7 @@ export async function openRuntime(
   const agentDir = sdk.getAgentDir();
   sdk.initTheme(undefined, false);
   if (target.kind === "models") {
-    const { modelRuntime } = await loadServices(sdk, cwd, agentDir, send);
+    const { modelRuntime } = await loadServices(sdk, cwd, agentDir, send, target);
     return {
       async run(command) {
         if (command.op !== "models") throw new Error("Not a session");
@@ -119,40 +123,57 @@ export async function openRuntime(
     };
   }
 
-  const workerPaths = target.kind === "worker" ? target.extensionPaths : undefined;
+  const isWorker = target.kind === "worker";
   // 设置 Worker 没有会话消息流或用户应答入口，View 走原有的 worker 角色旁路。
-  if (workerPaths) ui.close();
+  if (isWorker) ui.close();
+  const tasks = new SessionTaskScope();
   const create: CreateAgentSessionRuntimeFactory = async ({
     cwd,
     agentDir,
     sessionManager,
     sessionStartEvent,
   }) => {
-    const services = await loadServices(sdk, cwd, agentDir, send, workerPaths, !workerPaths);
+    const services = await loadServices(sdk, cwd, agentDir, send, target, tasks);
     const result = await sdk.createAgentSessionFromServices({
       services,
-      noTools: workerPaths ? "all" : undefined,
+      noTools: isWorker ? "all" : undefined,
       sessionManager,
       sessionStartEvent,
     });
     return { ...result, services, diagnostics: services.diagnostics };
   };
-  const runtime = await sdk.createAgentSessionRuntime(create, {
-    cwd,
-    agentDir,
-    sessionManager: openHistory(sdk, cwd, target),
-  });
+  const runtime = await sdk
+    .createAgentSessionRuntime(create, {
+      cwd,
+      agentDir,
+      sessionManager: openHistory(sdk, cwd, target),
+    })
+    .catch(async (error: unknown) => {
+      await tasks.close();
+      throw error;
+    });
   const { session } = runtime;
   if (runtime.modelFallbackMessage)
     send({ kind: "warning", message: runtime.modelFallbackMessage });
   const unsubscribe = session.subscribe((event) => {
-    if (!workerPaths && SESSION_EVENT_TYPES.has(event.type)) send({ kind: "event", event });
+    if (!isWorker && SESSION_EVENT_TYPES.has(event.type)) send({ kind: "event", event });
   });
   const dispose = async () => {
     unsubscribe();
     // 除了 abort，还要发 session_shutdown，等待 MCP 及模型凭据写入完成。
-    await runtime.dispose();
-    await runtime.services.settingsManager.flush();
+    try {
+      await session.abort();
+    } finally {
+      try {
+        await tasks.close();
+      } finally {
+        try {
+          await runtime.dispose();
+        } finally {
+          await runtime.services.settingsManager.flush();
+        }
+      }
+    }
   };
   try {
     await session.bindExtensions({
@@ -177,7 +198,9 @@ export async function openRuntime(
   }
   return {
     async run(command, accepted) {
-      if (workerPaths && command.op !== "state") throw new Error("Not a user session");
+      if (isWorker && command.op !== "state") throw new Error("Not a user session");
+      if (command.op === "telegram")
+        return (await import("./native/telegram/sessionPort.js")).receiveTelegram(command);
       return runCommand(session, command, accepted);
     },
     dispose,

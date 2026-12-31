@@ -5,6 +5,7 @@ interface ToggleProps {
   onChange: (checked: boolean) => void;
   disabled?: boolean;
   "aria-label"?: string;
+  "aria-describedby"?: string;
 }
 
 /** 开关：设置页布尔项使用。 */

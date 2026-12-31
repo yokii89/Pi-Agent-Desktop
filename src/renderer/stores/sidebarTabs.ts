@@ -35,7 +35,13 @@ export function discardLegacyProcTab(state: SidebarTabsState): SidebarTabsState 
  * 打开页签：已存在则只聚焦；扩展页签同时解除「用户手动关闭」的抑制。
  * 无变化时返回原对象，调用方可用引用相等跳过提交。
  */
-export function openSidebarTab(state: SidebarTabsState, tab: RightSidebarTab): SidebarTabsState {
+export function openSidebarTab(
+  state: SidebarTabsState,
+  tab: RightSidebarTab,
+  preserveActivePanel = false,
+): SidebarTabsState {
+  const active =
+    preserveActivePanel && state.rightSidebarTab?.startsWith("ext:") ? state.rightSidebarTab : tab;
   const panelId = extensionPanelIdOf(tab);
   const wasHidden = panelId !== null && state.hiddenSidebarPanelIds.includes(panelId);
   const tabs = state.rightSidebarTabs.includes(tab)
@@ -46,7 +52,7 @@ export function openSidebarTab(state: SidebarTabsState, tab: RightSidebarTab): S
     : state.hiddenSidebarPanelIds;
   if (
     tabs === state.rightSidebarTabs &&
-    state.rightSidebarTab === tab &&
+    state.rightSidebarTab === active &&
     state.rightSidebarOpen &&
     !wasHidden
   ) {
@@ -56,7 +62,7 @@ export function openSidebarTab(state: SidebarTabsState, tab: RightSidebarTab): S
     ...state,
     rightSidebarOpen: true,
     rightSidebarTabs: tabs,
-    rightSidebarTab: tab,
+    rightSidebarTab: active,
     hiddenSidebarPanelIds: hidden,
   };
 }
