@@ -300,6 +300,9 @@ describe("证据缺失或协议仍有工作", () => {
     { ...IDLE, pendingMessageCount: 1 },
     { ...IDLE, pendingMessageCount: -1 },
     { ...IDLE, pendingMessageCount: "0" },
+    { ...IDLE, activeTaskCount: 1 },
+    { ...IDLE, activeTaskCount: -1 },
+    { ...IDLE, activeTaskCount: "0" },
     { ...IDLE, isRetrying: true },
   ])("RPC 状态 %j 不允许回收", async (state) => {
     add();

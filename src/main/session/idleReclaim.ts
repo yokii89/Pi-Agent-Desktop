@@ -154,6 +154,7 @@ function confirmsIdle(state: unknown): boolean {
     value.isStreaming === false &&
     value.isCompacting === false &&
     value.pendingMessageCount === 0 &&
+    (value.activeTaskCount === undefined || value.activeTaskCount === 0) &&
     value.isRetrying !== true
   );
 }

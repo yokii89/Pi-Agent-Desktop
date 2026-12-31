@@ -11,6 +11,8 @@ const fixture = vi.hoisted(() => ({
   disposeSdk: vi.fn(),
   flush: vi.fn(),
   bind: vi.fn(),
+  createSession: vi.fn(),
+  settleCredentials: vi.fn(),
   extensions: vi.fn(async (..._args: unknown[]) => []),
 }));
 vi.mock("../../runtime/taskServices/scope", () => ({
@@ -46,9 +48,12 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
       settingsManager: options.settingsManager,
       diagnostics: [],
       resourceLoader: { getExtensions: () => ({ errors: [] }) },
-      modelRuntime: { settleCredentialWrites: vi.fn() },
+      modelRuntime: { settleCredentialWrites: fixture.settleCredentials },
     }),
-    createAgentSessionFromServices: async () => ({ session }),
+    createAgentSessionFromServices: async () => {
+      await fixture.createSession();
+      return { session };
+    },
     createAgentSessionRuntime: async (
       create: (options: object) => Promise<object>,
       options: object,
@@ -76,6 +81,10 @@ beforeEach(() => {
     fixture.order.push("settings");
   });
   fixture.bind.mockResolvedValue(undefined);
+  fixture.createSession.mockResolvedValue(undefined);
+  fixture.settleCredentials.mockImplementation(async () => {
+    fixture.order.push("credentials");
+  });
 });
 
 function open(target: AgentTarget = { kind: "create" }) {
@@ -144,4 +153,87 @@ it("drains tasks and SDK services if initial extension binding fails", async () 
   fixture.bind.mockRejectedValueOnce(new Error("binding failure"));
   await expect(open()).rejects.toThrow("binding failure");
   expect(fixture.order).toEqual(["abort", "tasks", "sdk", "settings"]);
+});
+
+it("settles credentials and flushes settings only once when closing a model connection", async () => {
+  const runtime = await open({ kind: "models" });
+  let finish!: () => void;
+  fixture.settleCredentials.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        fixture.order.push("credentials");
+        finish = resolve;
+      }),
+  );
+  const closing = runtime.dispose();
+  expect(runtime.dispose()).toBe(closing);
+  expect(fixture.flush).not.toHaveBeenCalled();
+  finish();
+  await closing;
+  expect(fixture.order).toEqual(["credentials", "settings"]);
+  expect(fixture.settleCredentials).toHaveBeenCalledOnce();
+  expect(fixture.flush).toHaveBeenCalledOnce();
+});
+
+it("flushes model settings even when credential settlement fails", async () => {
+  const runtime = await open({ kind: "models" });
+  const error = new Error("credential write failed");
+  fixture.settleCredentials.mockRejectedValueOnce(error);
+  await expect(runtime.dispose()).rejects.toBe(error);
+  expect(fixture.flush).toHaveBeenCalledOnce();
+});
+
+it("drains task services, credentials and settings when session construction fails", async () => {
+  const error = new Error("session creation failed");
+  fixture.createSession.mockRejectedValueOnce(error);
+  await expect(open()).rejects.toBe(error);
+  expect(fixture.order).toEqual(["tasks", "credentials", "settings"]);
+  expect(fixture.disposeSdk).not.toHaveBeenCalled();
+});
+
+it("preserves a construction error and finishes service cleanup when task shutdown fails", async () => {
+  const original = new Error("session creation failed");
+  const cleanup = new Error("task shutdown failed");
+  fixture.createSession.mockRejectedValueOnce(original);
+  fixture.closeTasks.mockRejectedValueOnce(cleanup);
+  await expect(open()).rejects.toMatchObject({
+    message: expect.stringMatching(/session creation failed.*task shutdown failed/),
+    cause: original,
+    errors: [original, cleanup],
+  });
+  expect(fixture.settleCredentials).toHaveBeenCalledOnce();
+  expect(fixture.flush).toHaveBeenCalledOnce();
+});
+
+it("reports every shutdown failure after attempting all cleanup steps", async () => {
+  const runtime = await open();
+  const errors = ["abort", "closeTasks", "disposeSdk", "flush"].map(
+    (name) => new Error(`${name} failed`),
+  );
+  fixture.abort.mockRejectedValueOnce(errors[0]);
+  fixture.closeTasks.mockRejectedValueOnce(errors[1]);
+  fixture.disposeSdk.mockRejectedValueOnce(errors[2]);
+  fixture.flush.mockRejectedValueOnce(errors[3]);
+  const closing = runtime.dispose();
+  await expect(closing).rejects.toBeInstanceOf(AggregateError);
+  await expect(closing).rejects.toMatchObject({ errors });
+  await expect(closing).rejects.toThrow(
+    /abort failed.*closeTasks failed.*disposeSdk failed.*flush failed/,
+  );
+  expect(fixture.flush).toHaveBeenCalledOnce();
+  expect(runtime.dispose()).toBe(closing);
+});
+
+it("preserves the initial binding error when releasing the SDK also fails", async () => {
+  const original = new Error("binding failed");
+  const cleanup = new Error("SDK shutdown failed");
+  fixture.bind.mockRejectedValueOnce(original);
+  fixture.disposeSdk.mockRejectedValueOnce(cleanup);
+  await expect(open()).rejects.toMatchObject({
+    message: expect.stringMatching(/binding failed.*SDK shutdown failed/),
+    cause: original,
+    errors: [original, cleanup],
+  });
+  expect(fixture.closeTasks).toHaveBeenCalledOnce();
+  expect(fixture.flush).toHaveBeenCalledOnce();
 });

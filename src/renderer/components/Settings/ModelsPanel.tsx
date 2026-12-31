@@ -22,6 +22,7 @@ import {
   type ModelOverrideRow,
   reuseModelOverrideRows,
 } from "../../utils/modelOverrides";
+import { AiModelIcon } from "../AiIcons/AiModelIcon";
 import { AiProviderLogo } from "../AiIcons/AiProviderLogo";
 import { ModelPicker } from "../ModelPicker/ModelPicker";
 import { Button } from "../ui/Button";
@@ -61,7 +62,6 @@ export function ModelsPanel() {
   const [overrides, setOverrides] = useState<PiModelOverridesSnapshot>({});
   const [savingOverrideKey, setSavingOverrideKey] = useState<string | null>(null);
 
-  const activeProviderId = auth?.activeProvider ?? null;
   const activeCredentialId = auth?.activeCredentialId ?? null;
 
   /** provider id → 是否网关类：静态表说了算，注册表里的历史凭据按有无 baseUrl 兜底。 */
@@ -376,7 +376,9 @@ export function ModelsPanel() {
                     aria-haspopup="listbox"
                     onClick={onClick}
                   >
-                    {activeProviderId && <AiProviderLogo providerId={activeProviderId} size={16} />}
+                    {modelProvider && modelId && (
+                      <AiModelIcon provider={modelProvider} modelId={modelId} size={16} />
+                    )}
                     <span className={styles.modelSelectText}>{modelTriggerLabel}</span>
                     <GlideChevron size={14} />
                   </button>

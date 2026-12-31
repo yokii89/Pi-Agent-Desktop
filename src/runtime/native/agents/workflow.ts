@@ -1,4 +1,8 @@
-import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentToolResult,
+  ExtensionAPI,
+  ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { t } from "../../../shared/i18n";
 import type { Task } from "../../taskServices/agents/registry";
@@ -11,7 +15,7 @@ export function registerWorkflow(
     input: Task,
     ctx: ExtensionToolContext,
     signal?: AbortSignal,
-  ) => Promise<{ content: { type: "text"; text: string }[] }>,
+  ) => Promise<AgentToolResult<unknown>>,
 ) {
   pi.registerTool({
     name: "SubagentWorkflow",
@@ -23,15 +27,34 @@ export function registerWorkflow(
     }),
     async execute(_id, { tasks }, signal, _update, ctx) {
       const results = await Promise.allSettled(
-        tasks.map((item) => execute({ ...item, run_in_background: false }, ctx, signal)),
+        tasks.map(async (item) => execute({ ...item, run_in_background: false }, ctx, signal)),
       );
       return {
-        content: results.flatMap((result) =>
+        content: results.flatMap((result, index) =>
           result.status === "fulfilled"
             ? result.value.content
-            : [{ type: "text" as const, text: String(result.reason) }],
+            : [
+                {
+                  type: "text" as const,
+                  text: `${tasks[index].description}\n${String(result.reason)}`,
+                },
+              ],
         ),
-        details: { count: results.length },
+        details: {
+          count: results.length,
+          results: results.map((result, index) =>
+            result.status === "fulfilled"
+              ? result.value.details
+              : {
+                  description: tasks[index].description,
+                  status: "error",
+                  error: String(result.reason),
+                },
+          ),
+        },
+        isError: results.some(
+          (result) => result.status === "rejected" || result.value.isError === true,
+        ),
       };
     },
   });

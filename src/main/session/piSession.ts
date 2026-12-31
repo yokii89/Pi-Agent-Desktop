@@ -736,6 +736,7 @@ export async function compactSession(sessionId: SessionId): Promise<void> {
       value?.isStreaming !== false ||
       value.isCompacting !== false ||
       value.pendingMessageCount !== 0 ||
+      (value.activeTaskCount !== undefined && value.activeTaskCount !== 0) ||
       value.isRetrying === true
     ) {
       throw new Error("会话正在运行，请等待空闲后重试");

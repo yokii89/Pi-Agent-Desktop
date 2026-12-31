@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { t } from "../../../shared/i18n";
 import type { ViewAgentEvent } from "../../native/desktop";
 
-export const MAX_TURNS = 32;
+export const DEFAULT_TURNS = 100;
+export const MAX_TURNS = DEFAULT_TURNS;
 const MAX_ACTIVE = 4;
 const MAX_RECORDS = 24;
 const MAX_EVENTS = 32;
@@ -55,11 +56,18 @@ export class AgentRun {
     if (this.state === "running") this.controller.abort();
   }
 
+  captureResult(text: string) {
+    if (text.trim()) this.result = clip(text.trim(), MAX_RESULT_CHARS);
+  }
+
   settle(state: "error" | "completed", text: string) {
     this.steer = undefined;
     this.state = this.controller.signal.aborted ? "stopped" : state;
-    this.result =
-      this.state === "stopped" ? t("nativeAgents.stopped") : clip(text, MAX_RESULT_CHARS);
+    const summary = this.state === "stopped" ? t("nativeAgents.stopped") : text;
+    this.result = clip(
+      this.state !== "completed" && this.result ? `${summary}\n\n${this.result}` : summary,
+      MAX_RESULT_CHARS,
+    );
     this.log(
       this.state === "completed" ? "assistant" : this.state === "error" ? "error" : "notice",
       this.result,
@@ -85,6 +93,10 @@ export class AgentRegistry {
   start(task: Task, execute: (run: AgentRun) => Promise<string>, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (this.closed) throw new Error(t("nativeAgents.missing"));
+    const maxTurns = task.max_turns ?? DEFAULT_TURNS;
+    if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > MAX_TURNS)
+      throw new Error(t("nativeAgents.invalidTurns", { limit: MAX_TURNS }));
+    task = { ...task, subagent_type: task.subagent_type ?? "general-purpose", max_turns: maxTurns };
     const items = [...this.runs.values()];
     if (items.filter((item) => item.state === "running").length >= MAX_ACTIVE)
       throw new Error(t("nativeAgents.busy", { limit: MAX_ACTIVE }));

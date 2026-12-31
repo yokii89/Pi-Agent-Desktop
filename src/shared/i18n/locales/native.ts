@@ -161,6 +161,10 @@ export const nativeMessages = defineMessages({
     "zh-CN": "已达到 {limit} 轮上限",
     "en-US": "Reached the limit of {limit} turns",
   },
+  "nativeAgents.invalidTurns": {
+    "zh-CN": "子代理轮数必须是 1 到 {limit} 之间的整数",
+    "en-US": "Subagent turn limit must be an integer between 1 and {limit}",
+  },
   "nativeAgents.error": {
     "zh-CN": "子代理未完成任务",
     "en-US": "Subagent failed to complete the task",

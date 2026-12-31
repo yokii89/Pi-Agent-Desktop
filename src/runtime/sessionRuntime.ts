@@ -16,6 +16,41 @@ import { SessionTaskScope } from "./taskServices/scope";
 
 type Send = (output: AgentOutput) => void;
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function cleanupRuntime(operations: (() => unknown)[]): Promise<void> {
+  const errors: unknown[] = [];
+  for (const operation of operations) {
+    try {
+      await operation();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(
+      errors,
+      `Runtime cleanup failed: ${errors.map(errorMessage).join("; ")}`,
+    );
+}
+
+async function rethrowAfterCleanup(error: unknown, cleanup: () => Promise<void>): Promise<never> {
+  try {
+    await cleanup();
+  } catch (cleanupError) {
+    // Keep the startup failure visible when releasing partially opened services also fails.
+    throw new AggregateError(
+      [error, cleanupError],
+      `${errorMessage(error)}; cleanup failed: ${errorMessage(cleanupError)}`,
+      { cause: error },
+    );
+  }
+  throw error;
+}
+
 export interface AgentRuntime {
   run(command: AgentCommand, accepted: (result: unknown) => void): Promise<unknown>;
   dispose(): Promise<void>;
@@ -113,13 +148,20 @@ export async function openRuntime(
   const agentDir = sdk.getAgentDir();
   sdk.initTheme(undefined, false);
   if (target.kind === "models") {
-    const { modelRuntime } = await loadServices(sdk, cwd, agentDir, send, target);
+    const { modelRuntime, settingsManager } = await loadServices(sdk, cwd, agentDir, send, target);
+    let disposing: Promise<void> | undefined;
     return {
       async run(command) {
         if (command.op !== "models") throw new Error("Not a session");
         return modelList(modelRuntime);
       },
-      dispose: () => modelRuntime.settleCredentialWrites(),
+      dispose() {
+        disposing ??= cleanupRuntime([
+          () => modelRuntime.settleCredentialWrites(),
+          () => settingsManager.flush(),
+        ]);
+        return disposing;
+      },
     };
   }
 
@@ -127,6 +169,7 @@ export async function openRuntime(
   // 设置 Worker 没有会话消息流或用户应答入口，View 走原有的 worker 角色旁路。
   if (isWorker) ui.close();
   const tasks = isWorker ? undefined : new SessionTaskScope();
+  let openingServices: AgentSessionServices | undefined;
   const create: CreateAgentSessionRuntimeFactory = async ({
     cwd,
     agentDir,
@@ -134,6 +177,7 @@ export async function openRuntime(
     sessionStartEvent,
   }) => {
     const services = await loadServices(sdk, cwd, agentDir, send, target, tasks);
+    openingServices = services;
     const result = await sdk.createAgentSessionFromServices({
       services,
       noTools: isWorker ? "all" : undefined,
@@ -148,10 +192,15 @@ export async function openRuntime(
       agentDir,
       sessionManager: openHistory(sdk, cwd, target),
     })
-    .catch(async (error: unknown) => {
-      await tasks?.close();
-      throw error;
-    });
+    .catch((error: unknown) =>
+      rethrowAfterCleanup(error, () =>
+        cleanupRuntime([
+          () => tasks?.close(),
+          () => openingServices?.modelRuntime.settleCredentialWrites(),
+          () => openingServices?.settingsManager.flush(),
+        ]),
+      ),
+    );
   const { session } = runtime;
   if (runtime.modelFallbackMessage)
     send({ kind: "warning", message: runtime.modelFallbackMessage });
@@ -160,23 +209,14 @@ export async function openRuntime(
   });
   let disposing: Promise<void> | undefined;
   const dispose = () => {
-    disposing ??= (async () => {
-      unsubscribe();
-      // 除了 abort，还要发 session_shutdown，等待 MCP 及模型凭据写入完成。
-      try {
-        await session.abort();
-      } finally {
-        try {
-          await tasks?.close();
-        } finally {
-          try {
-            await runtime.dispose();
-          } finally {
-            await runtime.services.settingsManager.flush();
-          }
-        }
-      }
-    })();
+    // Keep SDK services alive until child work and accepted file writes have drained.
+    disposing ??= cleanupRuntime([
+      unsubscribe,
+      () => session.abort(),
+      () => tasks?.close(),
+      () => runtime.dispose(),
+      () => runtime.services.settingsManager.flush(),
+    ]);
     return disposing;
   };
   try {
@@ -197,15 +237,14 @@ export async function openRuntime(
         send({ kind: "extensionError", detail: { extensionPath, event, error } }),
     });
   } catch (error) {
-    await dispose();
-    throw error;
+    return rethrowAfterCleanup(error, dispose);
   }
   return {
     async run(command, accepted) {
       if (isWorker && command.op !== "state") throw new Error("Not a user session");
       if (command.op === "telegram")
         return (await import("./native/telegram/sessionPort.js")).receiveTelegram(command);
-      return runCommand(session, command, accepted);
+      return runCommand(session, command, accepted, tasks);
     },
     dispose,
   };

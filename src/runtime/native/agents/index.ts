@@ -18,12 +18,14 @@ function info(run: AgentRun) {
     description: run.task.description,
     subagentType: run.task.subagent_type,
     turns: run.turns,
+    maxTurns: run.task.max_turns,
   };
 }
 function output(run: AgentRun) {
   return {
     content: [{ type: "text" as const, text: `${run.id} · ${run.state}\n${run.result}` }],
     details: info(run),
+    isError: run.state === "error" || run.state === "stopped",
   };
 }
 

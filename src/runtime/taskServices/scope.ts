@@ -1,4 +1,6 @@
 export interface SessionTaskService {
+  /** In-process work that prevents the owning session from being treated as idle. */
+  readonly activeCount?: number;
   close(): void | Promise<void>;
 }
 
@@ -6,6 +8,13 @@ export interface SessionTaskService {
 export class SessionTaskScope {
   private readonly services = new Map<string, SessionTaskService>();
   private closing?: Promise<void>;
+
+  get activeCount(): number {
+    return [...this.services.values()].reduce(
+      (count, service) => count + (service.activeCount ?? 0),
+      0,
+    );
+  }
 
   get<T extends SessionTaskService>(key: string, create: () => T): T {
     if (this.closing) throw new Error("Session task services closed");

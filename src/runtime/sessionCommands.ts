@@ -2,6 +2,7 @@ import type { AgentSession, ModelRuntime } from "@earendil-works/pi-coding-agent
 import type { AgentCommand } from "../shared/agent/protocol";
 import { isThinkingLevelId } from "../shared/ipc";
 import { nativePlanPath } from "../shared/nativePlan";
+import type { SessionTaskScope } from "./taskServices/scope";
 
 type Model = NonNullable<AgentSession["model"]>;
 
@@ -28,7 +29,7 @@ export function modelList(runtime: ModelRuntime) {
   return { models: runtime.getAvailableSnapshot().map(modelInfo) };
 }
 
-function state(session: AgentSession) {
+function state(session: AgentSession, tasks?: SessionTaskScope) {
   return {
     model: session.model && modelInfo(session.model),
     thinkingLevel: session.thinkingLevel,
@@ -43,6 +44,7 @@ function state(session: AgentSession) {
     autoCompactionEnabled: session.autoCompactionEnabled,
     messageCount: session.messages.length,
     pendingMessageCount: session.pendingMessageCount,
+    activeTaskCount: tasks?.activeCount ?? 0,
   };
 }
 
@@ -93,10 +95,11 @@ export async function runCommand(
   session: AgentSession,
   command: AgentCommand,
   accepted: (result: unknown) => void,
+  tasks?: SessionTaskScope,
 ): Promise<unknown> {
   switch (command.op) {
     case "state":
-      return state(session);
+      return state(session, tasks);
     case "models":
       return modelList(session.modelRuntime);
     case "messages":

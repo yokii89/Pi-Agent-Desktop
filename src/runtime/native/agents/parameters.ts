@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { MAX_TURNS } from "../../taskServices/agents/registry";
+import { DEFAULT_TURNS, MAX_TURNS } from "../../taskServices/agents/registry";
 
 const text = Type.String({ minLength: 1 });
 export const agentTaskParameters = Type.Object({
@@ -10,5 +10,12 @@ export const agentTaskParameters = Type.Object({
   ),
   name: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   run_in_background: Type.Optional(Type.Boolean()),
-  max_turns: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_TURNS })),
+  max_turns: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      maximum: MAX_TURNS,
+      default: DEFAULT_TURNS,
+      description: `Maximum assistant turns, including tool-use turns. Defaults to ${DEFAULT_TURNS}.`,
+    }),
+  ),
 });

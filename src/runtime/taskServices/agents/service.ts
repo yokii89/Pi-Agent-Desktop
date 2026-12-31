@@ -30,6 +30,10 @@ export class AgentTaskService {
   );
   constructor(private readonly sdk: PiSdk) {}
 
+  get activeCount(): number {
+    return [...this.registry.runs.values()].filter((run) => run.state === "running").length;
+  }
+
   attach(observer: TaskObserver) {
     if (this.closed) throw new Error("Agent task service closed");
     this.observer = observer;

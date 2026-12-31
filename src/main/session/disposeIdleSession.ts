@@ -38,6 +38,7 @@ export async function disposeIdleSession(sessionId: SessionId): Promise<SessionD
     value.isStreaming !== false ||
     value.isCompacting !== false ||
     value.pendingMessageCount !== 0 ||
+    (value.activeTaskCount !== undefined && value.activeTaskCount !== 0) ||
     value.isRetrying === true
   ) {
     return "busy";

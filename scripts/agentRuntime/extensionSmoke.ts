@@ -29,6 +29,7 @@ let pending: Call | undefined;
 let childCalls = 0;
 let parentReceivedResult = false;
 let requests = 0;
+let releaseBackground: (() => void) | undefined;
 const server = http.createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
@@ -53,7 +54,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   const id = `test-${++requests}`;
-  const call = pending;
+  let call = pending;
   pending = undefined;
   const { messages } = JSON.parse(body);
   if (!Array.isArray(messages)) {
@@ -66,6 +67,25 @@ const server = http.createServer(async (req, res) => {
   if (child) childCalls++;
   if (messages.at(-1).role === "tool" && JSON.stringify(messages.at(-1)).includes("child-reply"))
     parentReceivedResult = true;
+  const childTask = messages.findLast(
+    (message) => message.role === "user" && JSON.stringify(message).includes("child-task"),
+  );
+  if (childTask && JSON.stringify(childTask).includes("child-task-background")) {
+    await new Promise<void>((resolve) => {
+      releaseBackground = resolve;
+    });
+  }
+  if (childTask && JSON.stringify(childTask).includes("child-task-failure")) {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        error: { message: "fixture child failure", type: "invalid_request_error" },
+      }),
+    );
+    return;
+  }
+  const budgetTask = childTask && JSON.stringify(childTask).includes("child-task-budget");
+  if (budgetTask) call = { name: "ls", args: { path: "." } };
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   const emit = (delta: object, finish_reason: string | null = null) => {
     const chunk = {
@@ -78,6 +98,7 @@ const server = http.createServer(async (req, res) => {
   };
   emit({ role: "assistant" });
   if (call) {
+    if (budgetTask) emit({ content: "child-partial-findings" });
     emit({
       tool_calls: [
         {
@@ -450,6 +471,93 @@ async function run() {
       ],
     });
     assert.equal(childCalls, 3, JSON.stringify(parallel.result));
+    const defaultAgent = await turn("Agent", {
+      prompt: "child-task-default",
+      description: "default turn limit",
+    });
+    assert.equal((defaultAgent.result as { details: { maxTurns: number } }).details.maxTurns, 100);
+    const failedAgent = await turn(
+      "Agent",
+      {
+        prompt: "child-task-failure",
+        description: "provider failure",
+      },
+      true,
+    );
+    assert(JSON.stringify(failedAgent.result).includes("fixture child failure"));
+    const mixed = await turn(
+      "SubagentWorkflow",
+      {
+        tasks: [
+          { prompt: "child-task-success", description: "success" },
+          { prompt: "child-task-failure", description: "failure" },
+        ],
+      },
+      true,
+    );
+    const mixedDetails = (
+      mixed.result as { details: { results: { status: string; id: string }[] } }
+    ).details;
+    assert.deepEqual(
+      mixedDetails.results.map((result) => result.status),
+      ["completed", "error"],
+    );
+    assert(mixedDetails.results.every((result) => typeof result.id === "string"));
+    const budgetAgent = await turn(
+      "Agent",
+      {
+        prompt: "child-task-budget",
+        description: "bounded continuation",
+        max_turns: 2,
+      },
+      true,
+    );
+    const budgetDetails = (budgetAgent.result as { details: { turns: number; status: string } })
+      .details;
+    assert.equal(budgetDetails.turns, 2);
+    assert.equal(budgetDetails.status, "error");
+    assert(JSON.stringify(budgetAgent.result).includes("child-partial-findings"));
+    const backgroundAgent = await turn("Agent", {
+      prompt: "child-task-background",
+      description: "background occupancy",
+      run_in_background: true,
+    });
+    await wait("background request", () => !!releaseBackground);
+    const settledBefore = stream.filter((event) => event.type === "agent_settled").length;
+    try {
+      const state = (await api.fetchSessionState(id)) as {
+        activeTaskCount: number;
+        isStreaming: boolean;
+      };
+      assert.equal(state.isStreaming, false);
+      assert.equal(state.activeTaskCount, 1);
+      const {
+        disposeIdleSession,
+      }: typeof import("../../src/main/session/disposeIdleSession") = require(
+        main("session/disposeIdleSession"),
+      );
+      assert.equal(await disposeIdleSession(id), "busy");
+    } finally {
+      releaseBackground?.();
+      releaseBackground = undefined;
+    }
+    await wait(
+      "background completion follow-up",
+      () => stream.filter((event) => event.type === "agent_settled").length > settledBefore,
+    );
+    assert.equal(
+      ((await api.fetchSessionState(id)) as { activeTaskCount: number }).activeTaskCount,
+      0,
+    );
+    const backgroundId = (backgroundAgent.result as { details: { id: string } }).details.id;
+    const backgroundResult = await turn("get_subagent_result", { agent_id: backgroundId });
+    assert.equal(
+      (backgroundResult.result as { details: { status: string } }).details.status,
+      "completed",
+    );
+    console.log(
+      "Native agents: default 100 turns, provider errors, partial workflow, turn limit and background idle protection: OK",
+    );
     await wait("initial Bash workspace", () => !!opened("bash-workspace"));
     const previousBash = opened("bash-workspace");
     assert(previousBash);
