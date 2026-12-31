@@ -126,7 +126,7 @@ export async function openRuntime(
   const isWorker = target.kind === "worker";
   // 设置 Worker 没有会话消息流或用户应答入口，View 走原有的 worker 角色旁路。
   if (isWorker) ui.close();
-  const tasks = new SessionTaskScope();
+  const tasks = isWorker ? undefined : new SessionTaskScope();
   const create: CreateAgentSessionRuntimeFactory = async ({
     cwd,
     agentDir,
@@ -149,7 +149,7 @@ export async function openRuntime(
       sessionManager: openHistory(sdk, cwd, target),
     })
     .catch(async (error: unknown) => {
-      await tasks.close();
+      await tasks?.close();
       throw error;
     });
   const { session } = runtime;
@@ -158,22 +158,26 @@ export async function openRuntime(
   const unsubscribe = session.subscribe((event) => {
     if (!isWorker && SESSION_EVENT_TYPES.has(event.type)) send({ kind: "event", event });
   });
-  const dispose = async () => {
-    unsubscribe();
-    // 除了 abort，还要发 session_shutdown，等待 MCP 及模型凭据写入完成。
-    try {
-      await session.abort();
-    } finally {
+  let disposing: Promise<void> | undefined;
+  const dispose = () => {
+    disposing ??= (async () => {
+      unsubscribe();
+      // 除了 abort，还要发 session_shutdown，等待 MCP 及模型凭据写入完成。
       try {
-        await tasks.close();
+        await session.abort();
       } finally {
         try {
-          await runtime.dispose();
+          await tasks?.close();
         } finally {
-          await runtime.services.settingsManager.flush();
+          try {
+            await runtime.dispose();
+          } finally {
+            await runtime.services.settingsManager.flush();
+          }
         }
       }
-    }
+    })();
+    return disposing;
   };
   try {
     await session.bindExtensions({

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { PiApiKeyProviderOption, PiGatewayApiType } from "../../shared/ipc";
+import { newApiApplicationService } from "../extension/newapi/applicationService";
 import { getPiAgentDir } from "./piInfo";
 
 /**
@@ -108,11 +109,10 @@ export function writeAuth(next: Record<string, unknown>): void {
  * 不主动删除就会一直返回旧分组的模型列表。
  */
 export function invalidateGatewayModelCache(): void {
-  try {
-    fs.unlinkSync(path.join(getPiAgentDir(), "newapi-models.json"));
-  } catch {
-    // 文件不存在时忽略
-  }
+  // Share ordering and invalidate in-flight discovery, even when the SDK adapter is disabled.
+  void newApiApplicationService()
+    .run({ op: "clearCache" })
+    .catch(() => {});
 }
 
 export function maskSecret(value: string): string {

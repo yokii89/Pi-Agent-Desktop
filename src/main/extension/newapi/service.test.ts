@@ -121,3 +121,43 @@ it("shares the catalog cache across callers and never reuses another account's m
   await service.run({ op: "catalog" });
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
+
+it.each(["success", "failure"])(
+  "keeps a late %s from restoring an invalidated catalog or replacing the new catalog",
+  async (outcome) => {
+    const { service } = await setup({
+      NEWAPI_BASE_URL: "https://gateway.test",
+      NEWAPI_API_KEY: "same-key",
+    });
+    let finish!: (response: Response) => void;
+    let fail!: (reason: Error) => void;
+    const fetcher = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve, reject) => {
+            finish = resolve;
+            fail = reject;
+          }),
+      )
+      .mockResolvedValue(new Response(JSON.stringify({ data: [{ id: "new-group-model" }] })));
+    vi.stubGlobal("fetch", fetcher);
+    const old = service.run({ op: "catalog" });
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    await service.run({ op: "clearCache" });
+    expect(await service.run({ op: "cache" })).toBeUndefined();
+    expect(await service.run({ op: "catalog" })).toMatchObject({
+      models: [{ id: "new-group-model" }],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    if (outcome === "success")
+      finish(new Response(JSON.stringify({ data: [{ id: "old-group-model" }] })));
+    else fail(new Error("old request failed"));
+    await old;
+    expect(await service.run({ op: "cache" })).toMatchObject({
+      models: [{ id: "new-group-model" }],
+    });
+    await service.run({ op: "catalog" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  },
+);

@@ -363,13 +363,20 @@ export function createNewApiService(agentDir: string, env: NodeJS.ProcessEnv = p
     };
   }
 
-  function writeCache(cache: CacheFile) {
-    const write = writes.then(() => writeCacheFile(cache));
+  function writeCache(cache: CacheFile, version = cacheVersion) {
+    const write = writes.then(() => {
+      if (version === cacheVersion) return writeCacheFile(cache);
+    });
     writes = write.catch(() => {});
     return write;
   }
-  function discover(baseUrl: string, apiKey: string, timeoutMs?: number) {
-    const key = JSON.stringify([normalizeBaseUrl(baseUrl), fingerprint(apiKey), timeoutMs]);
+  function discover(baseUrl: string, apiKey: string, timeoutMs?: number, version = cacheVersion) {
+    const key = JSON.stringify([
+      version,
+      normalizeBaseUrl(baseUrl),
+      fingerprint(apiKey),
+      timeoutMs,
+    ]);
     let pending = discoveries.get(key);
     if (!pending) {
       pending = discoverModels(baseUrl, apiKey, { timeoutMs }).finally(() =>
@@ -379,10 +386,14 @@ export function createNewApiService(agentDir: string, env: NodeJS.ProcessEnv = p
     }
     return pending;
   }
-  async function catalog(resolved: ResolvedNewApiCredentials): Promise<NewApiCatalog> {
+  async function catalog(
+    resolved: ResolvedNewApiCredentials,
+    version: number,
+  ): Promise<NewApiCatalog> {
     await writes;
     const candidate = await readCache();
     const cache =
+      version === cacheVersion &&
       candidate &&
       resolved.baseUrl &&
       resolved.apiKey &&
@@ -410,26 +421,34 @@ export function createNewApiService(agentDir: string, env: NodeJS.ProcessEnv = p
       };
     if (!resolved.baseUrl || !resolved.apiKey) return result;
     try {
-      const models = preferred(await discover(resolved.baseUrl, resolved.apiKey));
-      await writeCache({
-        baseUrl: normalizeBaseUrl(resolved.baseUrl),
-        apiKeyFingerprint: fingerprint(resolved.apiKey),
-        fetchedAt: Date.now(),
-        models,
-      });
+      const models = preferred(
+        await discover(resolved.baseUrl, resolved.apiKey, undefined, version),
+      );
+      await writeCache(
+        {
+          baseUrl: normalizeBaseUrl(resolved.baseUrl),
+          apiKeyFingerprint: fingerprint(resolved.apiKey),
+          fetchedAt: Date.now(),
+          models,
+        },
+        version,
+      );
       return { ...result, models };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const models = cache?.models ?? [];
       try {
-        await writeCache({
-          baseUrl: normalizeBaseUrl(resolved.baseUrl),
-          apiKeyFingerprint: fingerprint(resolved.apiKey),
-          fetchedAt: Date.now(),
-          models,
-          failure: true,
-          error: message,
-        });
+        await writeCache(
+          {
+            baseUrl: normalizeBaseUrl(resolved.baseUrl),
+            apiKeyFingerprint: fingerprint(resolved.apiKey),
+            fetchedAt: Date.now(),
+            models,
+            failure: true,
+            error: message,
+          },
+          version,
+        );
       } catch {
         /* Discovery errors remain visible when cache storage is unavailable. */
       }
@@ -437,6 +456,7 @@ export function createNewApiService(agentDir: string, env: NodeJS.ProcessEnv = p
     }
   }
   let writes = Promise.resolve();
+  let cacheVersion = 0;
   const discoveries = new Map<string, Promise<ModelDef[]>>();
   const catalogs = new Map<string, Promise<NewApiCatalog>>();
   return {
@@ -450,11 +470,12 @@ export function createNewApiService(agentDir: string, env: NodeJS.ProcessEnv = p
           await writes;
           return readCache();
         case "catalog": {
+          const version = cacheVersion;
           const resolved = await resolveCredentials();
-          const key = fingerprint(JSON.stringify(resolved));
+          const key = `${version}:${fingerprint(JSON.stringify(resolved))}`;
           let pending = catalogs.get(key);
           if (!pending) {
-            pending = catalog(resolved).finally(() => catalogs.delete(key));
+            pending = catalog(resolved, version).finally(() => catalogs.delete(key));
             catalogs.set(key, pending);
           }
           return pending;
@@ -463,6 +484,10 @@ export function createNewApiService(agentDir: string, env: NodeJS.ProcessEnv = p
           await writeCache(request.cache);
           return null;
         case "clearCache": {
+          // Calls after invalidation must neither join old discovery nor restore its cache.
+          cacheVersion++;
+          discoveries.clear();
+          catalogs.clear();
           const write = writes.then(async () => {
             try {
               await unlink(getCachePath());

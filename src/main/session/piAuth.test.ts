@@ -2,7 +2,8 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mergePreferredModelAuth } from "./piAuth";
+import { newApiApplicationService } from "../extension/newapi/applicationService";
+import { invalidateGatewayModelCache, mergePreferredModelAuth } from "./piAuth";
 
 /** 芯片选模型要并入 auth.json：只许改 preferredModel，凭据字段一个字节都不能动。 */
 
@@ -73,4 +74,20 @@ describe("mergePreferredModelAuth", () => {
       newapi: { type: "oauth", access: "sk-1", preferredModel: "a" },
     });
   });
+});
+
+it("orders host cache invalidation after application service writes", async () => {
+  const service = newApiApplicationService();
+  const saving = service.run({
+    op: "saveCache",
+    cache: {
+      baseUrl: "https://gateway.test",
+      apiKeyFingerprint: "fixture",
+      fetchedAt: 1,
+      models: [],
+    },
+  });
+  invalidateGatewayModelCache();
+  await saving;
+  expect(await service.run({ op: "cache" })).toBeUndefined();
 });

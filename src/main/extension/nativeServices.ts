@@ -15,7 +15,7 @@ import { subscribeProjectCatalog } from "../settings/projectCatalogEvents";
 import { getSettings, subscribeNativeCatalogSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import { listLocalResourceDirs } from "./localResources";
-import { callNewApiApplicationService } from "./newapi/applicationService";
+import { newApiApplicationService } from "./newapi/applicationService";
 import { SkillService } from "./skills/service";
 import { telegramService } from "./telegramService";
 
@@ -39,7 +39,13 @@ function manager() {
 }
 export async function sessionServiceCall(id: SessionId, child: object, call: NativeServiceCall) {
   if (getSessionProcessToken(id) !== child) throw new Error("Session ended");
-  if (call.service === "newapi") return callNewApiApplicationService(call.request);
+  if (call.service === "newapi") {
+    if (!getSettings().nativeFeatures.newapi) throw new Error("NewAPI disabled");
+    return {
+      service: "newapi" as const,
+      value: await newApiApplicationService().run(call.request),
+    };
+  }
   if (call.service === "skills") return manager().run(call.request, call.loaded);
   if (call.service !== "telegram") throw new Error("Unknown service");
   await telegramService.session(id, child, call.action, call.profile);
