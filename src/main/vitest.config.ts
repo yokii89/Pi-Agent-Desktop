@@ -19,6 +19,7 @@ export default defineConfig({
       "notification/**/*.test.ts",
       "browser/**/*.test.ts",
       "clipboard/**/*.test.ts",
+      "agent/**/*.test.ts",
       "session/**/*.test.ts",
       "terminal/**/*.test.ts",
       "proc/**/*.test.ts",

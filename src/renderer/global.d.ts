@@ -82,7 +82,6 @@ import type {
   McpConfigSnapshot,
   McpMarketSearchRequest,
   McpMarketSearchResult,
-  McpPiSupport,
   McpProbeRequest,
   McpProbeResult,
   McpReloadResult,
@@ -233,7 +232,7 @@ export interface PideskGlobalApi {
     pick(defaultPath?: string | null): Promise<IpcResult<string | null>>;
   };
   pi: {
-    info(path?: string | null, options?: { refresh?: boolean }): Promise<IpcResult<PiInfo>>;
+    info(): Promise<IpcResult<PiInfo>>;
     cache: {
       get(): Promise<IpcResult<PiCacheSettings>>;
       set(change: PiCacheChange): Promise<IpcResult<PiCacheSettings>>;
@@ -267,18 +266,16 @@ export interface PideskGlobalApi {
   mcp: {
     /** 读取用户级 mcp.json 快照（~/.pi/agent/mcp.json）。 */
     list(): Promise<IpcResult<McpConfigSnapshot>>;
-    /** 探测真实连接状态（`pi mcp list --json`，连接所有 server，可能较慢）；cwd 供读取项目级配置。 */
+    /** 探测真实连接状态（连接所有已启用的 server，可能较慢）；cwd 供读取项目级配置。 */
     probe(req?: McpProbeRequest): Promise<IpcResult<McpProbeResult>>;
     /** 新增 / 更新一条用户级 server（previousName 存在且与 name 不同 = 重命名）。 */
     save(req: McpSaveServerRequest): Promise<IpcResult<null>>;
     /** 删除一条用户级 server。 */
     remove(name: string): Promise<IpcResult<null>>;
-    /** 经活跃会话 RPC 执行 /mcp login|logout|reconnect。 */
+    /** 经活跃会话执行 /mcp login|logout|reconnect。 */
     sessionCommand(req: McpSessionCommandRequest): Promise<IpcResult<{ sessionId: SessionId }>>;
-    /** 重载活跃会话（switch_session 切回同一会话文件，保留对话）。 */
+    /** 重载活跃会话（原位，保留对话）。 */
     reloadSessions(sessionIds?: SessionId[]): Promise<IpcResult<McpReloadResult>>;
-    /** 读取 pi 版本与内置 MCP 支持状态（旧版 pi 优雅降级）。 */
-    getPiSupport(): Promise<IpcResult<McpPiSupport>>;
     /** MCP 市场搜索：空 query 走内置精选清单，非空走官方注册表（docs/design/41）。 */
     marketSearch(req: McpMarketSearchRequest): Promise<IpcResult<McpMarketSearchResult>>;
   };
@@ -291,7 +288,7 @@ export interface PideskGlobalApi {
   session: {
     start(req: SessionStartRequest): Promise<IpcResult<SessionId>>;
     prompt(req: SessionPromptRequest): Promise<IpcResult<PromptDisposition>>;
-    /** 清空插话 / 稍后队列并取回文本（RPC clear_queue）。 */
+    /** 清空插话 / 稍后队列并取回文本。 */
     clearQueue(sessionId: SessionId): Promise<IpcResult<PiQueuedMessages>>;
     /** 手动压缩指定存活且空闲的会话。 */
     compact(sessionId: SessionId): Promise<IpcResult<null>>;
@@ -325,12 +322,12 @@ export interface PideskGlobalApi {
     setModel(req: SessionSetModelRequest): Promise<IpcResult<PiModelOption>>;
     getModels(req?: SessionGetModelsRequest): Promise<IpcResult<PiModelOption[]>>;
     setDefaultModel(req: { provider: string; modelId: string }): Promise<IpcResult<null>>;
-    /** 读取会话用量统计（RPC get_session_stats，上下文占用）。 */
+    /** 读取会话用量统计（上下文占用）。 */
     getStats(sessionId: SessionId): Promise<IpcResult<PiSessionStats>>;
     onOutput(callback: (message: SessionPushMessage) => void): () => void;
   };
   sessionUi: {
-    /** 订阅扩展 UI 子协议推送（pi extension_ui_request）。 */
+    /** 订阅扩展 UI 子协议推送（SDK 扩展对话框）。 */
     onOutput(callback: (message: SessionUiPush) => void): () => void;
     /** 作答扩展对话框。 */
     respond(req: SessionUiRespondRequest): Promise<IpcResult<SessionUiRespondResult>>;

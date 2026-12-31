@@ -74,6 +74,11 @@ jobs:
       - name: 打包（NSIS 安装包）
         run: pnpm dist
 
+      # 使用刚生成的 EXE 和 asar；不依赖开发用 Electron 二进制、外部 pi 或真实账号。
+      - name: 回归内置 Pi SDK（离线）
+        timeout-minutes: 5
+        run: node scripts/agentRuntime/check.ts --packaged
+
       - name: 回归卸载范围选择（无安装副作用）
         run: pnpm check:installer-scope
 

@@ -3,6 +3,8 @@ allowBuilds:
   electron-winstaller: true
   esbuild: true
   node-pty: true
+  # 仅检查上游声明的版本范围，不生成任何运行时代码。
+  protobufjs: false
 # @lobehub/icons 只深引 Mono/Color 单图标组件，不需要 @lobehub/ui / lucide-react 这两个重量级 peer；
 # 标记为 optional，避免重新生成 lock 时把 200+ 个 peer 依赖一起拉进来。
 packageExtensions:

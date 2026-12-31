@@ -3,14 +3,21 @@
  * 主进程多 pi 并行的 Map 状态与 start 判定集中在此，便于单测。
  * 运行时 SessionId ≠ SessionSummary.id（JSONL 头部 id）。
  */
+import path from "node:path";
 import type { SessionId } from "../../shared/ipc";
+
+/** 启动、恢复与退出必须认同一份 JSONL；保留原路径供 SDK 读写。 */
+export function sessionFileKey(file: string): string {
+  const resolved = path.resolve(file);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
 
 export interface SessionInstanceSnapshot {
   id: SessionId;
   sessionFile: string | null;
   /** 子进程是否仍存活（已 spawn 且未 exit/dispose）。 */
   childAlive: boolean;
-  /** stdin 已 end、尚未 exit：禁止同 file 双写。 */
+  /** 已请求停止、尚未 exit：禁止同 file 双写。 */
   shuttingDown: boolean;
 }
 
@@ -59,7 +66,7 @@ export class SessionRegistry {
 
   /** 仅返回子进程存活且未 shuttingDown 的实例。 */
   findByFile(sessionFile: string): SessionInstanceSnapshot | null {
-    const id = this.#fileToSessionId.get(sessionFile);
+    const id = this.sessionIdForFile(sessionFile);
     if (!id) return null;
     const inst = this.#sessions.get(id);
     if (!inst?.childAlive || inst.shuttingDown) return null;
@@ -68,13 +75,21 @@ export class SessionRegistry {
 
   /** 反查：该 sessionFile 当前映射到的 SessionId（不论是否存活）。 */
   sessionIdForFile(sessionFile: string): SessionId | null {
-    return this.#fileToSessionId.get(sessionFile) ?? null;
+    return this.#fileToSessionId.get(sessionFileKey(sessionFile)) ?? null;
   }
 
   upsert(snapshot: SessionInstanceSnapshot): void {
+    const previous = this.#sessions.get(snapshot.id)?.sessionFile;
+    if (
+      previous &&
+      previous !== snapshot.sessionFile &&
+      this.sessionIdForFile(previous) === snapshot.id
+    ) {
+      this.#fileToSessionId.delete(sessionFileKey(previous));
+    }
     this.#sessions.set(snapshot.id, snapshot);
     if (snapshot.sessionFile) {
-      this.#fileToSessionId.set(snapshot.sessionFile, snapshot.id);
+      this.#fileToSessionId.set(sessionFileKey(snapshot.sessionFile), snapshot.id);
     }
   }
 
@@ -84,29 +99,15 @@ export class SessionRegistry {
   ): void {
     const current = this.#sessions.get(id);
     if (!current) return;
-    const next: SessionInstanceSnapshot = { ...current, ...patch };
-    // file 变更：清旧索引再写新
-    if (
-      patch.sessionFile !== undefined &&
-      current.sessionFile &&
-      current.sessionFile !== next.sessionFile
-    ) {
-      if (this.#fileToSessionId.get(current.sessionFile) === id) {
-        this.#fileToSessionId.delete(current.sessionFile);
-      }
-    }
-    this.#sessions.set(id, next);
-    if (next.sessionFile) {
-      this.#fileToSessionId.set(next.sessionFile, id);
-    }
+    this.upsert({ ...current, ...patch });
   }
 
   /** exit / dispose：移除实例并清理 file 索引。 */
   remove(id: SessionId): void {
     const inst = this.#sessions.get(id);
     this.#sessions.delete(id);
-    if (inst?.sessionFile && this.#fileToSessionId.get(inst.sessionFile) === id) {
-      this.#fileToSessionId.delete(inst.sessionFile);
+    if (inst?.sessionFile && this.sessionIdForFile(inst.sessionFile) === id) {
+      this.#fileToSessionId.delete(sessionFileKey(inst.sessionFile));
     }
   }
 
@@ -132,7 +133,7 @@ export class SessionRegistry {
     const { sessionId, sessionFile } = req;
 
     if (sessionFile) {
-      const existingId = this.#fileToSessionId.get(sessionFile);
+      const existingId = this.sessionIdForFile(sessionFile);
       if (existingId) {
         const inst = this.#sessions.get(existingId);
         if (inst?.childAlive && !inst.shuttingDown) {
@@ -168,16 +169,17 @@ export class SessionRegistry {
 
   /** 同 file 在途 start：第二次调用返回既有 Promise，保证只 spawn 一次。 */
   beginFileStart(sessionFile: string, task: () => Promise<SessionId>): Promise<SessionId> {
-    const inflight = this.#fileStarts.get(sessionFile);
+    const key = sessionFileKey(sessionFile);
+    const inflight = this.#fileStarts.get(key);
     if (inflight) return inflight;
     const promise = task().finally(() => {
-      this.#fileStarts.delete(sessionFile);
+      this.#fileStarts.delete(key);
     });
-    this.#fileStarts.set(sessionFile, promise);
+    this.#fileStarts.set(key, promise);
     return promise;
   }
 
   fileStartInflight(sessionFile: string): Promise<SessionId> | null {
-    return this.#fileStarts.get(sessionFile) ?? null;
+    return this.#fileStarts.get(sessionFileKey(sessionFile)) ?? null;
   }
 }

@@ -29,7 +29,7 @@ PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户�
 | 改动范围 | 生效方式 | 是否需要重启 |
 |---------|---------|------------|
 | `src/renderer/**` | Vite dev server 原生 HMR | 否（热替换模块） |
-| `src/main/**`、`src/preload/**`、`src/shared/**` | tsc 增量编译 → 重启 Electron | 是（自动） |
+| `src/main/**`、`src/runtime/**`、`src/preload/**`、`src/shared/**` | tsc 增量编译 → 重启 Electron | 是（自动） |
 
 - **dev/prod 分流靠环境变量**：`scripts/dev.mjs` 注入 `PIDESK_DEV_SERVER_URL`，`createMainWindow` 有值时 `loadURL` 并打开 detached DevTools，无值时 `loadFile(dist/renderer/index.html)`。用环境变量而不是 `app.isPackaged`，是为了让 `pnpm start`（本地跑构建产物）仍走 `loadFile`。**生产、打包行为不受影响。**
 - **开发配置与安装版隔离**：未打包实例在加载其他应用模块前由 `src/main/appProfile.ts` 将 `userData` 改为默认目录加 `-development`，避免与运行中的安装版争抢单实例锁或互写配置；`pnpm dev` 与 `pnpm start` 共用该开发目录。显式传入 `--user-data-dir` 时保留指定目录，安装版路径不变。
@@ -66,11 +66,13 @@ PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户�
 | 样式 | CSS / CSS Modules | 暂不引入 Tailwind 等框架，如需变更先在本文件登记 |
 | 代码质量 | Biome | 格式化 + Lint 一体，配置沿用 pi 仓库的 `biome.json`，禁止再引入 ESLint/Prettier |
 | 测试 | vitest | 仅用于 `packages/view-sdk` 与可纯测的主进程协议逻辑（如 `viewHostProtocol`）；不引入渲染层测试框架 |
-| pi 会话集成 | pi `--mode rpc`（JSONL over stdio） | 中央会话区唯一方案：主进程以子进程驱动 pi RPC，渲染层**完全自研 UI**（见下文"中央会话区规范"）；禁止内嵌 pi TUI |
+| pi 会话集成 | 内置官方 Pi SDK + Electron `utilityProcess` | 每个会话独立 Runtime，不启动外部 Pi CLI。渲染层**完全自研 UI**，禁止内嵌 pi TUI |
 | 独立终端 | node-pty + @xterm/xterm | 用于中央工作区底部面板和右侧栏，两处共享实例、页签与输出；禁止用于 pi 会话 |
 | 打包 | electron-builder | 仅针对 Windows：NSIS 安装包，配置进仓库（编排脚本 `scripts/package.mjs`，CI 分发见 `.github/workflows/release.yml`） |
 
 任何新增依赖（运行时或开发时）必须先在此处登记用途，再安装。
+
+- `typebox@1.3.27` 与 `@earendil-works/pi-ai@1.10.0`（Runtime，和内置 SDK 的传递依赖对齐）：分别用于原生工具参数 schema、可选的模型繁忙等待策略。仅会话 Runtime 加载，模型短连、一次性任务及设置 Worker 不注册桌面工具。桌面工具只复用仓库内的 `packages/view-sdk` 构建产物，不要求用户安装任何扩展。原生开关只控制内置实现；同名扩展由 SDK 的 replaceable 机制优先接管。
 
 - `build/installer/` 的 `titlebar.cpp`、`wizard.cpp`、`controls.cpp` / `ui.h` / `titlebar.def` 是 NSIS 安装/卸载程序的唯一原生代码例外：由 `scripts/build-installer-helper.ps1` 用本机安装的 Visual Studio C++ x86 工具链静态编译为临时 UI helper，负责非客户区标题栏、560×400 逻辑像素布局及原生控件的安装器配色。控件保留 Windows 类、焦点、键盘和可访问性语义；提权盾牌用系统图标，完成勾为原生状态装饰。只加载于 NSIS 安装器进程，不进入 PiDesk 应用，不引入运行时 DLL。打包入口 `pnpm dist` 会自动构建它。维护此 helper 时必须在无副作用预览 EXE 中检查双语页面、标题栏交互、详情折叠、实际进度、启动勾选、错误退出及升级跳页；不要改成应用依赖或额外运行时安装项。
 
@@ -84,8 +86,10 @@ PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户�
 
 - @codemirror/legacy-modes（devDep，渲染层构建期打包）：为专用 CodeMirror 语言包未覆盖的文件提供 StreamLanguage 模式；首次打开对应文件的源码视图时按需加载，读写模式共用。
 
-**依赖分类契约（安装包体积基线，2026-11-08 瘦身确立）**：`dependencies` 只放**主进程运行时需要
-node_modules 解析**的包（当前为 `electron-updater` / `node-pty` / `ws`——主进程走 tsc 编译不打包）；
+- `@earendil-works/pi-coding-agent`（runtime，精确锁定 1.10.0）：仅由 `src/runtime/` 在 Electron 独立进程中加载，提供会话、工具、资源和原生 JSONL 持久化。不得在主进程、preload、渲染层加载 SDK 或执行用户扩展。升级须重新验证开发态与 Windows 打包态。
+
+**依赖分类契约（安装包体积基线，2026-11-08 瘦身确立）**：`dependencies` 只放**主进程或独立 Runtime 运行时需要
+node_modules 解析**的包（主进程走 tsc 编译不打包）；
 渲染层依赖（react、gsap、mermaid、shiki、@phosphor-icons/react、@lobehub/icons、@xterm/* 等）一律
 `devDependencies`——它们已被 vite 打进 `dist/`，electron-builder 只打包 `dependencies`，放错分类
 会把整包源码塞进 asar（曾致安装包虚胖 ~70MB）。新增主进程外部依赖 → 进 `dependencies` 并补登记；
@@ -157,26 +161,25 @@ import { Play } from "@phosphor-icons/react";
 - **返回值统一信封**：请求-响应类 handler 一律返回 `{ ok: true, data }` 或 `{ ok: false, error: string }`，渲染层通过统一工具函数（如 `unwrap()`）解包，禁止 handler 直接 throw 或返回裸值。
 - **终端流式输出消息格式固定（底部面板与右侧栏共享）**：主进程推送的消息为 `{ type: "data" | "exit" | "error", payload: string | number }`；多实例域（终端 Tab）在此基础上附加 `id` 字段以区分实例，渲染层按 `type` 分发，不得发明其他结构。面板可见性与终端进程生命周期是两个独立概念：隐藏面板不得 kill pty。
 - **两处终端共用一个工作区模型**：`terminalStore` 管理实例、页签、焦点窗格、分屏与一次性自动创建，`TerminalWorkspace` 供底部外壳和右侧栏复用。两处同时显示同一实例时，`terminalService` 按实例协调显示位置，共用字符网格，由最近操作的可见视图决定 pty 尺寸；只有该视图应答实时终端查询，历史回放不应答。隐藏或卸载视图仅注销显示位置，关闭终端页签才销毁进程。
-- **会话推送消息格式固定（中央会话区）**：主进程推送的消息为 `{ sessionId, type: "event" | "eventBatch" | "exit" | "error", payload }`（多实例并行：对齐终端条款，**必带** `sessionId`）；`event` 时 `payload` 为单条 pi RPC 事件对象，`eventBatch` 时为约 32ms 合批后的事件数组（边界事件仍走单条 `event` 并立即 flush）；事件经白名单转发，类型见 `src/shared/ipc.ts`，渲染层按 `sessionId` 路由到对应会话桶，不得发明其他结构。同 `sessionFile` 至多一个存活进程；切换 active / 隐藏不 kill，手动结束入口为侧栏行菜单「结束进程」与设置 →「存活会话」；设置入口仅允许结束空闲实例，必须二次确认，并经 `SESSION_IPC.disposeIdle` 在主进程复核 RPC 状态与进程身份，保留会话历史及后台项目进程。
-- **扩展 UI 子协议是独立域（`pidesk:sessionUi:*`）**：pi RPC 的第四个记录族 `extension_ui_request`
-  **不进会话事件白名单**，必须在 `handleProtocolLine` 里先于白名单分流给
-  `src/main/session/extensionUi.ts` 的登记表（协议解析与传输分育：该模块不 import electron，
+- **会话推送消息格式固定（中央会话区）**：主进程推送的消息为 `{ sessionId, type: "event" | "eventBatch" | "exit" | "error", payload }`（多实例并行：对齐终端条款，**必带** `sessionId`）；`event` 时 `payload` 为单条经白名单过滤的 Pi 事件对象，`eventBatch` 时为约 32ms 合批后的事件数组（边界事件仍走单条 `event` 并立即 flush）；事件经白名单转发，类型见 `src/shared/ipc.ts`，渲染层按 `sessionId` 路由到对应会话桶，不得发明其他结构。同 `sessionFile` 至多一个存活进程；切换 active / 隐藏不 kill，手动结束入口为侧栏行菜单「结束进程」与设置 →「存活会话」；设置入口仅允许结束空闲实例，必须二次确认，并经 `SESSION_IPC.disposeIdle` 在主进程复核会话状态与进程身份，保留会话历史及后台项目进程。
+- **扩展 UI 子协议是独立域（`pidesk:sessionUi:*`）**：SDK 的 `ExtensionUiBridge` 发出的 `ui` 与 `dismiss`
+  **不进会话事件白名单**，必须在 `handleAgentOutput` 里先于白名单分流给
+  `src/main/session/extensionUi.ts` 的登记表（协议解析与传输分离：该模块不 import electron，
   经 `SessionUiSink` 注入，以便纯测）。推送为 `{ sessionId, type: "request" | "settled" | "notice", id, payload }`
   （`id` 区分同会话并发的多个请求），渲染层经 `pidesk:sessionUi:respond` 作答。
-  **硬约束：`select` / `confirm` / `input` / `editor` 必须得到一次应答**——pi 会始终等
-  `extension_ui_response`，漏应答就是工具永久挂起（docs/design/122 §3、123）。
-  超时（pi 自行结算，**不得再写回**）、中断、进程退出、dispose 四条路径均须推 `settled`
+  **硬约束：`select` / `confirm` / `input` / `editor` 必须得到一次应答**——SDK 对话框等待宿主结算，漏应答就是工具永久挂起（docs/design/122 §3、123）。
+  超时或扩展信号取消（Runtime 自行结算，**不得再写回**）、会话中断、进程退出、dispose 均须推 `settled`
   撤窗；不认识的方法一律按未答应答一次。渲染层只弹 active 会话的对话框，后台会话保留请求。
 - 渲染进程访问的 API 必须在 `src/preload` 中定义并在 `src/renderer/global.d.ts` 中补充类型声明。
 
 ### 主进程代码组织
 
-- 按功能模块拆分：`src/main/session/`（pi 会话 RPC 驱动）、`src/main/terminal/`（独立终端）、`src/main/window/`（窗口）、`src/main/ipc/`（IPC 注册）等。
+- 按功能模块拆分：`src/main/agent/`（进程及独立任务）、`src/main/session/`（会话调度与事件）、`src/main/terminal/`（独立终端）、`src/main/window/`（窗口）、`src/main/ipc/`（IPC 注册）等。
 - 每个 IPC handler 就近放在对应功能模块内，并在 `src/main/ipc/index.ts` 集中注册，禁止把逻辑堆进 `src/main/index.ts`。
 
 ### 中央会话区规范（自研会话 UI）
 
-- **架构**：pi 以 `--mode rpc` 子进程运行（stdin/stdout 严格 JSONL，LF 分隔）。主进程（`src/main/session/`）只负责传输层：进程生命周期、行分割、请求-响应按 `id` 关联、事件白名单转发；消息组装与渲染全部在渲染层。禁止再以内嵌 pty + xterm 方式承载 pi 会话。
+- **架构**：仅由 `src/runtime/` 直接调用 Pi SDK；每个会话一个 `utilityProcess`，经 `src/shared/agent/` 定义的结构化消息与主进程通信，不走 CLI、stdio 或 Pi RPC。主进程管进程身份、调度与事件转发，渲染层管消息组装与渲染。`ctx.mode` 和输入 `source` 的 `rpc` 仅是 SDK 1.10 的非 TUI 扩展兼容标记，不是后端选择开关。不得在运行失败时改用外部 CLI 或自动重发提示词。禁止内嵌 pty + xterm 承载 pi 会话。
 - **渲染规则（固定，不允许做成传统聊天 UI）**：
   - 用户消息：**可用气泡**（右对齐、强调底色）。正文超过 **4 行**默认收起（`USER_BUBBLE_COLLAPSED_LINES`）：
     底部 44px **由下向上的渐隐**（渐隐色即气泡底色，禁止用 `mask-image`，会把芯片描边/引用块左边线拆出半截痕迹）
@@ -192,8 +195,9 @@ import { Play } from "@phosphor-icons/react";
     **未知 `customType` 一律按通用「扩展通知」渲染，不得静默丢弃**；`display: false` 才不显示。
     历史装载必须认 pi 的 `custom_message` 行——**pi 不把它写成 `type:"message"`**，
     只按 `type === "message"` 读盘会让通知在重开会话后消失（docs/design/129 §8.4）。
-- **流式渲染数据源**：`message_update`（text/thinking/toolcall delta，按 `contentIndex` 组装）做增量显示；`message_end` 与 `get_messages` 为权威数据，用于对账与会话恢复。用户消息由渲染层发送时乐观插入，忽略 pi 回显的用户角色消息事件，避免重复。
-- 会话历史仍以 pi 原生 JSONL 为准（`~/.pi/agent/sessions/`），恢复会话用 `--session <file>` 启动参数；PiDesk 不自建会话存储。
+- **流式渲染数据源**：`message_update`（text/thinking/toolcall delta，按 `contentIndex` 组装）做增量显示；`message_end` 与 Runtime 的 `messages` 结果为权威数据，用于对账与会话恢复。用户消息由渲染层发送时乐观插入，忽略 pi 回显的用户角色消息事件，避免重复。
+- 会话历史仍以 pi 原生 JSONL 为准（`~/.pi/agent/sessions/`），恢复会话用 SDK `SessionManager.open`；PiDesk 不自建会话存储。
+- 冷 HTML 导出、显式 MCP 探测与包管理由 `runAgentTask` 启动单用途独立进程，不加载用户会话扩展，不复用活会话。任务超时也要等进程退出再解锁。修改 SDK 或打包清单后按 [内置 SDK 验证](./scripts/agentRuntime/README.md) 复测开发与 Windows 归档。
 
 ## 用户教程
 
@@ -244,7 +248,7 @@ import { Play } from "@phosphor-icons/react";
 
 ## 数据持久化
 
-- 用户设置（主题、pi 可执行文件路径等）统一存放在 `app.getPath("userData")` 下的 JSON 文件，由 `src/main/settings/` 模块集中读写并缓存，渲染层只能通过 IPC 访问。
+- 用户设置（主题、工作目录等）统一存放在 `app.getPath("userData")` 下的 JSON 文件，由 `src/main/settings/` 模块集中读写并缓存，渲染层只能通过 IPC 访问。
 - 禁止在业务代码里散落 `fs.writeFile` 写配置；新增持久化数据先加进 settings 模块的 schema。
 
 ## 界面多语言
@@ -421,15 +425,15 @@ import { Play } from "@phosphor-icons/react";
   侧栏收展才播。首次挂载直接落终态（启动不长出卡片）。
 - **数据只派生，不新增通道**：摘要 / 来源取会话条目，**改动取 `reviewStore.summary`
   （项目工作区全部未提交改动，不是本轮差集）**，分支与推送读 `gitService`，技能读
-  `slashCommandCache`（未命中且进程存活才补发 `get_commands`，冷会话不为它 spawn pi），
-  MCP 只读 `mcp.json` 快照（**不跑** `pi mcp list` 探测）。不加 RPC、不加持久化。
+  `slashCommandCache`（未命中且进程存活才请求 Runtime 的 `commands`，冷会话不为它启动进程），
+  MCP 只读 `mcp.json` 快照（**不运行**独立 MCP 探测任务）。不加请求通道、不加持久化。
 - **改动行是进入审阅的入口**（docs/design/99）：有改动时整行渲染为 `<li><button>`（不是给 `li`
   加 role），点击先 `setFilterMode("all")` 对齐口径、再走 `uiStore.openReviewDocked()`
   （浮窗形态先收回停靠，不要在侧栏留一个空白审阅页签）。无改动时行保持只读；
   别改成 `openReview()`，那会按用户当前形态开到浮窗、不进右侧栏。
 - **后台作业只有扩展提供的一个管理页**（docs/design/150）：不再注册内置 `procs` 页签。
   监控卡从当前会话的 live `bash-workspace` View 派生摘要，点击先收回该 View 浮窗、再选中作业并打开扩展面板；
-  不硬编码扩展包名，不用 OS 进程登记表另建作业列表，也不为监控卡启动 RPC 或轮询。
+  不硬编码扩展包名，不用 OS 进程登记表另建作业列表，也不为监控卡启动额外请求或轮询。
 - **作业状态与系统诊断分工明确**：扩展 registry 是作业生命周期、输出、停止动作的唯一来源；
   Desk `procService` 保留跨重启进程归属、退出清理与空闲回收保护。进程树、TCP 端口、CPU/内存作为扩展页的只读补充，
   宿主接口仅接收 live View ID + 作业 ID，复核会话归属和进程创建身份，不接受任意 PID 或路径。

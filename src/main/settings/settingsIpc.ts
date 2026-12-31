@@ -20,6 +20,7 @@ import {
   SESSION_STREAM_FONT_MIN_PX,
   SETTINGS_IPC,
 } from "../../shared/ipc";
+import { nativeFeatures } from "../../shared/nativeFeatures";
 import { clampNavWidth } from "../../shared/navWidth";
 import {
   type NotificationSettings,
@@ -160,7 +161,6 @@ function sanitizePatch(patch: unknown): Partial<PideskSettings> {
         break;
       }
       case "lastProjectId":
-      case "piExecutablePath":
       case "defaultProjectDir":
         clean[key] = asString(value);
         break;
@@ -225,6 +225,10 @@ function sanitizePatch(patch: unknown): Partial<PideskSettings> {
         }
         break;
       }
+      case "nativeFeatures":
+        if (value && typeof value === "object" && !Array.isArray(value))
+          clean.nativeFeatures = nativeFeatures(value);
+        break;
       case "sessionIdleReclaimMinutes": {
         // 只接受登记的档位（含 0 = 关闭），其余值整项丢弃；实际生效的阈值由
         // idleReclaim 每次扫描时读设置，改设置无需重启应用

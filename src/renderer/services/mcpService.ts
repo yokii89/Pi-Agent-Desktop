@@ -2,7 +2,6 @@ import type {
   McpConfigSnapshot,
   McpMarketSearchRequest,
   McpMarketSearchResult,
-  McpPiSupport,
   McpProbeResult,
   McpReloadResult,
   McpSaveServerRequest,
@@ -37,9 +36,6 @@ export const mcpService = {
   },
   async reloadSessions(sessionIds?: string[]): Promise<McpReloadResult> {
     return unwrap(api().reloadSessions(sessionIds));
-  },
-  async getPiSupport(): Promise<McpPiSupport> {
-    return unwrap(api().getPiSupport());
   },
   /** MCP 市场搜索：空 query 走内置精选清单，非空走官方注册表（docs/design/41）。 */
   async marketSearch(req: McpMarketSearchRequest): Promise<McpMarketSearchResult> {

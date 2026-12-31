@@ -11,8 +11,8 @@
     "dev": "node scripts/dev.mjs",
     "dev:renderer": "vite",
     "build:renderer": "vite build",
-    "build": "tsc -p tsconfig.main.json && vite build",
-    "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.json --noEmit",
+    "build": "pnpm run build:view-sdk && tsc -p tsconfig.main.json && vite build",
+    "typecheck": "pnpm run build:view-sdk && tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.json --noEmit",
     "lint": "biome check .",
     "format": "biome format --write .",
     "test:view": "node scripts/sync-view-sdk-types.mjs --check && pnpm run build:view-sdk && vitest run --config packages/view-sdk/vitest.config.ts && vitest run --config src/main/vitest.config.ts && vitest run --config src/renderer/vitest.config.ts",
@@ -21,6 +21,7 @@
     "gen:file-icons": "node scripts/generate-file-icons.mjs",
     "fixtures:office": "node scripts/officePreview/generateFixtures.ts",
     "bench:office": "node scripts/officePreview/benchmark.ts",
+    "check:agent-runtime": "pnpm run build:view-sdk && tsc -p tsconfig.main.json && node scripts/agentRuntime/check.ts",
     "check:pdf-preview": "node scripts/pdfPreview/regression.ts",
     "gen:app-icon": "node scripts/generate-app-icon.mjs",
     "gen:installer-art": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-installer-art.ps1",
@@ -36,8 +37,11 @@
     "check:sdk-consumer": "node scripts/check-sdk-consumer.mjs"
   },
   "dependencies": {
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "electron-updater": "^6.8.9",
     "node-pty": "^1.1.0",
+    "typebox": "1.3.27",
     "ws": "^8.23.0"
   },
   "devDependencies": {

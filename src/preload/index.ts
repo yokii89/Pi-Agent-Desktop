@@ -88,7 +88,6 @@ import type {
   McpConfigSnapshot,
   McpMarketSearchRequest,
   McpMarketSearchResult,
-  McpPiSupport,
   McpProbeRequest,
   McpProbeResult,
   McpReloadResult,
@@ -349,9 +348,7 @@ contextBridge.exposeInMainWorld("pidesk", {
   },
 
   pi: {
-    /** 读取 pi 版本与默认模型配置；path 用于设置页校验候选路径，refresh 绕过版本缓存。 */
-    info: (path?: string | null, options?: { refresh?: boolean }): Promise<IpcResult<PiInfo>> =>
-      ipcRenderer.invoke(PI_IPC.info, { path: path ?? null, refresh: options?.refresh === true }),
+    info: (): Promise<IpcResult<PiInfo>> => ipcRenderer.invoke(PI_IPC.info),
     cache: {
       /** 读取 pi 的全局缓存与终端提示。 */
       get: (): Promise<IpcResult<PiCacheSettings>> => ipcRenderer.invoke(PI_IPC.cacheGet),
@@ -403,7 +400,7 @@ contextBridge.exposeInMainWorld("pidesk", {
   mcp: {
     /** 读取用户级 mcp.json 快照（~/.pi/agent/mcp.json）。 */
     list: (): Promise<IpcResult<McpConfigSnapshot>> => ipcRenderer.invoke(MCP_IPC.list),
-    /** 探测真实连接状态（`pi mcp list --json`，连接所有 server，可能较慢）；cwd 供读取项目级配置。 */
+    /** 探测真实连接状态（独立 SDK 任务连接启用的服务器，可能较慢）；cwd 供读取项目级配置。 */
     probe: (req?: McpProbeRequest): Promise<IpcResult<McpProbeResult>> =>
       ipcRenderer.invoke(MCP_IPC.probe, req ?? {}),
     /** 新增 / 更新一条用户级 server（previousName 存在且与 name 不同 = 重命名）。 */
@@ -412,14 +409,12 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 删除一条用户级 server。 */
     remove: (name: string): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(MCP_IPC.remove, { name }),
-    /** 经活跃会话 RPC 执行 /mcp login|logout|reconnect。 */
+    /** 经活跃会话执行 /mcp login|logout|reconnect。 */
     sessionCommand: (req: McpSessionCommandRequest): Promise<IpcResult<{ sessionId: SessionId }>> =>
       ipcRenderer.invoke(MCP_IPC.sessionCommand, req),
-    /** 重载活跃会话（switch_session 切回同一会话文件，保留对话）。 */
+    /** 重载活跃会话（原位，保留对话）。 */
     reloadSessions: (sessionIds?: SessionId[]): Promise<IpcResult<McpReloadResult>> =>
       ipcRenderer.invoke(MCP_IPC.reloadSessions, { sessionIds }),
-    /** 读取 pi 版本与内置 MCP 支持状态（旧版 pi 优雅降级）。 */
-    getPiSupport: (): Promise<IpcResult<McpPiSupport>> => ipcRenderer.invoke(MCP_IPC.getPiSupport),
     /** MCP 市场搜索：空 query 走内置精选清单，非空走官方注册表（docs/design/41）。 */
     marketSearch: (req: McpMarketSearchRequest): Promise<IpcResult<McpMarketSearchResult>> =>
       ipcRenderer.invoke(MCP_IPC.marketSearch, req),
@@ -436,22 +431,22 @@ contextBridge.exposeInMainWorld("pidesk", {
 
   session: {
     /**
-     * 启动 pi RPC 进程。
+     * 启动 Pi SDK 进程。
      * 同 sessionFile 存活实例复用（返回既有 SessionId）；否则新建实例。
      * 常驻到手动 dispose / 应用退出，切换视图不杀进程。
      */
     start: (req: SessionStartRequest): Promise<IpcResult<SessionId>> =>
       ipcRenderer.invoke(SESSION_IPC.start, req),
-    /** 提交用户输入（RPC prompt；返回 pi 的受理结果 started/queued/handled）。 */
+    /** 提交用户输入（返回 pi 的受理结果 started/queued/handled）。 */
     prompt: (req: SessionPromptRequest): Promise<IpcResult<PromptDisposition>> =>
       ipcRenderer.invoke(SESSION_IPC.prompt, req),
-    /** 清空插话 / 稍后队列并取回文本（RPC clear_queue）。 */
+    /** 清空插话 / 稍后队列并取回文本。 */
     clearQueue: (sessionId: SessionId): Promise<IpcResult<PiQueuedMessages>> =>
       ipcRenderer.invoke(SESSION_IPC.clearQueue, { sessionId }),
-    /** 手动压缩指定存活且空闲的会话（RPC compact）。 */
+    /** 手动压缩指定存活且空闲的会话。 */
     compact: (sessionId: SessionId): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(SESSION_IPC.compact, { sessionId }),
-    /** 中断指定会话（RPC abort）。 */
+    /** 中断指定会话。 */
     stop: (sessionId: SessionId): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(SESSION_IPC.stop, { sessionId }),
     /** 结束指定会话的 pi 进程（历史 JSONL 保留）。 */
@@ -483,7 +478,7 @@ contextBridge.exposeInMainWorld("pidesk", {
       ipcRenderer.invoke(SESSION_IPC.cancelHistorySearch),
     cancelHistoryLocate: (): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(SESSION_IPC.cancelHistoryLocate),
-    /** 读取指定会话消息（RPC get_messages）。 */
+    /** 读取指定会话消息。 */
     messages: (sessionId: SessionId): Promise<IpcResult<PiChatMessage[]>> =>
       ipcRenderer.invoke(SESSION_IPC.messages, { sessionId }),
     /** 移除历史会话（会话 JSONL 文件移入系统回收站）。 */
@@ -510,7 +505,7 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 读取目标会话的模型与思考档位（未启动时回退 pi 配置，不读其它实例）。 */
     getModelState: (sessionId: SessionId): Promise<IpcResult<PiModelState>> =>
       ipcRenderer.invoke(SESSION_IPC.getModelState, { sessionId }),
-    /** 切换模型（目标会话存活时 RPC set_model；无会话则只落盘 pi 默认模型，仍广播其它存活实例）。 */
+    /** 切换模型（目标会话存活时立即生效；无会话则只落盘 pi 默认模型，仍广播其它存活实例）。 */
     setModel: (req: SessionSetModelRequest): Promise<IpcResult<PiModelOption>> =>
       ipcRenderer.invoke(SESSION_IPC.setModel, req),
     /** 读取可用模型列表（force 时短连；否则钉死 sessionId）。 */
@@ -519,7 +514,7 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 仅写入 pi settings 默认模型。 */
     setDefaultModel: (req: { provider: string; modelId: string }): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(SESSION_IPC.setDefaultModel, req),
-    /** 读取会话用量统计（RPC get_session_stats，上下文占用）。 */
+    /** 读取会话用量统计（上下文占用）。 */
     getStats: (sessionId: SessionId): Promise<IpcResult<PiSessionStats>> =>
       ipcRenderer.invoke(SESSION_IPC.getStats, { sessionId }),
     /** 订阅会话事件流 `{ sessionId, type: "event" | "eventBatch" | "exit" | "error", payload }`。 */

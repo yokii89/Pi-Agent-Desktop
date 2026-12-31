@@ -26,6 +26,20 @@ function collect() {
 }
 
 describe("pi 诊断分级", () => {
+  it("打包态 asar 的已知弃用警告不是会话错误，后续错误仍需送达", () => {
+    const { diagnostics, errors } = collect();
+    diagnostics.write(
+      Buffer.from("(node:42) [DEP0180] DeprecationWarning: fs.Stats constructor is deprecated.\n"),
+    );
+    diagnostics.write(
+      Buffer.from(
+        "(Use `PiDesk --trace-deprecation ...` to show where the warning was created)\nError: real failure",
+      ),
+    );
+    diagnostics.end();
+    expect(errors).toEqual(["Error: real failure"]);
+  });
+
   it("UTF-8 与 CRLF 分块、多行校验与文档路径合并，保留真正错误和无换行的尾部诊断", async () => {
     const { diagnostics, notices, errors } = collect();
     const dump = `${brokenConfig}Provider "a": invalid\nAvailability refresh: offline\n${noModels}  Error: denied\nunknown output`;

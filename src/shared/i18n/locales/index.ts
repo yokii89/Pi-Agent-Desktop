@@ -12,6 +12,9 @@ import { extensionMessages } from "./extensions";
 import { historySearchMessages } from "./historySearch";
 import { mcpMessages } from "./mcp";
 import { monitorMessages } from "./monitor";
+import { nativeMessages } from "./native";
+import { nativeQuestionsMessages } from "./nativeQuestions";
+import { nativeWebMessages } from "./nativeWeb";
 import { notificationMessages } from "./notification";
 import { panelMessages } from "./panels";
 import { procMessages } from "./proc";
@@ -26,6 +29,9 @@ import { uiMessages } from "./ui";
 import { windowMessages } from "./window";
 
 const ALL_DEFS: MessageDefs = {
+  ...nativeMessages,
+  ...nativeQuestionsMessages,
+  ...nativeWebMessages,
   ...pairingMessages,
   ...agentWorkspaceMessages,
   ...bashWorkspaceMessages,

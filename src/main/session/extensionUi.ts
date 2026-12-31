@@ -1,9 +1,5 @@
 /**
- * pi 扩展 UI 子协议（RPC `extension_ui_request` / `extension_ui_response`）的主进程侧。
- *
- * 契约（pi docs/rpc-extension-ui.md）：
- * - 对话框方法 `select` / `confirm` / `input` / `editor` 发出请求后**一直等**客户端回
- *   `extension_ui_response`（按 `id` 关联）。不回就是工具永久挂起（docs/design/122 §3）。
+ * SDK 扩展对话框按会话与请求 ID 关联。漏答将永久挂起工具。
  * - 带 `timeout` 的请求由 pi 侧自行按未答结算，客户端**不能**再写回，只需撤窗。
  * - 发后即忘方法（`notify` / `setStatus` / `setWidget` / `setTitle` / `set_editor_text`）
  *   不应答也不会挂起会话。
@@ -12,6 +8,7 @@
  * 协议解析与结算状态机因此可以纯测（AGENTS.md「测试」条款）。
  */
 import { randomUUID } from "node:crypto";
+import type { AgentAnswer } from "../../shared/agent/protocol";
 import type {
   SessionId,
   SessionUiDialogMethod,
@@ -21,12 +18,12 @@ import type {
   SessionUiSettleReason,
 } from "../../shared/ipc";
 
-/** 传输注入点：推送给渲染层 + 写入指定会话 pi 的 stdin。 */
+/** 传输注入点：推送给渲染层 + 写回指定会话。 */
 export interface SessionUiSink {
   /** 返回 false = 没投递出去（窗口已销毁 / 不存在），对话框永远不会有人作答。 */
   push(message: SessionUiPush): boolean;
-  /** 写一行 JSONL；返回 false 表示该会话进程已不在。 */
-  writeLine(sessionId: SessionId, record: Record<string, unknown>): boolean;
+  /** 返回 false 表示该会话进程已不在。 */
+  sendAnswer(sessionId: SessionId, answer: AgentAnswer): boolean;
 }
 
 const DIALOG_METHODS = new Set<SessionUiDialogMethod>(["select", "confirm", "input", "editor"]);
@@ -91,7 +88,7 @@ function normalizeTimeout(raw: unknown): number | undefined {
   return Math.min(raw, MAX_TIMEOUT_MS);
 }
 
-/** 解析一行 `extension_ui_request`（纯函数，不做副作用）。 */
+/** 解析扩展 UI 请求（纯函数，不做副作用）。 */
 export function parseUiRequest(raw: unknown): ParsedUiRequest {
   if (!raw || typeof raw !== "object") return { kind: "invalid" };
   const record = raw as Record<string, unknown>;
@@ -137,15 +134,15 @@ export function parseUiRequest(raw: unknown): ParsedUiRequest {
   return { kind: "dialog", id, request };
 }
 
-/** 应答记录（写回 pi stdin）。 */
-export function buildResponseRecord(id: string, answer: SessionUiAnswer): Record<string, unknown> {
+/** 只向 Runtime 返回所选应答类型的字段。 */
+export function buildResponseRecord(id: string, answer: SessionUiAnswer): AgentAnswer {
   if (answer.cancelled === true) {
-    return { type: "extension_ui_response", id, cancelled: true };
+    return { id, cancelled: true };
   }
   if (typeof answer.confirmed === "boolean") {
-    return { type: "extension_ui_response", id, confirmed: answer.confirmed };
+    return { id, confirmed: answer.confirmed };
   }
-  return { type: "extension_ui_response", id, value: answer.value ?? "" };
+  return { id, value: answer.value ?? "" };
 }
 
 interface Pending {
@@ -188,7 +185,7 @@ export class SessionUiLedger {
   }
 
   /**
-   * 处理一条 `extension_ui_request`。返回 true 表示本域已消费（含被丢弃的发后即忘方法），
+   * 处理一条扩展 UI 请求。返回 true 表示本域已消费（含被丢弃的发后即忘方法），
    * 调用方不必再走事件白名单分支。
    */
   handleRecord(sessionId: SessionId, raw: unknown): boolean {
@@ -201,7 +198,7 @@ export class SessionUiLedger {
         return true;
       case "unknown":
         // 不认识的方法：按未答应答一次，绝不让会话挂在一个我们渲染不出来的请求上
-        return this.sink.writeLine(sessionId, buildResponseRecord(parsed.id, { cancelled: true }));
+        return this.sink.sendAnswer(sessionId, buildResponseRecord(parsed.id, { cancelled: true }));
       case "invalid":
         return false;
       case "dialog":
@@ -222,7 +219,7 @@ export class SessionUiLedger {
     this.#disarm(pending);
     byId.delete(id);
     if (byId.size === 0) this.#pending.delete(sessionId);
-    if (!this.sink.writeLine(sessionId, buildResponseRecord(id, answer))) {
+    if (!this.sink.sendAnswer(sessionId, buildResponseRecord(id, answer))) {
       this.sink.push({ sessionId, type: "settled", id, payload: { reason: "session" } });
       return false;
     }
@@ -232,7 +229,7 @@ export class SessionUiLedger {
 
   /**
    * 会话中断 / 退出 / 销毁：把该会话所有未答对话框按未答结算。
-   * 进程可能已经死了（writeLine 返回 false），但渲染层必须收到撤窗通知。
+   * 进程可能已经死了（sendAnswer 返回 false），但渲染层必须收到撤窗通知。
    */
   dropSession(sessionId: SessionId, reason: SessionUiSettleReason = "session"): void {
     const byId = this.#pending.get(sessionId);
@@ -243,7 +240,7 @@ export class SessionUiLedger {
     this.#pending.delete(sessionId);
     for (const [id, pending] of byId) {
       this.#disarm(pending);
-      this.sink.writeLine(sessionId, buildResponseRecord(id, { cancelled: true }));
+      this.sink.sendAnswer(sessionId, buildResponseRecord(id, { cancelled: true }));
       this.sink.push({ sessionId, type: "settled", id, payload: { reason } });
     }
   }
@@ -265,22 +262,27 @@ export class SessionUiLedger {
     if (this.sink.push({ sessionId, type: "request", id, payload: request })) return true;
     // 窗口已销毁 / 不存在：弹窗永远没人看到，当场按未答结算，不留挂死的会话
     const pending = byId.get(id);
-    if (pending) this.#disarm(pending);
+    // 同步事件订阅者可能已在 push 内完成应答，不能再补发一次取消。
+    if (!pending) return true;
+    this.#disarm(pending);
     byId.delete(id);
     if (byId.size === 0) this.#pending.delete(sessionId);
-    return this.sink.writeLine(sessionId, buildResponseRecord(id, { cancelled: true }));
+    return this.sink.sendAnswer(sessionId, buildResponseRecord(id, { cancelled: true }));
+  }
+
+  /** 运行时已自行结算（超时、扩展 AbortSignal）；只撤这一扇窗，不再发应答。 */
+  dismiss(sessionId: SessionId, id: string, reason: "timeout" | "session"): void {
+    const byId = this.#pending.get(sessionId);
+    const pending = byId?.get(id);
+    if (!byId || !pending) return;
+    this.#disarm(pending);
+    byId.delete(id);
+    if (!byId.size) this.#pending.delete(sessionId);
+    this.sink.push({ sessionId, type: "settled", id, payload: { reason } });
   }
 
   #armTimeout(sessionId: SessionId, id: string, timeoutMs: number): ReturnType<typeof setTimeout> {
-    const timer = setTimeout(() => {
-      const byId = this.#pending.get(sessionId);
-      const pending = byId?.get(id);
-      if (!byId || !pending) return;
-      byId.delete(id);
-      if (byId.size === 0) this.#pending.delete(sessionId);
-      // pi 侧已自行按未答结算，不能再写回，只撤窗
-      this.sink.push({ sessionId, type: "settled", id, payload: { reason: "timeout" } });
-    }, timeoutMs);
+    const timer = setTimeout(() => this.dismiss(sessionId, id, "timeout"), timeoutMs);
     timer.unref?.();
     return timer;
   }

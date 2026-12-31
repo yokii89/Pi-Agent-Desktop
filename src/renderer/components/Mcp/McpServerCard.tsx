@@ -146,7 +146,7 @@ function ToolChips({ tools }: { tools: string[] }) {
 interface McpServerCardProps {
   name: string;
   config: McpServerEntry;
-  /** `pi mcp list --json` 的对应报告；未探测或项目级缺失条目时为 null。 */
+  /** 独立探测的对应报告；未探测或项目级缺失条目时为 null。 */
   report: McpServerReport | null;
   /** 探测完成时间（Unix ms）；null = 未探测过。 */
   probedAt: number | null;
@@ -155,11 +155,6 @@ interface McpServerCardProps {
   hasLiveSession: boolean;
   /** 只读展示（项目级条目）：不提供编辑 / 启停等本地配置动作。 */
   readOnly?: boolean;
-  /**
-   * 冻结展示（宿主 pi 不支持 MCP 的降级，docs/design/39）：与只读相同的视觉，
-   * 但卡片仍属用户级配置，不带「项目级」徽标。
-   */
-  actionsDisabled?: boolean;
   /** 无法安全填回表单的手写条目保留删除入口。 */
   invalid?: boolean;
   onEdit?: () => void;
@@ -167,7 +162,6 @@ interface McpServerCardProps {
   onSetEnabled?: (enabled: boolean) => void;
   onSetExposure?: (exposure: McpExposure) => void;
   onAction?: (action: McpCardAction) => void;
-  onCopyLoginCommand?: () => void;
 }
 
 /** OAuth 应用于无 Authorization 头的 HTTP server（pi docs/mcp.md）。 */
@@ -211,21 +205,18 @@ export function McpServerCard({
   busy,
   hasLiveSession,
   readOnly = false,
-  actionsDisabled = false,
   invalid = false,
   onEdit,
   onRemove,
   onSetEnabled,
   onSetExposure,
   onAction,
-  onCopyLoginCommand,
 }: McpServerCardProps) {
   const t = useT();
-  const frozen = readOnly || actionsDisabled;
   const transport =
     config.url ?? [config.command, ...(config.args ?? [])].filter(Boolean).join(" ");
   const enabled = config.enabled !== false;
-  // 项目级报告的 transport 是命令与参数拼接的展示串，无法据此推断原始字段边界。
+  // 项目级报告的 transport 是展示串，无法据此推断原始字段边界。
   const projectReport = report?.scope === "project";
   const suspect =
     !invalid && !projectReport && !config.url && looksLikeMcpCommandLine(config.command);
@@ -294,18 +285,11 @@ export function McpServerCard({
           disabled: busy || !hasLiveSession,
           hint: !hasLiveSession ? t("mcp.card.menu.needsLiveSession") : undefined,
         },
-        {
-          key: "copyCommand",
-          label: t("mcp.card.menu.copyLoginCommand"),
-          onSelect: onCopyLoginCommand,
-          disabled: !config.url || !onCopyLoginCommand,
-          hint: !config.url ? t("mcp.card.menu.needsHttpServer") : undefined,
-        },
         removeItem,
       ];
 
   return (
-    <div className={[styles.card, frozen ? styles.cardReadOnly : ""].join(" ")}>
+    <div className={[styles.card, readOnly ? styles.cardReadOnly : ""].join(" ")}>
       <div className={styles.header}>
         <span className={styles.name}>{name}</span>
         {readOnly ? <span className={styles.badge}>{t("mcp.card.scope.project")}</span> : null}
@@ -316,7 +300,7 @@ export function McpServerCard({
           state={report ? report.state : probedAt !== null ? "unknown" : "notProbed"}
           title={probedAgoTitle}
         />
-        {!frozen ? (
+        {!readOnly ? (
           <Menu
             align="right"
             trigger={({ onClick }) => (
@@ -341,7 +325,7 @@ export function McpServerCard({
           {/* 用 div 而非 span：自绘下拉会渲染 Popover 外壳（div），套在 span 里是无效嵌套 */}
           <div className={styles.exposureLabel}>
             <span>{t("mcp.card.exposureLabel")}</span>
-            {frozen ? (
+            {readOnly ? (
               <span className={styles.exposureValue}>
                 {t(`mcp.exposure.${config.exposure ?? "codemode"}`)}
               </span>
@@ -363,7 +347,7 @@ export function McpServerCard({
           {toolsParts.length > 0 ? (
             <span className={styles.tools}>{toolsParts.join(" · ")}</span>
           ) : null}
-          {!frozen && onSetEnabled ? (
+          {!readOnly && onSetEnabled ? (
             <span className={styles.enabledLabel}>
               {/* 裸 Toggle 看不出控制什么：补可见标签并经 aria-labelledby 关联（docs/design/40 优化 2） */}
               <span className={styles.enabledText} id={`mcp-enabled-${name}`}>

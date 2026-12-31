@@ -29,6 +29,7 @@ import {
 import { ProcessRegistry } from "./processRegistry";
 import {
   type EnumerateProcesses,
+  type ProcessSnapshot,
   type ProcessSnapshotRow,
   ProcessWatcher,
   WATCH_TIMING,
@@ -48,6 +49,8 @@ const PERSIST_FILE_VERSION = 1;
 class ProcService {
   readonly registry = new ProcessRegistry({
     onChange: (sessionId) => {
+      // abandonAll 也会触发变更；最终快照写完后不能用清空的登记表覆盖它。
+      if (this.quitMode) return;
       this.schedulePush(sessionId);
       this.schedulePersist();
     },
@@ -56,14 +59,16 @@ class ProcService {
   private watcher: ProcessWatcher;
   private enumerate: EnumerateProcesses;
   private pushTimers = new Map<SessionId, ReturnType<typeof setTimeout>>();
-  /** 退出时「保留」则放弃登记不 kill。 */
-  private quitKeep = false;
+  private quitMode?: "kill" | "keep";
   /** 上次非正常退出的残留提示（§5.4 P0）；消费一次后清空。 */
   private residualNotice = false;
   /** 会话 JSONL 锚点：SessionId 每次启动都换，落盘与重启收养只认 sessionFile。 */
   private readonly sessionFiles = new Map<SessionId, string>();
   /** 上次运行留下、还没被同名会话认领的登记项（认领时才进桶，避免幽灵行）。 */
   private pendingAdopt: PersistedProc[] = [];
+  private startupSnapshot?: Promise<ProcessSnapshot | null>;
+  /** 同一 JSONL 可能在系统枚举期间关闭再重开；只能由最后一次仍有效的请求认领。 */
+  private readonly claims = new Map<string, { sessionId: SessionId }>();
   /** 用户点过「忽略」的进程，跨重启保持忽略；启动收养时按存活收敛。 */
   private ignoredMap = new Map<string, PersistedIgnored>();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -95,8 +100,8 @@ class ProcService {
   }
 
   /** piSession 转发 bash tool_execution_end。 */
-  noteBashEnd(sessionId: SessionId, toolCallId?: string): void {
-    this.watcher.noteBashEnd(sessionId, toolCallId);
+  noteBashEnd(sessionId: SessionId, toolCallId?: string, skipped = false): void {
+    this.watcher.noteBashEnd(sessionId, toolCallId, skipped);
   }
 
   list(sessionId: SessionId): ManagedProcess[] {
@@ -230,14 +235,16 @@ class ProcService {
     return { stopped };
   }
 
-  /** pi dispose：只取消未决 bash 边界，**不**清登记（有意留下的服务继续可见可停）。 */
+  /** 实例退出时只取消未决的 Bash 探测和认领，不清除已登记的后台服务。 */
   noteSessionDisposed(sessionId: SessionId): void {
     this.watcher.cancelSession(sessionId);
+    const file = this.sessionFiles.get(sessionId);
+    if (file && this.claims.get(file)?.sessionId === sessionId) this.claims.delete(file);
   }
 
   /** 会话登记清理（stopAll 之后或用户要求清空）；是否 kill 由调用方先决定。 */
   clearSession(sessionId: SessionId): void {
-    this.watcher.cancelSession(sessionId);
+    this.noteSessionDisposed(sessionId);
     this.registry.clearSession(sessionId);
     const timer = this.pushTimers.get(sessionId);
     if (timer) {
@@ -252,46 +259,49 @@ class ProcService {
    * 认领时才进桶——行要能被 5s 对账与详情轮询纠错，挂在一个没有会话的桶里没有意义。
    */
   noteSessionFile(sessionId: SessionId, sessionFile: string | null): void {
-    if (!sessionFile) return;
+    if (!sessionFile || this.quitMode) return;
     this.sessionFiles.set(sessionId, sessionFile);
+    if (this.registry.listAliveBySession(sessionId).length) this.schedulePersist();
     void this.claimPending(sessionId, sessionFile);
   }
 
-  /** 上次运行的条目先在这里验存活，验过的进待认领池，等对应会话开起来才成行。 */
+  /** 启动时异步核验磁盘记录，先打开会话也要等这次枚举确认身份才能认领。 */
   async adoptSurvivors(): Promise<void> {
     const file = loadProcRegistry();
     this.ignoredMap = new Map(
       file.ignored.map((item) => [procIdentity(item.sessionFile, item.pid, item.startedAt), item]),
     );
     if (file.entries.length === 0) return;
-    const snapshot = await this.enumerate();
-    if (!snapshot) {
-      // 枚举失败 ≠ 进程消失，但也拿不到证据：条目原样留着，下次启动再判
-      this.pendingAdopt = file.entries;
-      return;
-    }
+    // 首屏恢复和退出都不等 PowerShell。先保留线索供认领、空闲保护与退出写盘，
+    // 只有快照核验通过才允许进入实际登记表。
+    this.pendingAdopt = file.entries.filter(
+      (entry) => !this.ignoredMap.has(procIdentity(entry.sessionFile, entry.pid, entry.startedAt)),
+    );
+    this.startupSnapshot = this.enumerate();
+    const snapshot = await this.startupSnapshot;
+    this.startupSnapshot = undefined;
+    if (!snapshot || this.quitMode) return;
     // 忽略项也按存活收敛：进程已经没了还留着键，等于给未来同 pid 的进程发免死金牌
     for (const [key, item] of [...this.ignoredMap]) {
       const row = snapshot.get(item.pid);
       if (!row || isPidReuse(item, row)) this.ignoredMap.delete(key);
     }
-    this.pendingAdopt = file.entries.filter(
-      (entry) =>
-        !this.ignoredMap.has(procIdentity(entry.sessionFile, entry.pid, entry.startedAt)) &&
-        (() => {
-          const row = snapshot.get(entry.pid);
-          return !!row && !isPidReuse(entry, row);
-        })(),
-    );
+    this.pendingAdopt = this.pendingAdopt.filter((entry) => {
+      const row = snapshot.get(entry.pid);
+      return !!row && !isPidReuse(entry, row);
+    });
     this.persist();
   }
 
   private async claimPending(sessionId: SessionId, sessionFile: string): Promise<void> {
+    if (!this.pendingAdopt.some((entry) => entry.sessionFile === sessionFile)) return;
+    const claim = { sessionId };
+    this.claims.set(sessionFile, claim);
+    const snapshot = await (this.startupSnapshot ?? getProcessSnapshot(CLAIM_SNAPSHOT_MAX_AGE_MS));
+    if (this.claims.get(sessionFile) !== claim) return;
+    this.claims.delete(sessionFile);
+    if (!snapshot || this.sessionFiles.get(sessionId) !== sessionFile) return;
     const take = this.pendingAdopt.filter((entry) => entry.sessionFile === sessionFile);
-    if (take.length === 0) return;
-    // 启动收养刚枚举过，15s 内的快照直接用；拿不到就整批留到下次认领，不登记未验证的进程
-    const snapshot = await getProcessSnapshot(CLAIM_SNAPSHOT_MAX_AGE_MS);
-    if (!snapshot) return;
     this.pendingAdopt = this.pendingAdopt.filter((entry) => entry.sessionFile !== sessionFile);
     for (const entry of take) {
       const row = snapshot.get(entry.pid);
@@ -345,13 +355,17 @@ class ProcService {
 
   /** 应用退出：kill 或放弃。两条路都要先把在世项写盘，abandonAll 之后就没有登记表了。 */
   prepareQuit(mode: "kill" | "keep"): number {
+    if (this.quitMode) return 0;
+    this.quitMode = mode;
+    this.claims.clear();
+    for (const timer of this.pushTimers.values()) clearTimeout(timer);
+    this.pushTimers.clear();
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
     }
     this.persist();
     if (mode === "keep") {
-      this.quitKeep = true;
       this.registry.abandonAll();
       this.watcher.dispose();
       return 0;
@@ -364,7 +378,7 @@ class ProcService {
   }
 
   isQuitKeep(): boolean {
-    return this.quitKeep;
+    return this.quitMode === "keep";
   }
 
   /** 启动时发现上次非正常退出（§5.4 P0）。 */

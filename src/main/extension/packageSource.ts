@@ -119,7 +119,7 @@ export function parsePackageSource(input: string): ParsedPackageSource {
 
 /**
  * 推导安装目录。
- * - npm user → `<agentDir>/npm/<name>`（scoped 为 `npm/@scope/name`）
+ * - npm user → `<agentDir>/npm/node_modules/<name>`（含 scope）
  * - git user → `<agentDir>/git/<host>/<path>`
  * - project 在对应目录下用 `<cwd>/.pi/{npm,git}`
  * - local 相对路径以所属 settings.json 的目录为基准
@@ -146,7 +146,7 @@ export function resolveInstallPath(
     : options.agentDir;
   if (!root) return null;
   if (parsed.kind === "npm") {
-    return path.join(root, "npm", parsed.identity);
+    return path.join(root, "npm", "node_modules", parsed.identity);
   }
   return path.join(root, "git", parsed.identity);
 }

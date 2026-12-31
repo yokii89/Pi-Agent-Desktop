@@ -365,7 +365,7 @@ export class ProcessWatcher {
    * tool_execution_end（bash）：+settleMs 再快照 S1 并 diff 登记。
    * 缺少 toolCallId 时只能确认唯一在途调用，不能猜测并发调用的归属。
    */
-  noteBashEnd(sessionId: SessionId, toolCallId?: string): void {
+  noteBashEnd(sessionId: SessionId, toolCallId?: string, skipped = false): void {
     if (this.disposed) return;
     const calls = this.pending.get(sessionId);
     const entry =
@@ -377,6 +377,16 @@ export class ProcessWatcher {
     if (!entry) return;
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = null;
+    if (skipped) {
+      // 未执行的边界没有任何子进程。同步撤销，迟到的 S0 由 noteBashStart 的实例检查拦下。
+      calls?.delete(entry.state.toolCallId);
+      if (!calls?.size) this.pending.delete(sessionId);
+      const boundaries = this.reclaimBoundaries.get(sessionId);
+      boundaries?.delete(entry.state);
+      if (!boundaries?.size) this.reclaimBoundaries.delete(sessionId);
+      this.reclaimRows.delete(entry.state);
+      return;
+    }
     if (entry.state.baseline === null) {
       // baseline 还在枚举：先记下 end，baseline 返回后再按剩余 settle 收口
       entry.endedAt = Date.now();

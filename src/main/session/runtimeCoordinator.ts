@@ -1,7 +1,7 @@
 /**
  * Session Runtime Coordinator（docs/design/16 §8、§6.1）。
  * 包装 piSession.startSession：ready barrier、启动原因、runtime 快照、结构化超限错误。
- * 不重写 JSONL/RPC 传输层。
+ * 进程通信由会话层负责。
  */
 
 import type {
@@ -367,7 +367,7 @@ export function noteSessionSpawned(input: {
   pushRuntimeChanged(rec);
 }
 
-/** 标记 RPC 已可用（start IPC 模型对齐后 / ready 探针成功）。 */
+/** 标记运行时已可用（start IPC 模型对齐后 / ready 探针成功）。 */
 export function markRuntimeReady(sessionId: SessionId): void {
   const rec = ensureRecord(sessionId, {});
   if (!hasSession(sessionId)) return;
@@ -397,7 +397,7 @@ export function currentExtensionFingerprint(projectDir?: string | null): string 
 }
 
 /**
- * RPC ready barrier：对存活实例发轻量 get_state 探针。
+ * 运行时就绪检查：对存活实例发轻量 state 探针。
  * spawn 成功不等于 ready；探针成功才把状态推进到 ready/idle。
  */
 export async function waitRuntimeReady(
@@ -430,7 +430,7 @@ export async function waitRuntimeReady(
       try {
         const state = await fetchSessionState(sessionId, Math.max(1, deadline - Date.now()));
         if (!state || typeof state !== "object" || Array.isArray(state)) {
-          throw new Error("get_state 返回无效状态");
+          throw new Error("state 返回无效状态");
         }
         if (!hasSession(sessionId) || records.get(sessionId) !== rec) {
           throw new Error("pi 进程已退出");
@@ -457,9 +457,9 @@ export async function waitRuntimeReady(
     patchRecord(sessionId, {
       state: "failed",
       errorCode: "runtime-ready-timeout",
-      errorMessage: `RPC ready 探测超时：${lastError}`,
+      errorMessage: `运行时就绪探测超时：${lastError}`,
     });
-    throw Object.assign(new Error("RPC ready 探测超时"), {
+    throw Object.assign(new Error("运行时就绪探测超时"), {
       code: "runtime-ready-timeout" as SessionRuntimeErrorCode,
     });
   })();
@@ -756,7 +756,7 @@ export function listRuntimeSnapshots(includeHidden = false): SessionRuntimeSnaps
   return visible.map(toSnapshot);
 }
 
-/** 设置页的完整存活清单：只读内存，包含预热实例，不发 RPC、不刷新活动时间。 */
+/** 设置页的完整存活清单：只读内存，包含预热实例，不向运行时发请求、不刷新活动时间。 */
 export function listLiveSessionSnapshots(): LiveSessionSnapshot[] {
   return listRuntimeSnapshots(true).flatMap((snapshot) => {
     const pid = getSessionPid(snapshot.sessionId);

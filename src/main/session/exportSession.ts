@@ -1,22 +1,18 @@
-import { execFile } from "node:child_process";
 import fsp from "node:fs/promises";
 import os from "node:os";
-import { promisify } from "node:util";
+import path from "node:path";
 import { dialog, type SaveDialogOptions } from "electron";
 import { t } from "../../shared/i18n";
 import type { SessionExportRequest } from "../../shared/ipc";
-import { getSettings } from "../settings/settings";
+import { runAgentTask } from "../agent/agentTask";
 import { getMainWindow } from "../window/createMainWindow";
 import { buildSessionMarkdown, toExportFileName } from "./exportMarkdown";
-import { resolvePiCommand } from "./piLauncher";
 import { exportHtml, liveSessionIdForFile } from "./piSession";
+import { sessionFileKey } from "./sessionRegistry";
 import { assertSessionFile, readSessionTranscript } from "./sessionTranscriptRead";
 
-const execFileAsync = promisify(execFile);
 /** 大会话的 HTML 生成是 pi 侧同步渲染，给足时间但不无限挂起。 */
 const HTML_EXPORT_TIMEOUT_MS = 60_000;
-/** CLI 只有一行 "Exported to"，留出 stderr 噪声余量。 */
-const HTML_EXPORT_MAX_BUFFER = 4 * 1024 * 1024;
 
 async function pickSavePath(options: SaveDialogOptions): Promise<string | null> {
   const parent = getMainWindow();
@@ -56,8 +52,8 @@ export async function exportSessionMarkdown(
 
 /**
  * 导出会话记录为 HTML（pi 原生导出）：
- * - 存活实例走 RPC `export_html`：读 pi 内存态，包含系统提示词、工具定义与扩展自定义工具渲染；
- * - 冷会话走 `pi --export <jsonl> <html>`：独立导出同一份文件，不额外拉起常驻会话。
+ * - 存活实例读会话内存态，包含系统提示词、工具定义与扩展自定义工具渲染；
+ * - 冷会话只读文件，不加载扩展或新建常驻会话。
  */
 export async function exportSessionHtml(
   req: SessionExportRequest,
@@ -71,6 +67,9 @@ export async function exportSessionHtml(
   });
   if (!target) return null;
 
+  if (sessionFileKey(target) === sessionFileKey(resolved)) {
+    throw new Error(t("sidenav.session.exportFailed"));
+  }
   const liveId = liveSessionIdForFile(resolved);
   if (liveId) {
     await exportHtml(liveId, target);
@@ -80,26 +79,19 @@ export async function exportSessionHtml(
   return { path: target };
 }
 
-/** 冷会话的独立导出：pi 的 `--export` 在加载扩展前就退出，不产生常驻进程。 */
 async function exportHtmlStandalone(input: string, output: string): Promise<void> {
-  const { file, args } = resolvePiCommand(getSettings().piExecutablePath);
+  // SDK 1.10 的 exportFromFile 会通过 SessionManager.open 就地升级旧版 JSONL。
+  // 只能让它迁移临时副本；主进程负责在任务超时或崩溃后同样清理。
+  const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), "pidesk-export-"));
   try {
-    await execFileAsync(file, [...args, "--export", input, output], {
-      cwd: os.homedir(),
-      env: process.env,
-      windowsHide: true,
-      timeout: HTML_EXPORT_TIMEOUT_MS,
-      maxBuffer: HTML_EXPORT_MAX_BUFFER,
-    });
-  } catch (err) {
-    // pi 把失败原因写在 stderr；超时 / 启动失败时退回系统错误文本
-    const stderr = (err as { stderr?: unknown }).stderr;
-    const detail =
-      typeof stderr === "string"
-        ? stderr.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(" ")
-        : "";
-    throw new Error(
-      detail || (err instanceof Error ? err.message : t("sidenav.session.exportFailed")),
+    const file = path.join(scratch, "snapshot.jsonl");
+    await fsp.copyFile(input, file);
+    await runAgentTask(
+      os.homedir(),
+      { op: "exportFile", file, outputPath: output },
+      HTML_EXPORT_TIMEOUT_MS,
     );
+  } finally {
+    await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 3 });
   }
 }

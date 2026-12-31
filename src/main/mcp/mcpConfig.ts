@@ -12,9 +12,8 @@ import type {
 /**
  * 用户级 mcp.json（~/.pi/agent/mcp.json）的读写与校验。
  *
- * RPC 模式下 pi 没有 MCP 配置管理命令面（docs/design/39 §1），PiDesk 直接编辑该文件，
- * 校验规则对齐 pi `packages/coding-agent/src/core/mcp-servers.ts` 的 validateMcpServerConfig；
- * mcp.json 在每次 session_start 重读，保存后经 switch_session 重载会话生效。
+ * PiDesk 直接编辑该文件，校验规则对齐 pi 的 validateMcpServerConfig。
+ * 保存配置不主动连接服务器；活跃会话需重载后才应用变更。
  * 本模块保持纯 Node（不引 electron），供 vitest 直测。
  */
 

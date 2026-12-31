@@ -16,9 +16,9 @@
 
 </div>
 
-> There are many agent clients — this one runs on your own pi.
+> The official Pi SDK, with your existing model settings and session history.
 
-PiDesk is the Windows desktop client for the open-source coding agent [pi](https://github.com/earendil-works/pi). It does not reimplement the agent: pi runs as a `--mode rpc` child process (JSONL over stdio) and PiDesk drives it. Session history stays in pi's native JSONL files, so the pi in your terminal and the pi in PiDesk are the same data. The **[official website](https://pidesk-web.pages.dev/)** carries the visual tour and two recorded walkthroughs.
+PiDesk is the Windows desktop client for the open-source coding agent [pi](https://github.com/earendil-works/pi). This branch runs the official Pi SDK in a separate Electron utility process for each session. No separate Pi CLI installation is required. Session history stays in pi's native JSONL files, so the pi in your terminal and the pi in PiDesk are the same data. The **[official website](https://pidesk-web.pages.dev/)** carries the visual tour and two recorded walkthroughs.
 
 ## The client, not a second agent
 
@@ -26,7 +26,7 @@ PiDesk is the Windows desktop client for the open-source coding agent [pi](https
 - **Session history stays in pi's own files.** No transcript copy, no second sync, no question of which copy wins — PiDesk keeps only markers such as titles, archive flags and pins. Uninstall it and your sessions still open in the terminal.
 - **MCP config lives in pi's user-level `mcp.json`**, shared with the CLI.
 - **No PiDesk account and no PiDesk model quota.** Model auth stays in pi's own config; GitHub sign-in is optional and exists to sync settings.
-- When pi evolves the protocol, there is no second implementation to chase.
+- The SDK updates with PiDesk, independently of the pi executable on your PATH.
 
 ## Features
 
@@ -68,7 +68,7 @@ Splitting reuses a terminal that is already running rather than starting another
 PiDesk doesn't invent an ecosystem, it hosts one.
 
 - **Extensions** — manage pi packages: install, uninstall, enable, globally or per project, with resource-level toggles for extensions, skills, prompt templates and themes.
-- **MCP servers** — edit configs, probe status, hot-reload into running sessions; the market offers official-registry search plus curated one-click templates, so you never hand-type JSON. `mcp__*` calls render in the transcript with the same status rows. (Requires pi ≥ 0.99.0.)
+- **MCP servers** — edit configs, probe status, hot-reload into running sessions; the market offers official-registry search plus curated one-click templates, so you never hand-type JSON. `mcp__*` calls render in the transcript with the same status rows.
 - **View SDK** (`@pidesk/view-sdk`) — a serializable View protocol with capability negotiation and graceful degradation, so extensions ship UI into 8 placement slots while pi itself stays untouched.
 - **Scheduled tasks** and **usage statistics** (summary cards, daily / monthly trends, per-model breakdown).
 
@@ -87,7 +87,7 @@ A client should not become a second agent. Each of these was buildable, and each
 | Not built | Why |
 | --- | --- |
 | A copy of the transcript | Message bodies stay in pi's native JSONL; PiDesk keeps markers plus whole-session export as Markdown or HTML. |
-| Bundled pi | No agent in the installer. You point PiDesk at your local pi executable; it probes the version and launches it. |
+| A bundled CLI | PiDesk calls the SDK directly. There is no separate pi command to install, locate or update. |
 | An account system | Model auth belongs to pi. Skip GitHub sign-in and everything still works. |
 | Chat bubbles | Agent output was always a document. |
 | Reinvented agent features | Sub-agents, permission gates and sandboxing belong to pi's extension ecosystem — PiDesk renders them, and lets extensions register views and access modes through the SDK. |
@@ -95,19 +95,15 @@ A client should not become a second agent. Each of these was buildable, and each
 
 ## Get started
 
-1. Install the pi CLI — `npm install -g @earendil-works/pi-coding-agent` — and configure model auth in pi.
-2. Download the NSIS installer from [Releases](https://github.com/yokii89/Pi-Agent-Desktop/releases) (SHA-256 checksums included).
-3. On first launch, set the pi executable path and a working directory in Settings, then create a task.
-
-![Settings → Configuration: pi executable path and probed version](./assets/images/pi-executable.webp)
-
-*Settings → Configuration: point PiDesk at your local pi executable — it probes the version and reports readiness.*
+1. Download an installer from [Releases](https://github.com/yokii89/Pi-Agent-Desktop/releases) or build this branch. These instructions apply to builds showing the embedded Pi SDK under Settings → Configuration. Older releases still require the Pi CLI.
+2. Configure model credentials in Settings or reuse your existing Pi configuration.
+3. Select a project directory and create a task. Bash tools, remote extension packages and local MCP servers still need their respective shell, Git, package manager or server program.
 
 Prefer to watch before you install? The [website](https://pidesk-web.pages.dev/#demo) has two walkthroughs captured from a running build: the full MCP flow, and picking a page element into the chat.
 
 ## Local development
 
-Requirements: Windows 10/11 · Node.js ≥ 20 · [pnpm](https://pnpm.io) (locked by `packageManager`) · pi CLI
+Requirements: Windows 10/11 · Node.js ≥ 22.19 · [pnpm](https://pnpm.io) (locked by `packageManager`)
 
 ```bash
 pnpm install   # run pnpm run rebuild:native first if node-pty needs an Electron ABI rebuild
@@ -121,6 +117,7 @@ pnpm dist      # NSIS installer and SHA-256 checksums into release/
 | `pnpm build` / `pnpm start` | Build, then run the built output |
 | `pnpm dist` / `pnpm release` | Package / bump version + tag to trigger the CI release |
 | `pnpm typecheck` / `pnpm lint` | tsc strict / Biome format + lint |
+| `pnpm check:agent-runtime` | Offline SDK smoke test; [Windows packaged verification](./scripts/agentRuntime/README.md) |
 | `pnpm test:view` / `pnpm test:sdk:coverage` | Protocol & SDK tests / SDK coverage |
 
 Pushing a `v*` tag triggers GitHub Actions to build and publish to Releases. Release notes live in `release-notes/<tag>.md`, bilingual.
@@ -129,7 +126,8 @@ Pushing a `v*` tag triggers GitHub Actions to build and publish to Releases. Rel
 
 | Directory | Role |
 | --- | --- |
-| `src/main` | Electron main process: pi RPC driver, terminal pty, embedded browser, git, MCP, window & settings |
+| `src/main` | Electron main process: session scheduling, terminal pty, embedded browser, git, MCP, window & settings |
+| `src/runtime` | Isolated Pi SDK sessions, tools, extensions and one-off tasks |
 | `src/preload` | `contextBridge` whitelisted API (`window.pidesk`) |
 | `src/renderer` | React 19 UI: session area, panels, settings, extension view host |
 | `src/shared` | IPC protocol, i18n message tables, shared types |

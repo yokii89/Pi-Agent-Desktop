@@ -40,12 +40,16 @@ export const extensionMessages = defineMessages({
     "zh-CN": "安装中…",
     "en-US": "Installing…",
   },
+  "extensions.install.busy": {
+    "zh-CN": "已有安装或卸载任务在进行，请稍后再试。",
+    "en-US": "A package operation is already in progress. Try again later.",
+  },
+  "extensions.install.invalidSource": {
+    "zh-CN": "请输入有效的包来源。",
+    "en-US": "Enter a valid package source.",
+  },
   "extensions.install.failed": { "zh-CN": "安装失败", "en-US": "Install failed" },
   "extensions.install.success": { "zh-CN": "安装成功", "en-US": "Installed" },
-  "extensions.install.exitFailed": {
-    "zh-CN": "失败（退出码 {code}）",
-    "en-US": "Failed (exit code {code})",
-  },
   "extensions.uninstall": { "zh-CN": "卸载", "en-US": "Uninstall" },
   "extensions.uninstallConfirm.title": {
     "zh-CN": "卸载扩展？",
@@ -91,8 +95,8 @@ export const extensionMessages = defineMessages({
     "en-US": "Remove package",
   },
   "extensions.removeDialog.message": {
-    "zh-CN": "确定卸载「{name}」？\n\n将执行 pi remove，并从设置中移除。",
-    "en-US": "Remove “{name}”?\n\nThis runs pi remove and removes it from settings.",
+    "zh-CN": "确定卸载「{name}」并从设置中移除？",
+    "en-US": "Uninstall “{name}” and remove it from settings?",
   },
   "extensions.kind.local": { "zh-CN": "本地", "en-US": "Local" },
   "extensions.dirMissing": { "zh-CN": "目录缺失", "en-US": "Folder missing" },
@@ -218,9 +222,5 @@ export const extensionMessages = defineMessages({
   "extensions.settings.connectFailed": {
     "zh-CN": "扩展设置连接失败：{message}",
     "en-US": "Failed to connect extension settings: {message}",
-  },
-  "extensions.settings.unsupported": {
-    "zh-CN": "当前 pi 版本不支持独立加载扩展设置，请升级后重试。",
-    "en-US": "This pi version cannot load standalone extension settings. Upgrade and try again.",
   },
 });

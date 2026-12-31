@@ -98,6 +98,77 @@ describe("procService 重启收养", () => {
     expect(proc).toMatchObject({ pid: 400, origin: "job", sessionId: "sess_new" });
   });
 
+  it("启动枚举未结束就打开会话：复用同一快照，只让仍在使用文件的实例认领", async () => {
+    const saved = entry();
+    store.load.mockReturnValue(file([saved]));
+    const svc = service([ALIVE]);
+    const adopting = svc.adoptSurvivors();
+    svc.noteSessionFile("old", saved.sessionFile);
+    svc.noteSessionDisposed("old");
+    svc.noteSessionFile("current", saved.sessionFile);
+    expect(svc.listAllAlive()).toEqual([]);
+    await adopting;
+    expect(svc.listAllAlive()).toMatchObject([{ sessionId: "current", pid: saved.pid }]);
+    expect(getProcessSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("认领发起后实例退出：迟到的复核保留线索，后续重开仍可认领", async () => {
+    const saved = entry();
+    store.load.mockReturnValue(file([saved]));
+    const svc = service([ALIVE]);
+    await svc.adoptSurvivors();
+    svc.noteSessionFile("closed", saved.sessionFile);
+    svc.noteSessionDisposed("closed");
+    await Promise.resolve();
+    expect(svc.listAllAlive()).toEqual([]);
+    svc.noteSessionFile("reopened", saved.sessionFile);
+    await Promise.resolve();
+    expect(svc.listAllAlive()).toMatchObject([{ sessionId: "reopened", pid: saved.pid }]);
+  });
+
+  it("就绪后等待复核期间关闭的实例不能抢走新实例的登记", async () => {
+    const saved = entry();
+    store.load.mockReturnValue(file([saved]));
+    const svc = service([ALIVE]);
+    await svc.adoptSurvivors();
+    svc.noteSessionFile("old", saved.sessionFile);
+    svc.noteSessionDisposed("old");
+    svc.noteSessionFile("new", saved.sessionFile);
+    await Promise.resolve();
+    expect(svc.listAllAlive()).toMatchObject([{ sessionId: "new", pid: saved.pid }]);
+  });
+
+  it("启动时用户立即退出并保留作业：枚举未完成的条目仍然落盘，迟到结果不写回", async () => {
+    const saved = entry();
+    store.load.mockReturnValue(file([saved]));
+    const svc = service([ALIVE]);
+    const adopting = svc.adoptSurvivors();
+    svc.noteSessionFile("early", saved.sessionFile);
+    svc.prepareQuit("keep");
+    expect(store.save).toHaveBeenCalledWith(file([saved]));
+    await adopting;
+    expect(store.save).toHaveBeenCalledTimes(1);
+    expect(svc.listAllAlive()).toEqual([]);
+  });
+
+  it("退出时放弃内存登记不会在合批计时器里把已保留的作业清空", async () => {
+    vi.useFakeTimers();
+    try {
+      const saved = entry();
+      const svc = service([ALIVE]);
+      svc.noteSessionFile("live", saved.sessionFile);
+      svc.registry.register({ ...saved, sessionId: "live" });
+      svc.prepareQuit("keep");
+      await vi.runAllTimersAsync();
+      expect(store.save).toHaveBeenCalledTimes(1);
+      expect(store.save).toHaveBeenLastCalledWith(
+        file([expect.objectContaining({ pid: saved.pid, sessionFile: saved.sessionFile })]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("换个会话不开同名 sessionFile 就不会误认领", async () => {
     store.load.mockReturnValue(file([entry()]));
     const svc = service([ALIVE]);

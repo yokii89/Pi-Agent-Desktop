@@ -205,7 +205,7 @@ function runExport(
 
 /**
  * 「导出记录」条目（docs/design/45）：点击展开二级菜单，由用户选格式。
- * Markdown 是 PiDesk 自研转换；HTML 交给 pi 原生导出（存活会话走 RPC，冷会话走 CLI）。
+ * Markdown 是 PiDesk 自研转换；HTML 由 SDK 导出（存活会话用原实例，冷会话用独立任务）。
  * 未落盘的新会话没有可导出的文件，返回 null = 整行不展示。
  */
 export function exportItem(

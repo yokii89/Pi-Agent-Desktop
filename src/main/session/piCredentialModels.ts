@@ -16,7 +16,7 @@ export interface CredentialModelAuth {
 export interface FetchCredentialModelsOptions {
   /** 测试可注入；默认读取当前 pi agent 目录。 */
   sourceAgentDir?: string;
-  /** 测试可注入；默认走短连 pi RPC 探测。 */
+  /** 测试可注入；默认走隔离的 SDK 模型服务。 */
   fetchAvailableModels?: (
     timeoutMs?: number,
     requiredProvider?: string,

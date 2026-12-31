@@ -124,6 +124,7 @@ async function main() {
   rmSync(releaseDir, { recursive: true, force: true });
 
   log("编译主进程 / 预加载（tsc）");
+  await run(tscBin, ["-p", "packages/view-sdk/tsconfig.build.json"]);
   await run(tscBin, ["-p", "tsconfig.main.json"]);
 
   log("构建渲染层（vite build）");

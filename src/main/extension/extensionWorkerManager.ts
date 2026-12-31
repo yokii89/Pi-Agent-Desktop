@@ -1,42 +1,27 @@
 /**
  * Extension Worker 管理器（docs/design/16 Phase F / §9）。
  *
- * ## Spike 结论（选择性加载）
- * pi CLI **支持**按路径加载扩展、并关闭包发现：
- *   `--no-extensions` / `-ne`  禁用扩展发现（显式 `-e` 仍生效）
- *   `--extension` / `-e <path>`  加载指定扩展文件（可多次）
- * 因此 Worker 使用真正的选择性边界，而不是环境变量约定：
- *   `pi --mode rpc --no-session -ne --no-skills -np -ns --no-themes -e <worker-safe...>`
- * 若上游去掉 `-ne`/`-e`，本模块将 selectiveLoadSupported=false，
- * settings 只展示静态 Catalog + 诊断，**不**全量执行扩展。
+ * 只将静态清单中 worker-safe 且已启用的绝对路径交给独立内存 Runtime。
+ * 不发现其它扩展，不复用用户会话；未通过就绪握手只展示静态入口和诊断。
  *
  * 生命周期：单实例 + lease 引用计数 + 宽限退出；不计入 maxParallelSessions。
  * auth 标记 role=worker；View Host 拒绝其 access-mode / session widget。
  */
 
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { StringDecoder } from "node:string_decoder";
+import type { AgentOutput } from "../../shared/agent/protocol";
 import type { ExtensionWorkerStatus, WorkerAcquireResult } from "../../shared/contribution";
 import { RUNTIME_READY_TIMEOUT_MS, WORKER_GRACE_EXIT_MS } from "../../shared/contribution";
-import { resolvePiCommand } from "../session/piLauncher";
-import { getSettings } from "../settings/settings";
+import { type AgentProcess, startSdkProcess, stopAgentProcess } from "../agent/agentProcess";
+import { PiDiagnostics } from "../session/piDiagnostics";
 import { closeSessionViews, ensureViewHost, getViewHostRendezvousPath } from "../view/viewHost";
 import { getCatalogSnapshot } from "./contributionCatalog";
-import { buildWorkerArgs } from "./extensionWorkerArgs";
 import { listWorkerSafeExtensionPaths } from "./workerSafe";
 
 /** Worker 连接在 View Host 上的会话归属（非用户 SessionId）。 */
 export const WORKER_SESSION_ID = "__extension_worker__";
 
-/** pi 选择性加载能力探测结果。 */
-export const WORKER_SELECTIVE_LOAD = {
-  /** `-ne` + `-e` 已在本机 pi --help 验证。 */
-  supported: true,
-  evidence: "pi --help: --no-extensions/-ne; --extension/-e <path>",
-} as const;
-
 interface WorkerState {
-  child: ChildProcessWithoutNullStreams | null;
+  child: AgentProcess | null;
   ready: boolean;
   leases: number;
   generation: number;
@@ -79,7 +64,7 @@ function pushWorkerLog(line: string): void {
   console.warn(`[ExtensionWorker] ${line.slice(0, 500)}`);
 }
 
-function request(method: string, fields: Record<string, unknown> = {}): Promise<unknown> {
+function requestWorkerState(): Promise<unknown> {
   const child = state.child;
   if (!child) {
     return Promise.reject(new Error("Extension Worker 未就绪"));
@@ -88,7 +73,7 @@ function request(method: string, fields: Record<string, unknown> = {}): Promise<
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       state.pending.delete(id);
-      reject(new Error("Extension Worker RPC ready 超时"));
+      reject(new Error("Extension Worker ready 超时"));
     }, RUNTIME_READY_TIMEOUT_MS);
     state.pending.set(id, {
       resolve: (value) => {
@@ -101,84 +86,42 @@ function request(method: string, fields: Record<string, unknown> = {}): Promise<
       },
     });
     try {
-      child.stdin.write(`${JSON.stringify({ type: method, ...fields, id })}\n`);
+      child.send({ kind: "request", id, command: { op: "state" } });
     } catch (err) {
       clearTimeout(timer);
       state.pending.delete(id);
-      reject(err instanceof Error ? err : new Error("Worker stdin 写入失败"));
+      reject(err instanceof Error ? err : new Error("Worker 状态请求失败"));
     }
   });
 }
 
-function buildArgs(extensionPaths: string[]): string[] {
-  if (!WORKER_SELECTIVE_LOAD.supported) {
-    // 上游不支持选择性加载时：不启动动态 Worker（由 status 暴露）
-    throw new Error("当前 pi 不支持选择性扩展加载，Extension Worker 已禁用");
+function receiveWorkerOutput(message: AgentOutput, diagnostics: PiDiagnostics): void {
+  if (message.kind === "result") {
+    const pending = state.pending.get(message.id);
+    if (!pending) return;
+    state.pending.delete(message.id);
+    if (message.ok) pending.resolve(message.data);
+    else pending.reject(new Error(message.error));
+  } else if (message.kind === "error") {
+    state.errorMessage = message.message;
+    for (const pending of state.pending.values()) pending.reject(new Error(message.message));
+    state.pending.clear();
+  } else if (message.kind === "extensionError") {
+    diagnostics.extensionError(message.detail);
   }
-  return buildWorkerArgs(extensionPaths);
 }
 
 async function bindWorkerIO(
-  child: ChildProcessWithoutNullStreams,
+  child: AgentProcess,
   generation: number,
+  diagnostics: PiDiagnostics,
 ): Promise<void> {
-  const decoder = new StringDecoder("utf8");
-  let lineBuffer = "";
-
-  child.stdout.on("data", (chunk: Buffer) => {
-    if (state.generation !== generation || state.child !== child) return;
-    lineBuffer += decoder.write(chunk);
-    let nl = lineBuffer.indexOf("\n");
-    while (nl !== -1) {
-      const line = lineBuffer.slice(0, nl).replace(/\r$/, "");
-      lineBuffer = lineBuffer.slice(nl + 1);
-      nl = lineBuffer.indexOf("\n");
-      if (!line.trim()) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (typeof parsed !== "object" || parsed === null) continue;
-      const rec = parsed as { type?: unknown; id?: unknown };
-      if (rec.type === "response") {
-        const id = typeof rec.id === "number" ? rec.id : -1;
-        const pending = state.pending.get(id);
-        if (!pending) continue;
-        state.pending.delete(id);
-        const body = parsed as { success?: unknown; data?: unknown; error?: unknown };
-        if (body.success === true) pending.resolve(body.data);
-        else {
-          pending.reject(
-            new Error(typeof body.error === "string" ? body.error : "Worker 请求失败"),
-          );
-        }
-      }
-    }
+  child.stderr?.on("data", (chunk: Buffer) => {
+    if (state.generation === generation) diagnostics.write(chunk);
   });
 
-  const stderrDecoder = new StringDecoder("utf8");
-  let stderrBuf = "";
-  child.stderr.on("data", (chunk: Buffer) => {
-    if (state.generation !== generation) return;
-    stderrBuf += stderrDecoder.write(chunk);
-    let nl = stderrBuf.indexOf("\n");
-    while (nl !== -1) {
-      const line = stderrBuf.slice(0, nl).trim();
-      stderrBuf = stderrBuf.slice(nl + 1);
-      nl = stderrBuf.indexOf("\n");
-      if (line) pushWorkerLog(line);
-    }
-  });
-
-  child.on("error", (error) => {
-    if (state.child !== child) return;
-    state.errorMessage = error.message;
-    for (const pending of state.pending.values()) pending.reject(error);
-    state.pending.clear();
-  });
-  child.on("exit", () => {
+  void child.closed.then(() => {
+    diagnostics.end();
     if (state.generation !== generation || state.child !== child) return;
     state.child = null;
     state.ready = false;
@@ -191,7 +134,7 @@ async function bindWorkerIO(
     scheduleRestart();
   });
 
-  const response = await request("get_state");
+  const response = await requestWorkerState();
   if (!response || typeof response !== "object" || Array.isArray(response))
     throw new Error("Worker 返回无效状态");
   if (state.child !== child || state.generation !== generation) throw new Error("Worker 已替换");
@@ -206,18 +149,10 @@ async function startWorker(): Promise<void> {
     const requestedGeneration = state.generation;
     await stopping;
     if (state.leases === 0 || state.generation !== requestedGeneration) return;
-    if (!WORKER_SELECTIVE_LOAD.supported) {
-      state.errorMessage = "pi 不支持选择性扩展加载";
-      throw new Error(state.errorMessage);
-    }
+    state.errorMessage = undefined;
     const extensionPaths = listWorkerSafeExtensionPaths(null);
     state.extensionPaths = extensionPaths;
     if (extensionPaths.length === 0) return;
-
-    const cmd = resolvePiCommand(getSettings().piExecutablePath);
-    const args = buildArgs(extensionPaths);
-    // wrapCommand 已把 shim 包进 cmd.exe 时 file/args 已就绪
-    const fullArgs = [...cmd.args, ...args];
 
     let viewEnv: Awaited<ReturnType<typeof ensureViewHost>> | null = null;
     try {
@@ -254,26 +189,30 @@ async function startWorker(): Promise<void> {
     state.generation += 1;
     const generation = state.generation;
     state.ready = false;
-    state.errorMessage = undefined;
-    const child = spawn(cmd.file, fullArgs, {
-      cwd: process.env.USERPROFILE || process.cwd(),
-      env,
-      windowsHide: true,
-    });
+    const diagnostics = new PiDiagnostics(pushWorkerLog, pushWorkerLog);
+    const child = startSdkProcess(
+      {
+        cwd: process.env.USERPROFILE || process.cwd(),
+        env,
+        target: { kind: "worker", extensionPaths },
+      },
+      (message) => {
+        if (state.generation === generation && state.child === child) {
+          receiveWorkerOutput(message, diagnostics);
+        }
+      },
+    );
     state.child = child;
     try {
-      await bindWorkerIO(child, generation);
+      await bindWorkerIO(child, generation, diagnostics);
       state.errorMessage = undefined;
     } catch (err) {
       state.errorMessage = err instanceof Error ? err.message : String(err);
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
       if (state.child === child) {
         state.child = null;
         state.ready = false;
+        closeSessionViews(WORKER_SESSION_ID, "session", true);
+        stopping = stopAgentProcess(child);
       }
       throw err;
     }
@@ -317,25 +256,10 @@ function disposeWorker(): void {
   state.pending.clear();
   closeSessionViews(WORKER_SESSION_ID, "session", true);
   if (!child) return;
-  stopping = new Promise<void>((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      resolve();
-      return;
-    }
-    const timer = setTimeout(() => child.kill(), 2000);
-    timer.unref?.();
-    child.once("close", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-  try {
-    child.stdin.end();
-  } catch {
-    // ignore
-  }
+  stopping = stopAgentProcess(child);
 }
 
+/** 只读取当前 Worker 状态，不会触发加载。 */
 export function getWorkerStatus(): ExtensionWorkerStatus {
   return {
     running: state.child !== null,
@@ -343,7 +267,6 @@ export function getWorkerStatus(): ExtensionWorkerStatus {
     leases: state.leases,
     graceExitScheduled: state.graceTimer !== null,
     workerSafeExtensionCount: state.extensionPaths.length,
-    selectiveLoadSupported: WORKER_SELECTIVE_LOAD.supported,
     extensionPaths: [...state.extensionPaths],
     errorMessage: state.errorMessage,
   };
@@ -357,15 +280,6 @@ export async function acquireWorkerLease(): Promise<WorkerAcquireResult> {
   clearGraceTimer();
   if (state.leases === 0) restartAttempts = 0;
   state.leases += 1;
-  if (!WORKER_SELECTIVE_LOAD.supported) {
-    state.leases = Math.max(0, state.leases - 1);
-    return {
-      status: {
-        ...getWorkerStatus(),
-        errorMessage: "pi 不支持选择性扩展加载，设置页仅展示静态入口",
-      },
-    };
-  }
   try {
     await startWorker();
   } catch (err) {
@@ -374,6 +288,7 @@ export async function acquireWorkerLease(): Promise<WorkerAcquireResult> {
   return { status: getWorkerStatus() };
 }
 
+/** 最后一个使用者离开后才开始宽限倒计时。 */
 export function releaseWorkerLease(): ExtensionWorkerStatus {
   state.leases = Math.max(0, state.leases - 1);
   if (state.leases === 0) {

@@ -7,7 +7,7 @@ import { isModelEntry } from "./piModelOptions";
 
 const MAX_DIAGNOSTIC = 2000;
 const MAX_SEEN = 128;
-// stderr 没有记录分隔符。给同一次 console.error 的续行和独立管道上的 RPC 回包留出合并窗口。
+// stderr 没有记录分隔符。给同一次 console.error 的续行和消息端口上的 SDK 应答留出合并窗口。
 const WARNING_IDLE_MS = 50;
 
 // V8 的 Unexpected token 消息会原样引用多行 JSON，包括未缩进的行和配置值。
@@ -32,7 +32,7 @@ function extensionSummary(record: Record<string, unknown>): string | null {
   return summary ? t("session.diagnostic.extensionError", { name, event, summary }) : null;
 }
 
-/** 每个 RPC 子进程独享一个诊断器，短连只消费模型提示，不产生会话事件。 */
+/** 每个会话或探测进程独享一个诊断器，短连只消费模型提示，不产生会话事件。 */
 export class PiDiagnostics {
   private readonly decoder = new StringDecoder("utf8");
   private readonly seen = new Set<string>();
@@ -107,6 +107,16 @@ export class PiDiagnostics {
     this.line = "";
     const line = raw.trim();
     if (!line) return;
+    // Electron 的 asar 文件探测会触发 Node 的 fs.Stats 弃用提示，不是会话失败。
+    if (
+      /^\(node:\d+\) \[DEP0180\] DeprecationWarning: fs\.Stats constructor is deprecated\.$/.test(
+        line,
+      ) ||
+      /^\(Use `PiDesk --trace-deprecation \.\.\.` to show where the warning was created\)$/.test(
+        line,
+      )
+    )
+      return;
     if (/^Warning:/i.test(line)) {
       this.flush();
       const excerpt = JSON_EXCERPT.exec(line);

@@ -165,8 +165,6 @@ interface SessionMetaValue {
   modelInput: PiModelInputModality[] | null;
   /** 当前会话正在压缩；独立于 agent 轮次，停止入口仍保持可用。 */
   compacting: boolean;
-  /** pi 是否就绪（版本解析成功）。 */
-  piReady: boolean;
   /** 当前会话生效的工作目录。 */
   sessionWorkingDir: string | null;
   /** 当前会话首条非空用户消息（标题回退用）。 */
@@ -176,10 +174,10 @@ interface SessionMetaValue {
    * 走 ref 直读，订阅者（toast 标题解析）不会因流式 delta 每帧重算。
    */
   readLastUserText: (sessionId: SessionId | null) => string | null;
-  /** 若 pi RPC 未启动则启动（不改 phase）；用于模型等 RPC 预热。 */
+  /** 按需启动会话（不改 phase），供模型等操作预热。 */
   ensureSession: (reason?: SessionStartReason) => Promise<SessionId | null>;
   /**
-   * 拉取 pi 斜杠命令（docs/会话进程懒加载方案 §5.2）：active 存活走自身 RPC；
+   * 拉取 pi 斜杠命令（docs/会话进程懒加载方案 §5.2）：active 存活走自身实例；
    * 冷桶借用同 cwd 存活实例或命中 cwd 级缓存，零 spawn；都未命中才 ensureSession。
    */
   getSlashCommands: () => Promise<PiSlashCommand[]>;
@@ -452,7 +450,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [modelProvider, setModelProvider] = useState<string | null>(null);
   const [modelId, setModelId] = useState<string | null>(null);
   const [modelInput, setModelInput] = useState<PiModelInputModality[] | null>(null);
-  const [piReady, setPiReady] = useState(false);
   const [switchingToFile, setSwitchingToFile] = useState<string | null>(null);
 
   const bucketsStateRef = useRef(bucketsState);
@@ -807,7 +804,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (stale()) return;
       const info = state?.modelLabel ? null : await piService.info();
       if (stale() || (!state?.modelLabel && !info)) return;
-      if (info) setPiReady(info.version !== null);
       const provider = state?.modelProvider ?? info?.provider ?? null;
       const model = state?.modelId ?? info?.model ?? null;
       const prefix = provider ? `${provider}/` : "";
@@ -1091,7 +1087,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return sessionService.subscribe((message) => {
       const sessionId = message.sessionId;
 
-      // pi 侧改名（/name、扩展、本应用 rename 的 RPC 回执）：标题只存 session_info
+      // pi 侧改名（/name、扩展、本应用 rename 的回执）：标题只存 session_info
       if (message.type === "event" && message.payload.type === "session_info_changed") {
         const raw = message.payload.name;
         const name = typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
@@ -1281,7 +1277,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   /**
    * 斜杠命令列表（docs/会话进程懒加载方案 §5.2）：命令内容由 pi 配置 + cwd 下的
    * 扩展 / skills / prompt 模板决定，与会话内容无关，同 cwd 可共享。
-   * active 存活 → 自身 RPC（顺手回写缓存）；冷桶 → 借用同 cwd 存活实例；
+   * active 存活 → 自身实例（顺手回写缓存）；冷桶 → 借用同 cwd 存活实例；
    * 借用落空或不存在 → 读 cwd 缓存；全部未命中才 ensureSession——
    * cwd 内第一个进程必须有人生出来（决策 #3）。
    */
@@ -1459,7 +1455,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   /**
    * 重命名：唯一存储是 pi JSONL 的 session_info。
-   * 未落盘的新会话带着运行时 id，由主进程走 RPC；空名 = 清除。
+   * 未落盘的新会话带着运行时 id，由主进程走存活实例；空名 = 清除。
    */
   const renameSession = useCallback(
     (file: string, title: string): void => {
@@ -1652,7 +1648,40 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       context?: SessionPromptContext,
       intent: QueueIntent = "followUp",
     ): Promise<PromptDisposition | null> => {
-      const trimmed = text.trim();
+      let trimmed = text.trim();
+      // Keep the old JSONL and its process bound. Never use another session's cached plan.
+      const action =
+        trimmed === "/clear"
+          ? "clear"
+          : /^\/plan +(new|execute-new)$/i.test(trimmed)
+            ? "plan"
+            : undefined;
+      if (action && !context?.items?.length && !context?.images?.length) {
+        const revision = activeIntentRef.current;
+        const id = activeKeyRef.current;
+        if (id && !bucketsStateRef.current.buckets.get(id)?.processAlive) await ensureSession();
+        const owner = activeKeyRef.current;
+        const commands = owner ? await sessionService.getCommands(owner) : await getSlashCommands();
+        if (
+          activeKeyRef.current !== owner ||
+          (id && id !== owner) ||
+          (id && revision !== activeIntentRef.current)
+        )
+          return null;
+        const command = commands.find((item) => item.desktopAction === action);
+        if (command) {
+          if (action === "clear") {
+            newSession();
+            return "handled";
+          }
+          if (!command.planPath) {
+            showToast(t("native.noPlan"));
+            return null;
+          }
+          trimmed = t("native.executePlan", { path: command.planPath });
+          newSession();
+        }
+      }
       const items = context?.items ?? [];
       const images = context?.images ?? [];
       const displayImages = context?.displayImages ?? [];
@@ -1730,7 +1759,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
         // 同步乐观行（发送瞬间上侧栏，不等 setState 提交）：无 file 桶的 start 恒返回
         // bucketId（无 file 不可能 reuse），先于 start 插入才不会被主进程 start 内的
-        // 模型对齐 RPC 拖延；已有真实 JSONL 的会话磁盘行已覆盖，不插 pending。
+        // 模型对齐请求 拖延；已有真实 JSONL 的会话磁盘行已覆盖，不插 pending。
         // 排队不参与：侧栏标题已由首条消息决定。
         if (!queueing && !bucket?.sessionFile) {
           // 仅图无文时侧栏标题不能空白（docs/design/21）
@@ -1902,6 +1931,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       discardPendingSend,
       drafts,
       dropPendingSummary,
+      ensureSession,
+      getSlashCommands,
+      newSession,
       recoverySource,
       refreshModelState,
       scheduleClaim,
@@ -1924,7 +1956,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   /**
-   * 清空 pi 队列，将 RPC clear_queue 的文本与本地完整载荷对账。
+   * 清空 pi 队列，将 清队返回的文本与本地完整载荷对账。
    * 队列为空或失败返回 null；失败会自行 toast，调用方不必重复提示。
    */
   const clearQueue = useCallback(
@@ -2496,7 +2528,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       modelId,
       modelInput,
       compacting: activeBucket?.compacting === true,
-      piReady,
       sessionWorkingDir,
       firstUserText,
       readLastUserText,
@@ -2552,7 +2583,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       modelId,
       modelInput,
       activeBucket?.compacting,
-      piReady,
       sessionWorkingDir,
       firstUserText,
       readLastUserText,

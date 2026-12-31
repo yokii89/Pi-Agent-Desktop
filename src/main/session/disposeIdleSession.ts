@@ -22,7 +22,7 @@ function canClose(sessionId: SessionId): boolean {
   );
 }
 
-/** 手动结束空闲 pi：核对 RPC 真值及同一进程身份，历史与后台项目进程保留。 */
+/** 手动结束空闲 pi：核对 SDK 状态及同一进程身份，历史与后台项目进程保留。 */
 export async function disposeIdleSession(sessionId: SessionId): Promise<SessionDisposeIdleResult> {
   const token = getSessionProcessToken(sessionId);
   if (!token) return "not-running";

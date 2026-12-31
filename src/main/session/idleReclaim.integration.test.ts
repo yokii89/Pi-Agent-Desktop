@@ -1,32 +1,11 @@
-/**
- * 使用隔离的 Node 子进程充当 pi；实际走 JSONL、pendingRequests、runtime 与 dispose，
- * 不启动真实 pi、不访问用户会话文件。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSdkProcessFixture } from "../../test/sdkProcessFixture";
 
-const fixture = vi.hoisted(() => ({
-  state: { isStreaming: false, isCompacting: false, pendingMessageCount: 0 },
-  script: [
-    "const readline = require('node:readline');",
-    "const state = JSON.parse(process.argv[1]);",
-    "const send = (record) => process.stdout.write(JSON.stringify(record) + '\\n');",
-    "readline.createInterface({ input: process.stdin }).on('line', (line) => {",
-    "  const req = JSON.parse(line);",
-    "  if (req.type === 'prompt' && req.message === 'pending') return;",
-    "  if (req.type === 'prompt' && req.message === 'retry') {",
-    "    send({ type: 'agent_start' });",
-    "    send({ type: 'agent_end', willRetry: true });",
-    "    send({ type: 'auto_retry_start', attempt: 1 });",
-    "  }",
-    "  if (req.type === 'set_thinking_level' && req.level === 'settle') send({ type: 'agent_settled' });",
-    "  if (req.type === 'set_thinking_level' && req.level === 'dialog') send({",
-    "    type: 'extension_ui_request', id: 'question', method: 'confirm', title: 'Continue?',",
-    "  });",
-    "  send({ type: 'response', id: req.id, success: true, data: req.type === 'get_state' ? state : {} });",
-    "});",
-  ].join("\n"),
+const fork = vi.hoisted(() => vi.fn());
+vi.mock("electron", () => ({
+  utilityProcess: { fork },
+  powerMonitor: { on: vi.fn(), off: vi.fn() },
 }));
-vi.mock("electron", () => ({ powerMonitor: { on: vi.fn(), off: vi.fn() } }));
 vi.mock("../settings/settings", () => ({
   getSettings: () => ({
     sessionIdleReclaimMinutes: 30,
@@ -56,12 +35,6 @@ vi.mock("../view/viewHost", () => ({
 vi.mock("../extension/contributionCatalog", () => ({
   getCatalogSnapshot: () => ({ fingerprint: "test" }),
 }));
-vi.mock("./piLauncher", () => ({
-  resolvePiCommand: () => ({
-    file: process.execPath,
-    args: ["-e", fixture.script, JSON.stringify(fixture.state)],
-  }),
-}));
 
 import { setBackgroundJobProbe } from "./backgroundJobs";
 import { disposeIdleSession } from "./disposeIdleSession";
@@ -74,7 +47,6 @@ import {
   listLiveSessions,
   promptSession,
   respondSessionUi,
-  setThinkingLevel,
   startSession,
   waitForSessionDisposal,
 } from "./piSession";
@@ -90,11 +62,31 @@ const BASE = 1_000_000;
 const THRESHOLD = 30 * 60_000;
 let now = BASE;
 let detach = () => {};
+let state = { isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
+let fixture: ReturnType<typeof createSdkProcessFixture>;
 
 beforeEach(() => {
   now = BASE;
   vi.spyOn(Date, "now").mockImplementation(() => now);
-  fixture.state = { isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
+  state = { isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
+  fork.mockReset().mockImplementation(() => {
+    fixture = createSdkProcessFixture();
+    fixture.onRequest.mockImplementation(({ id, command }) => {
+      if (command.op === "prompt" && command.message === "pending") return;
+      if (command.op === "prompt") {
+        fixture.emit({ kind: "event", event: { type: "agent_start" } });
+        fixture.emit({ kind: "event", event: { type: "agent_end", willRetry: true } });
+        fixture.emit({ kind: "event", event: { type: "auto_retry_start", attempt: 1 } });
+      }
+      fixture.emit({
+        kind: "result",
+        id,
+        ok: true,
+        data: command.op === "state" ? state : { disposition: "started" },
+      });
+    });
+    return fixture.child;
+  });
   __resetIdleReclaimForTests();
   __resetRuntimeCoordinatorForTests();
   detach = setBackgroundJobProbe(() => false);
@@ -121,16 +113,16 @@ function age() {
   noteViewingSession({ sessionId: null, sessionPage: false });
 }
 
-describe("空闲回收的实际 RPC 与子进程生命周期", () => {
-  it("设置页手动关闭无需等待回收阈值，核对后结束实际 pi 进程", async () => {
+describe("空闲回收的 SDK 消息与子进程生命周期", () => {
+  it("设置页手动关闭无需等待回收阈值，核对后结束对应进程", async () => {
     const id = await launch();
     expect(await disposeIdleSession(id)).toBe("ended");
     expect(hasSession(id)).toBe(false);
     expect(getRuntimeState(id)).toBe("cold");
     await waitForSessionDisposal(id);
   });
-  it("设置页关闭核对 RPC 后发现排队消息，实际进程继续存活", async () => {
-    fixture.state = { isStreaming: false, isCompacting: false, pendingMessageCount: 1 };
+  it("设置页关闭核对 SDK 后发现排队消息，进程继续存活", async () => {
+    state = { isStreaming: false, isCompacting: false, pendingMessageCount: 1 };
     const id = await launch();
     expect(await disposeIdleSession(id)).toBe("busy");
     expect(hasSession(id)).toBe(true);
@@ -141,7 +133,12 @@ describe("空闲回收的实际 RPC 与子进程生命周期", () => {
     expect((await scanIdleSessions()).reclaimed).toEqual([id]);
     expect(hasSession(id)).toBe(false);
     expect(getRuntimeState(id)).toBe("cold");
+    const previous = fixture;
+    expect(previous.child.postMessage).toHaveBeenLastCalledWith({ kind: "stop" });
     await startSession({ sessionId: id, cwd: process.cwd() });
+    expect(fork).toHaveBeenCalledTimes(2);
+    previous.emit({ kind: "event", event: { type: "agent_start" } });
+    expect(getRuntimeState(id)).toBe("starting");
     expect(hasSession(id)).toBe(true);
     expect(await fetchSessionState(id, 5000)).toMatchObject({ isStreaming: false });
   });
@@ -160,8 +157,8 @@ describe("空闲回收的实际 RPC 与子进程生命周期", () => {
     { isStreaming: true, isCompacting: false, pendingMessageCount: 0 },
     { isStreaming: false, isCompacting: true, pendingMessageCount: 0 },
     { isStreaming: false, isCompacting: false, pendingMessageCount: 1 },
-  ])("真实状态 %j 拦住过期的本地 idle", async (state) => {
-    fixture.state = state;
+  ])("真实状态 %j 拦住过期的本地 idle", async (reported) => {
+    state = reported;
     const id = await launch();
     age();
     expect((await scanIdleSessions()).reclaimed).toEqual([]);
@@ -173,7 +170,7 @@ describe("空闲回收的实际 RPC 与子进程生命周期", () => {
     expect(getRuntimeState(id)).toBe("busy");
     age();
     expect((await scanIdleSessions()).reclaimed).toEqual([]);
-    await setThinkingLevel(id, "settle");
+    fixture.emit({ kind: "event", event: { type: "agent_settled" } });
     expect(getRuntimeState(id)).toBe("idle");
     expect(listIdleReclaimCandidates().find((item) => item.sessionId === id)?.lastActivityAt).toBe(
       now,
@@ -183,7 +180,10 @@ describe("空闲回收的实际 RPC 与子进程生命周期", () => {
   });
   it("未答扩展请求保持进程，答复后重新计时", async () => {
     const id = await launch();
-    await setThinkingLevel(id, "dialog");
+    fixture.emit({
+      kind: "ui",
+      request: { id: "question", method: "confirm", title: "Continue?" },
+    });
     age();
     expect((await scanIdleSessions()).reclaimed).toEqual([]);
     now += 1000;

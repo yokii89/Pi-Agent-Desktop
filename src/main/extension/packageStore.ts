@@ -26,7 +26,7 @@ import {
 
 /**
  * pi settings.packages / 本地资源目录的读写与快照组装。
- * 不 spawn pi；安装/卸载见 packageCli。
+ * 不 spawn pi；安装/卸载见 packageOperations。
  */
 
 function readJsonFile(file: string): Record<string, unknown> | null {

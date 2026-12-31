@@ -13,8 +13,8 @@ import styles from "./ExtensionUiDialog.module.css";
 /**
  * 扩展对话框（pi `ctx.ui.select / confirm / input / editor`）。
  *
- * 一条请求一个对话框，同一会话多条并发时按到达顺序一次只演一个（pi 的 RPC 对话框
- * 本来就是串行的）。Esc / 点遮罩 = 未答（回 `cancelled:true`），**永不留悬空请求**：
+ * SDK 可以并发请求，同一会话按到达顺序一次只显示一个对话框。
+ * Esc / 点遮罩 = 未答（回 `cancelled:true`），**永不留悬空请求**：
  * 主进程在超时 / 会话退出时也会推 `settled` 把窗撤掉。
  */
 export function ExtensionUiDialog({ dialog }: { dialog: PendingUiDialog }) {
@@ -102,7 +102,8 @@ export function ExtensionUiDialog({ dialog }: { dialog: PendingUiDialog }) {
         {dialog.method === "input" ? (
           <input
             className={styles.field}
-            type="text"
+            type={/api[ _-]?key|bot[ _-]?token|密钥|令牌/i.test(dialog.title) ? "password" : "text"}
+            autoComplete="off"
             value={text}
             placeholder={dialog.placeholder || t("ui.extensionDialog.inputPlaceholder")}
             onChange={(event) => setText(event.target.value)}

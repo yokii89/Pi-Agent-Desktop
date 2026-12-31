@@ -43,7 +43,6 @@ export function ExtensionsSettingsPanel() {
             leases: 0,
             graceExitScheduled: false,
             workerSafeExtensionCount: 0,
-            selectiveLoadSupported: true,
             extensionPaths: [],
             errorMessage: t("settings.extensions.workerFailed"),
           });
@@ -83,16 +82,12 @@ export function ExtensionsSettingsPanel() {
   return (
     <div className={styles.panelPad}>
       <div className={styles.panelHint}>
-        {worker?.selectiveLoadSupported === false
-          ? t("settings.extensions.selectiveLoadUnsupported")
-          : worker?.errorMessage
-            ? t("settings.extensions.connectFailed", { error: worker.errorMessage })
-            : worker
-              ? worker.ready
-                ? t("settings.extensions.connected")
-                : worker.running
-                  ? t("settings.extensions.connecting")
-                  : t("settings.extensions.noneRunnable")
+        {worker?.errorMessage
+          ? t("settings.extensions.connectFailed", { error: worker.errorMessage })
+          : worker?.ready
+            ? t("settings.extensions.connected")
+            : worker && !worker.running
+              ? t("settings.extensions.noneRunnable")
               : t("settings.extensions.connecting")}
       </div>
 

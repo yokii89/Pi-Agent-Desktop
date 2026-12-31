@@ -7,6 +7,7 @@ import { normalizeLocalePreference, resolveLocale, setI18nLocale } from "../../s
 import { normalizeInputBuddy } from "../../shared/inputBuddy";
 import { normalizeInputEffect } from "../../shared/inputEffect";
 import type { PideskSettings } from "../../shared/ipc";
+import { nativeFeatures } from "../../shared/nativeFeatures";
 import { clampNavWidth } from "../../shared/navWidth";
 import { normalizeNotificationSettings } from "../../shared/notification";
 import { normalizeProjectFolders } from "../../shared/projectFolders";
@@ -114,6 +115,7 @@ export function isSettingsReadOnly(): boolean {
 export function getSettings(): PideskSettings {
   if (cache) return cache;
   let loaded: Partial<PideskSettings> & {
+    piExecutablePath?: unknown;
     sessionTitles?: unknown;
     browserViewportWidth?: unknown;
     browserViewportHeight?: unknown;
@@ -139,8 +141,9 @@ export function getSettings(): PideskSettings {
   } catch {
     readFailed = true;
   }
-  // 页签尺寸只在实例存活期间保留，旧的面板级尺寸不再透传或写回。
+  // 旧驱动路径和面板级尺寸不再透传或写回，保留其他未知偏好。
   const {
+    piExecutablePath: _legacyPiPath,
     sessionTitles: rawSessionTitles,
     browserViewportWidth: _legacyViewportWidth,
     browserViewportHeight: _legacyViewportHeight,
@@ -183,6 +186,7 @@ export function getSettings(): PideskSettings {
         ? Math.floor(loaded.maxParallelSessions)
         : DEFAULT_SETTINGS.maxParallelSessions,
     // 手改设置文件时把空闲回收阈值夹回合法区间（0 = 关闭，非法回退默认）
+    nativeFeatures: nativeFeatures(loaded.nativeFeatures),
     sessionIdleReclaimMinutes: normalizeSessionIdleReclaimMinutes(loaded.sessionIdleReclaimMinutes),
     notification: normalizeNotificationSettings(loaded.notification),
     // 手改设置文件时把侧栏宽度夹回合法区间（它同时是持久化值与设置同步项）
@@ -249,6 +253,7 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   next.shortcuts = sanitizeShortcutsRecord(next.shortcuts);
   next.sessionOrder = sanitizeSessionOrder(next.sessionOrder) ?? DEFAULT_SETTINGS.sessionOrder;
   next.turnFileChangesHistory = normalizeTurnFileChangesHistory(next.turnFileChangesHistory);
+  next.nativeFeatures = nativeFeatures(next.nativeFeatures);
   next.sessionIdleReclaimMinutes = normalizeSessionIdleReclaimMinutes(
     next.sessionIdleReclaimMinutes,
   );

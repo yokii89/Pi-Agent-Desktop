@@ -320,8 +320,6 @@ export interface ExtensionWorkerStatus {
   graceExitScheduled: boolean;
   /** 可加载的 worker-safe 扩展入口数。 */
   workerSafeExtensionCount: number;
-  /** pi 是否支持选择性加载（spike：`-ne` + `-e`）。 */
-  selectiveLoadSupported: boolean;
   /** worker-safe 扩展入口路径（诊断）。 */
   extensionPaths: string[];
   errorMessage?: string;

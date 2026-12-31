@@ -1,5 +1,5 @@
 import { ArrowRight, ArrowsClockwise, CheckCircle, DownloadSimple } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ACCENT_PRESETS } from "../../../shared/accentColor";
 import type { TranslateFn } from "../../../shared/i18n";
 import type {
@@ -26,6 +26,7 @@ import { Menu, type MenuItem } from "../ui/Menu";
 import { Segmented } from "../ui/Segmented";
 import { Toggle } from "../ui/Toggle";
 import { AccentSwatch } from "./AccentSwatch";
+import { NativeFeaturesSection } from "./NativeFeaturesSection";
 import { PiCacheSection } from "./PiCacheSection";
 import { SettingRow, SettingsSection } from "./SettingRow";
 import styles from "./Settings.module.css";
@@ -192,87 +193,26 @@ interface ConfigPanelProps {
 }
 
 /**
- * 配置：原设置页「pi」区（可执行路径、版本、bash 状态）。
+ * 配置：内置 SDK 版本与 Bash 状态。
  * bash 的选择入口移到「环境」页；这里只展示状态并提供跳转。
  */
 export function ConfigPanel({ onNavigateSection }: ConfigPanelProps) {
   const t = useT();
-  const { showToast } = useUiStore();
-  const [piPath, setPiPath] = useState<string | null>(null);
   const [piInfo, setPiInfo] = useState<PiInfo | null>(null);
-  const [validating, setValidating] = useState(false);
-  const runtimeRequest = useRef(0);
   const [shellProbe, setShellProbe] = useState<PiShellProbe | null>(null);
 
   useEffect(() => {
-    const request = ++runtimeRequest.current;
-    void (async () => {
-      const [settings, info, probe] = await Promise.all([
-        settingsService.get(),
-        piService.info(),
-        piService.shell.get(),
-      ]);
-      if (request !== runtimeRequest.current) return;
-      if (settings) setPiPath(settings.piExecutablePath);
-      setPiInfo(info);
-      setShellProbe(probe);
-      // 启动探测未写入时（如刚装好 pi 再打开设置），再自动补写一次
-      if (!settings?.piExecutablePath && info?.executablePath) {
-        await settingsService.set({ piExecutablePath: info.executablePath });
-        if (request === runtimeRequest.current) setPiPath(info.executablePath);
-      }
-    })();
-    return () => {
-      runtimeRequest.current++;
-    };
+    void piService.info().then(setPiInfo);
+    void piService.shell.get().then(setShellProbe);
   }, []);
-
-  const browsePi = async (): Promise<void> => {
-    const file = await fsService.pickFile();
-    if (!file) return;
-    setValidating(true);
-    const info = await piService.info(file, { refresh: true });
-    setValidating(false);
-    if (!info?.version) {
-      showToast(t("settings.config.piPath.invalid"));
-      return;
-    }
-    const request = ++runtimeRequest.current;
-    setPiPath(file);
-    setShellProbe(null);
-    await settingsService.set({ piExecutablePath: file });
-    showToast(t("settings.config.piPath.validated", { version: info.version }));
-    setPiInfo(info);
-    const probe = await piService.shell.get();
-    if (request === runtimeRequest.current) setShellProbe(probe);
-  };
-
-  const piPathDescription = piPath
-    ? t("settings.config.piPath.configured", { path: piPath })
-    : piInfo?.executablePath
-      ? t("settings.config.piPath.detected", { path: piInfo.executablePath })
-      : t("settings.config.piPath.missing");
 
   return (
     <div className={styles.panel}>
       <h2 className={styles.panelTitle}>{t("settings.section.config")}</h2>
       <SettingsSection title={t("settings.config.group.runtime")}>
         <SettingRow
-          label={t("settings.config.piPath")}
-          description={piPathDescription}
-          control={
-            <Button onClick={() => browsePi()} disabled={validating}>
-              {validating ? t("settings.config.validating") : t("settings.config.browse")}
-            </Button>
-          }
-        />
-        <SettingRow
           label={t("settings.config.piVersion")}
-          description={
-            piInfo?.version
-              ? t("settings.config.piVersion.ready", { version: piInfo.version })
-              : t("settings.config.piVersion.missing")
-          }
+          description={t("settings.config.piVersion.embedded")}
           control={
             <span className={styles.valueText}>
               {piInfo?.version ? `v${piInfo.version}` : t("settings.config.notConnected")}
@@ -293,6 +233,7 @@ export function ConfigPanel({ onNavigateSection }: ConfigPanelProps) {
           }
         />
       </SettingsSection>
+      <NativeFeaturesSection />
       <PiCacheSection />
     </div>
   );
@@ -576,11 +517,7 @@ export function AboutPanel() {
         />
         <SettingRow
           label={t("settings.config.piVersion")}
-          description={
-            piInfo?.executablePath
-              ? t("settings.about.executablePath", { path: piInfo.executablePath })
-              : undefined
-          }
+          description={t("settings.config.piVersion.embedded")}
           control={
             <span className={styles.valueText}>
               {piInfo?.version ? `v${piInfo.version}` : t("settings.config.notConnected")}

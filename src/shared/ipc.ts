@@ -1,3 +1,4 @@
+import type { NativeFeatures } from "./nativeFeatures";
 /**
  * 主进程与渲染进程共享的 IPC 类型与 channel 常量。
  * channel 命名遵循 AGENTS.md：`pidesk:<域>:<动作>`。
@@ -156,8 +157,6 @@ export interface PideskSettings {
   projectFolders?: ProjectFolder[];
   /** 上次使用的项目，启动时恢复。 */
   lastProjectId: string | null;
-  /** pi 可执行文件路径；null 时主进程从 PATH 解析。 */
-  piExecutablePath: string | null;
   terminalShell: TerminalShellKind;
   /** Tab 补全形态；cycle 逐个替换候选，list 一次列出全部（docs/design/60）。 */
   terminalTabCompletion: TerminalTabCompletion;
@@ -234,6 +233,7 @@ export interface PideskSettings {
    * 仅在 active 会话稳定、有空余额度时预热；显式启动永远优先。
    */
   sessionPrefetchEnabled: boolean;
+  nativeFeatures: NativeFeatures;
   /**
    * 后台会话进程空闲回收阈值（分钟，0 = 关闭；docs/design/138）。
    * 口径是「无用户动作」：读历史 / 切回会话 / 作答扩展对话框都算使用。
@@ -340,13 +340,11 @@ export const PROJECT_IPC = {
 
 /** pi 侧信息（版本 + 配置的默认模型），只读展示用（docs/design/01 §2.3）。 */
 export interface PiInfo {
-  /** `pi --version` 输出；解析失败为 null。 */
-  version: string | null;
+  runtime: "sdk";
+  version: string;
   provider: string | null;
   model: string | null;
   thinkingLevel: string | null;
-  /** 使用的 pi 可执行文件路径（供设置页校验展示）。 */
-  executablePath: string | null;
 }
 
 /** 全局缓存保温与 pi 交互终端提示各自独立。 */
@@ -372,7 +370,7 @@ export const PI_IPC = {
   cacheGet: "pidesk:pi:cacheGet",
   /** 修改一项缓存或终端提示设置。 */
   cacheSet: "pidesk:pi:cacheSet",
-  /** 读取 pi 版本与默认模型配置；参数为可选的 pi 路径（设置页校验用）。 */
+  /** 读取内置 SDK 版本与默认模型配置。 */
   info: "pidesk:pi:info",
   /** 探测 pi 将使用的 bash（按 pi 查找顺序），返回候选与推算结果。 */
   shellGet: "pidesk:pi:shellGet",
@@ -413,12 +411,12 @@ export interface PiShellProbe {
 }
 
 // ---------------------------------------------------------------------------
-// pi 会话（RPC 模式，废除内嵌 TUI；多实例并行见 docs/多会话并行架构方案）
+// Pi SDK 会话（多实例并行见 docs/多会话并行架构方案）
 // ---------------------------------------------------------------------------
 
 /**
  * 会话运行时实例 id（非 pi 协议 id，非 SessionSummary.id / sessionFile）。
- * 每个存活 `pi --mode rpc` 子进程对应一个 SessionId。
+ * 每个存活 SDK 子进程对应一个 SessionId。
  */
 export type SessionId = string;
 
@@ -436,7 +434,7 @@ export interface SessionRecoveryRequest {
   projectDir: string;
 }
 
-/** 通过 get_state 和新 JSONL 头双重确认的分支，id 为 pi 会话 ID。 */
+/** 通过 state 和新 JSONL 头双重确认的分支，id 为 pi 会话 ID。 */
 export interface RecoveredSession {
   file: string;
   id: string;
@@ -446,14 +444,14 @@ export interface RecoveredSession {
 }
 
 export const SESSION_IPC = {
-  /** 启动 pi RPC 子进程（`--mode rpc`）；同 sessionFile 存活实例复用，否则新建实例。 */
+  /** 启动 SDK 子进程；同 sessionFile 存活实例复用，否则新建实例。 */
   start: "pidesk:session:start",
-  /** 提交用户输入（RPC `prompt`；可携带运行中排队意图）。 */
+  /** 提交用户输入（可携带运行中排队意图）。 */
   prompt: "pidesk:session:prompt",
-  /** 清空 pi 的插话 / 稍后队列并取回文本（RPC `clear_queue`）。 */
+  /** 清空 pi 的插话 / 稍后队列并取回文本。 */
   clearQueue: "pidesk:session:clearQueue",
   compact: "pidesk:session:compact",
-  /** 中断当前执行（RPC `abort`）。 */
+  /** 中断当前执行。 */
   stop: "pidesk:session:stop",
   /** 结束指定会话的 pi 进程（历史 JSONL 保留）。 */
   dispose: "pidesk:session:dispose",
@@ -475,7 +473,7 @@ export const SESSION_IPC = {
   cancelHistorySearch: "pidesk:session:cancelHistorySearch",
   /** Cancel the active historical message lookup for this renderer. */
   cancelHistoryLocate: "pidesk:session:cancelHistoryLocate",
-  /** 读取指定会话消息（RPC `get_messages`，恢复历史会话用）。 */
+  /** 读取指定会话消息（恢复历史会话用）。 */
   messages: "pidesk:session:messages",
   /** 移除历史会话（会话 JSONL 文件移入系统回收站）。 */
   remove: "pidesk:session:remove",
@@ -483,15 +481,15 @@ export const SESSION_IPC = {
   rename: "pidesk:session:rename",
   /** 主进程推送：会话事件流 `{ sessionId, type, payload }`。 */
   output: "pidesk:session:output",
-  /** 读取 pi 可用斜杠命令（RPC `get_commands`）。 */
+  /** 读取 pi 可用斜杠命令。 */
   getCommands: "pidesk:session:getCommands",
-  /** 设置思考档位（RPC `set_thinking_level`）。 */
+  /** 设置思考档位。 */
   setThinkingLevel: "pidesk:session:setThinkingLevel",
-  /** 读取当前模型与可用思考档位（RPC `get_state` 子集）。 */
+  /** 读取当前模型与可用思考档位。 */
   getModelState: "pidesk:session:getModelState",
-  /** 切换模型（RPC `set_model`；同时写入 pi settings 默认模型）。 */
+  /** 切换模型（同时写入 pi settings 默认模型）。 */
   setModel: "pidesk:session:setModel",
-  /** 读取可用模型列表（RPC `get_available_models`；无会话或 force 时短连探测）。 */
+  /** 读取可用模型列表（无会话或 force 时短连探测）。 */
   getModels: "pidesk:session:getModels",
   /** 仅写入 pi settings 的 defaultProvider/defaultModel（不依赖存活会话）。 */
   setDefaultModel: "pidesk:session:setDefaultModel",
@@ -499,18 +497,18 @@ export const SESSION_IPC = {
   readTranscript: "pidesk:session:readTranscript",
   /** 导出会话记录为 Markdown 文件（保存对话框；docs/design/45）。 */
   exportMarkdown: "pidesk:session:exportMarkdown",
-  /** 导出会话记录为 HTML 文件（pi 原生导出：存活实例走 RPC，冷会话走 CLI）。 */
+  /** 导出会话记录为 HTML 文件（pi 原生导出：存活实例用会话内存，冷会话用独立任务）。 */
   exportHtml: "pidesk:session:exportHtml",
-  /** 读取会话累计用量与当前上下文占用（RPC `get_session_stats`）。 */
+  /** 读取会话累计用量与当前上下文占用。 */
   getStats: "pidesk:session:getStats",
 } as const;
 
 /**
- * 扩展 UI 子协议（pi RPC `extension_ui_request` / `extension_ui_response`）。
+ * 扩展 UI 子协议（ExtensionUiBridge）。
  *
  * 独立域，不改 `SessionPushMessage` 固定结构（同 docs/design/37 后台进程推送的做法）。
  * 对话框方法必须应答：pi 侧 `ctx.ui.select/confirm/input/editor` 会一直等
- * `extension_ui_response`，不应答就是永久挂起（docs/design/122 §3）。
+ * 应答，漏答会永久挂起（docs/design/122 §3）。
  */
 export const SESSION_UI_IPC = {
   /** 主进程推送：`{ sessionId, type, id, payload }`。 */
@@ -522,7 +520,7 @@ export const SESSION_UI_IPC = {
 /** 需要应答的 pi 扩展对话框方法。 */
 export type SessionUiDialogMethod = "select" | "confirm" | "input" | "editor";
 
-/** `extension_ui_request` 的对话框子集（字段名与 pi 一致，已消毒）。 */
+/** 扩展对话框请求（字段名与 pi 一致，已消毒）。 */
 export interface SessionUiDialogRequest {
   method: SessionUiDialogMethod;
   title: string;
@@ -594,8 +592,10 @@ export interface SessionExportRequest {
   title?: string;
 }
 
-/** pi 斜杠命令（RPC get_commands）。 */
+/** pi 斜杠命令。 */
 export interface PiSlashCommand {
+  desktopAction?: "clear" | "plan";
+  planPath?: string;
   name: string;
   description?: string;
   source: "extension" | "prompt" | "skill";
@@ -672,7 +672,7 @@ export interface PiModelState {
   modelProvider: string | null;
   /** 当前模型 id（输入栏模型芯片的品牌图标用）；未知为 null。 */
   modelId: string | null;
-  /** 会话当前实际档位（pi `get_state.thinkingLevel`，不再归一化）。 */
+  /** 会话当前实际档位（pi `state.thinkingLevel`，不再归一化）。 */
   thinkingLevel: ThinkingLevelId;
   /**
    * 该模型实际支持的档位（pi `get_available_thinking_levels`，原样顺序）。
@@ -687,7 +687,7 @@ export interface PiModelState {
   autoCompactionEnabled?: boolean;
 }
 
-/** 上下文用量（RPC `get_session_stats.contextUsage`）。 */
+/** 上下文用量。 */
 export interface PiContextUsage {
   /** 当前上下文 token 估算；刚压缩完、尚无有效 assistant usage 时为 null。 */
   tokens: number | null;
@@ -712,9 +712,9 @@ export interface PiContextBreakdownSlice {
   ratioPercent: number;
 }
 
-/** 会话用量统计（RPC `get_session_stats` + 本地分类估算）。 */
+/** 会话用量统计（SDK 统计 + 本地分类估算）。 */
 export interface PiSessionStats {
-  /** RPC 会话累计值，与上下文窗口和本地文件汇总分别展示。 */
+  /** 运行时会话累计值，与上下文窗口和本地文件汇总分别展示。 */
   tokens?: {
     total: number;
     input?: number;
@@ -990,7 +990,7 @@ export interface McpConfigSnapshot {
   autoEnableCodemode?: boolean;
 }
 
-/** `pi mcp list --json` 的单条报告（对齐 pi extensions/mcp/cli.ts ServerReport）。 */
+/** 手动探测的单条 MCP 服务器报告。 */
 export interface McpServerReport {
   name: string;
   scope: string;
@@ -1028,18 +1028,16 @@ export interface McpProbeRequest {
 export const MCP_IPC = {
   /** 读取用户级 mcp.json 快照。 */
   list: "pidesk:mcp:list",
-  /** 运行 `pi mcp list --json` 探测真实连接状态（连接所有 server，可能较慢）。 */
+  /** 独立探测真实连接状态（连接已启用的服务器，可能较慢）。 */
   probe: "pidesk:mcp:probe",
   /** 新增 / 更新一条用户级 server（PiDesk 建模字段全量覆盖，其余原始键保留）。 */
   save: "pidesk:mcp:save",
   /** 删除一条用户级 server。 */
   remove: "pidesk:mcp:remove",
-  /** 经活跃会话 RPC 执行 /mcp login|logout|reconnect。 */
+  /** 经活跃会话执行 /mcp login|logout|reconnect。 */
   sessionCommand: "pidesk:mcp:sessionCommand",
-  /** 重载活跃会话：switch_session 切回同一会话文件，保留对话并重读 mcp.json。 */
+  /** 原位重载活跃会话，保留对话并重读 mcp.json。 */
   reloadSessions: "pidesk:mcp:reloadSessions",
-  /** 读取 pi 版本与内置 MCP 支持状态（旧版 pi 优雅降级，docs/design/39）。 */
-  getPiSupport: "pidesk:mcp:getPiSupport",
   /** MCP 市场搜索：空 query 走内置精选清单，非空走官方注册表（docs/design/41）。 */
   marketSearch: "pidesk:mcp:marketSearch",
 } as const;
@@ -1062,17 +1060,6 @@ export interface McpSessionCommandRequest {
 export interface McpReloadResult {
   reloaded: SessionId[];
   failures: Array<{ sessionId: SessionId; error: string }>;
-}
-
-/**
- * 宿主 pi 对内置 MCP 的支持状态（降级判定）。
- * unsupported：版本确定低于最低要求，面板降级为只读；unknown：pi 不可用或版本无法
- * 解析——不降级，避免把「探测不到」误判成「不支持」。
- */
-export interface McpPiSupport {
-  /** `pi --version` 首行；探测失败为 null。 */
-  version: string | null;
-  status: "supported" | "unsupported" | "unknown";
 }
 
 // ---------------------------------------------------------------------------
@@ -1144,7 +1131,7 @@ export interface SessionStartRequest {
   sessionId?: SessionId;
   /** pi 工作目录（项目目录）；缺省时落到用户主目录。 */
   cwd?: string;
-  /** 恢复指定会话文件（`pi --session <file>`）；同 file 存活实例复用，不双开。 */
+  /** 通过 SDK 恢复指定会话文件；同 file 存活实例复用，不双开。 */
   sessionFile?: string;
   /**
    * 启动原因（docs/design/16 §8.1）；缺省 manual。
@@ -1163,7 +1150,7 @@ export interface SessionRenameRequest {
   file: string;
   /** 新标题；空串（或全空白）= 清除，回退首条用户消息。 */
   name: string;
-  /** 运行时实例 id；新会话尚未认领文件时据此走 RPC。 */
+  /** 运行时实例 id；新会话尚未认领文件时据此寻址。 */
   sessionId?: SessionId;
 }
 
@@ -1173,7 +1160,7 @@ export interface SessionRenameResult {
 }
 
 /**
- * pi ImageContent（rpc.md）：base64 无 `data:` 前缀。
+ * pi ImageContent：base64 无 `data:` 前缀。
  * 用户附件发送与历史回读共用；与工具结果 image 块同形。
  */
 export interface PiImageContent {
@@ -1201,7 +1188,7 @@ export interface PiQueuedMessages {
 
 export interface SessionPromptRequest extends SessionProcessRequest {
   text: string;
-  /** 可选图片附件（RPC `prompt.images`）；缺省或空表示纯文本。 */
+  /** 可选图片附件；缺省或空表示纯文本。 */
   images?: PiImageContent[];
   /**
    * 运行中发送一律带意图（空闲时 pi 忽略该字段）；同时兜住
@@ -1227,7 +1214,7 @@ export interface SessionGetModelsRequest {
   force?: boolean;
 }
 
-// -- pi RPC 事件类型（渲染层渲染所需的子集，字段名与 pi docs/rpc.md 对齐） --
+// -- Pi SDK 事件类型（渲染层渲染所需的子集） --
 
 /** assistant 消息内容块。 */
 export type PiAssistantBlock =
@@ -1319,7 +1306,7 @@ export type PiStreamDelta =
       contentIndex?: number;
     };
 
-/** message_update / compaction 携带的 usage（字段名与 pi rpc.md 对齐）。 */
+/** message_update / compaction 携带的 usage。 */
 export interface PiUsage {
   input: number;
   output: number;
@@ -1335,7 +1322,7 @@ export interface PiUsage {
   };
 }
 
-/** pi RPC 事件（主进程白名单转发的子集；未列出的事件丢弃）。 */
+/** Pi SDK 事件（主进程白名单转发的子集；未列出的事件丢弃）。 */
 export type PiAgentEvent =
   | { type: "agent_start" }
   /** willRetry=true 表示还有自动重试/压缩续跑，run 不应视为终态。 */
@@ -1431,7 +1418,7 @@ export type SessionPushMessage =
   | { sessionId: SessionId; type: "exit"; payload: number }
   | { sessionId: SessionId; type: "error"; payload: string };
 
-/** 空闲关闭的正常分支；无法确认空闲时保留实例，RPC 失败仍走错误信封。 */
+/** 空闲关闭的正常分支；无法确认空闲时保留实例，运行时失败仍走错误信封。 */
 export type SessionDisposeIdleResult = "ended" | "busy" | "not-running";
 
 /** 会话历史条目（pi JSONL 会话文件的摘要）。 */
@@ -1764,7 +1751,7 @@ export interface PiPackagesSnapshot {
 
 export interface PiPackageInstallRequest {
   source: string;
-  /** true = `pi install -l`，写入项目 .pi/settings.json。 */
+  /** true 写入项目 .pi/settings.json。 */
   local?: boolean;
   /** 项目作用域时的工作目录。 */
   cwd?: string | null;
@@ -1804,9 +1791,9 @@ export type ExtensionPushMessage =
 export const EXTENSION_IPC = {
   /** 读取已安装包快照（user + project + 本地资源目录）。 */
   list: "pidesk:extension:list",
-  /** 安装 package（spawn `pi install`）。 */
+  /** 安装扩展包并写入对应作用域的设置。 */
   install: "pidesk:extension:install",
-  /** 卸载 package（spawn `pi remove`）。 */
+  /** 卸载扩展包并更新对应作用域的设置。 */
   remove: "pidesk:extension:remove",
   /** 启停 package（写 settings.packages）。 */
   setEnabled: "pidesk:extension:setEnabled",
@@ -1948,7 +1935,7 @@ export const FS_IPC = {
   save: "pidesk:fs:save",
   /** 递归按文件名模糊搜索（跳过 node_modules/.git 等）。 */
   search: "pidesk:fs:search",
-  /** 打开系统文件选择器（pi 可执行路径等场景）。 */
+  /** 打开系统文件选择器。 */
   pickFile: "pidesk:fs:pickFile",
   /** 用系统默认应用打开路径（目录/文件均可；会话 FileLink 与侧栏共用）。 */
   openPath: "pidesk:fs:openPath",

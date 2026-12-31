@@ -22,7 +22,7 @@ export interface IdleReclaimInput {
   childAlive: boolean;
   /** 有激活事务在途（包含 prompt 屏障）。 */
   hasActivationTxn: boolean;
-  /** RPC 已发出但尚未应答，不能用 runtime 的 idle 推断请求已结束。 */
+  /** 会话请求已发出但尚未应答，不能用 runtime 的 idle 推断请求已结束。 */
   hasPendingRequests: boolean;
   /** 等待用户作答的扩展对话框数量。 */
   pendingUiCount: number;
@@ -44,7 +44,7 @@ export interface IdleReclaimDecision {
     | "not-idle"
     | "child-dead"
     | "activation-txn"
-    | "pending-rpc"
+    | "pending-request"
     | "pending-ui"
     | "scheduled"
     | "background-jobs"
@@ -68,7 +68,7 @@ export function decideIdleReclaim(
   if (input.isScheduled) return { reclaim: false, reason: "scheduled" };
   if (input.hasBackgroundJobs) return { reclaim: false, reason: "background-jobs" };
   if (input.hasActivationTxn) return { reclaim: false, reason: "activation-txn" };
-  if (input.hasPendingRequests) return { reclaim: false, reason: "pending-rpc" };
+  if (input.hasPendingRequests) return { reclaim: false, reason: "pending-request" };
   if (input.pendingUiCount > 0) return { reclaim: false, reason: "pending-ui" };
   // ready 是探针还没推进到 idle 的短暂态，与 idle 同属"没人用"
   if (input.state !== "idle" && input.state !== "ready") {

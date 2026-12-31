@@ -29,7 +29,7 @@ function makeSink(): FakeSink {
       pushes.push(message);
       return true;
     },
-    writeLine: (_sessionId, record) => {
+    sendAnswer: (_sessionId, record) => {
       if (!writable) return false;
       written.push(record);
       return true;
@@ -55,7 +55,6 @@ afterEach(() => {
 describe("parseUiRequest（消毒与分类）", () => {
   it("select：保留候选项、裁剪超长字段、封顶 timeout", () => {
     const parsed = parseUiRequest({
-      type: "extension_ui_request",
       id: "u1",
       method: "select",
       title: "T".repeat(500),
@@ -110,17 +109,14 @@ describe("parseUiRequest（消毒与分类）", () => {
 describe("buildResponseRecord", () => {
   it("三种应答形态", () => {
     expect(buildResponseRecord("a", { cancelled: true })).toEqual({
-      type: "extension_ui_response",
       id: "a",
       cancelled: true,
     });
     expect(buildResponseRecord("a", { confirmed: false })).toEqual({
-      type: "extension_ui_response",
       id: "a",
       confirmed: false,
     });
     expect(buildResponseRecord("a", { value: "opt" })).toEqual({
-      type: "extension_ui_response",
       id: "a",
       value: "opt",
     });
@@ -149,7 +145,7 @@ describe("SessionUiLedger（应答与结算）", () => {
     expect(sink.ledger.pendingCount(SESSION)).toBe(1);
 
     expect(sink.ledger.respond(SESSION, "r1", { value: "b" })).toBe(true);
-    expect(sink.written).toEqual([{ type: "extension_ui_response", id: "r1", value: "b" }]);
+    expect(sink.written).toEqual([{ id: "r1", value: "b" }]);
     expect(sink.ledger.pendingCount(SESSION)).toBe(0);
     // 重复应答不再写回
     expect(sink.ledger.respond(SESSION, "r1", { value: "a" })).toBe(false);
@@ -178,6 +174,22 @@ describe("SessionUiLedger（应答与结算）", () => {
     sink.ledger.handleRecord(SESSION, { id: "s", method: "select", options: ["a"] });
     expect(sink.ledger.respond(SESSION, "s", { cancelled: true })).toBe(true);
     expect(sink.written[0]).toMatchObject({ id: "s", cancelled: true });
+  });
+
+  it("无窗口时已有同步订阅者作答，不再写回第二次取消", () => {
+    const sendAnswer = vi.fn(() => true);
+    const ledger = new SessionUiLedger({
+      push(message) {
+        if (message.type === "request") ledger.respond(SESSION, message.id, { confirmed: true });
+        return false;
+      },
+      sendAnswer,
+    });
+    ledger.handleRecord(SESSION, { id: "c", method: "confirm", title: "ok?" });
+    expect(sendAnswer).toHaveBeenCalledExactlyOnceWith(SESSION, {
+      id: "c",
+      confirmed: true,
+    });
   });
 
   it("带 timeout：到点只撤窗、不写回（pi 已自行结算）", () => {
@@ -225,7 +237,7 @@ describe("SessionUiLedger（应答与结算）", () => {
   it("unknown 方法写回 cancelled，避免会话挂在渲染不出来的请求上", () => {
     const sink = makeSink();
     expect(sink.ledger.handleRecord(SESSION, { id: "u", method: "pickFiles" })).toBe(true);
-    expect(sink.written).toEqual([{ type: "extension_ui_response", id: "u", cancelled: true }]);
+    expect(sink.written).toEqual([{ id: "u", cancelled: true }]);
     expect(sink.pushes).toHaveLength(0);
   });
 
@@ -255,7 +267,7 @@ describe("SessionUiLedger（应答与结算）", () => {
     );
     expect(sink.pushes).toHaveLength(0);
     expect(sink.ledger.pendingCount(SESSION)).toBe(0);
-    expect(sink.written).toEqual([{ type: "extension_ui_response", id: "nw", cancelled: true }]);
+    expect(sink.written).toEqual([{ id: "nw", cancelled: true }]);
   });
 
   it("会话隔离：A 的应答不影响 B 的待答请求", () => {

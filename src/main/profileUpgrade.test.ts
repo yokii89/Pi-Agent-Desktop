@@ -14,7 +14,6 @@ const project = { id: "old", dir: "D:/work/旧项目", name: "旧项目" };
 const original = {
   projects: [project],
   lastProjectId: project.id,
-  piExecutablePath: "D:/tools/pi.cmd",
   locale: "en-US",
   theme: "light",
   terminalShell: "cmd",
@@ -47,17 +46,28 @@ describe("profile continuity on update", () => {
     async (bom) => {
       const settings = file("settings.json");
       const titles = { "one.jsonl": "Previous title" };
-      fs.writeFileSync(settings, bom + JSON.stringify({ ...original, sessionTitles: titles }));
+      fs.writeFileSync(
+        settings,
+        bom +
+          JSON.stringify({
+            ...original,
+            sessionTitles: titles,
+            piExecutablePath: "D:/tools/pi.cmd",
+          }),
+      );
       const store = await import("./settings/settings");
       expect(store.getSettings()).toMatchObject({
         ...original,
         projectFolders: [],
         turnFileChangesHistory: [],
       });
+      expect(store.getSettings()).not.toHaveProperty("piExecutablePath");
       store.updateSettings({ uiZoom: 1.2 });
+      expect(JSON.parse(fs.readFileSync(settings, "utf8"))).not.toHaveProperty("piExecutablePath");
       vi.resetModules();
       const restarted = await import("./settings/settings");
       expect(restarted.getSettings()).toMatchObject({ ...original, uiZoom: 1.2 });
+      expect(restarted.getSettings()).not.toHaveProperty("piExecutablePath");
       expect(restarted.takeLegacySessionTitles().titles).toEqual(titles);
     },
   );

@@ -4,8 +4,6 @@ import { win32 } from "node:path";
 import { promisify } from "node:util";
 import { t } from "../../shared/i18n";
 import type { PiShellCandidate, PiShellKind, PiShellProbe, PiShellSource } from "../../shared/ipc";
-import { isVersionAtLeast, parsePiVersion } from "../mcp/piVersion";
-import { getPiInfo } from "./piInfo";
 import { readPiSettingsLenient, readPiSettingsStrict, writePiSettings } from "./piSettings";
 
 const exec = promisify(execFile);
@@ -101,7 +99,6 @@ async function gitBashOnPath(host: ShellEnvironment): Promise<string | null> {
 
 /** 候选供人工选择。显式路径失效时 pi 会直接报错，不能把后续候选当成解析结果。 */
 export async function probePiShell(
-  version: string | null,
   shellPath: string | null,
   host: ShellEnvironment = system,
 ): Promise<PiShellProbe> {
@@ -117,12 +114,7 @@ export async function probePiShell(
   if (shellPath && host.accessible(shellPath)) add(shellPath, "settings");
   const defaults = gitDefaults(host);
   for (const file of defaults) add(file, "git-bash-default");
-  const parsed = version && parsePiVersion(version);
-  if (
-    defaults.length === 0 &&
-    parsed &&
-    isVersionAtLeast(parsed, { major: 1, minor: 6, patch: 1 })
-  ) {
+  if (defaults.length === 0) {
     const gitBash = await gitBashOnPath(host);
     if (gitBash) add(gitBash, "git-on-path");
   }
@@ -155,28 +147,19 @@ export async function probePiShell(
 
 let cached: { key: string; at: number; result: Promise<PiShellProbe> } | null = null;
 
-/** 复用 pi 自身的异步版本探测缓存。换版本、手改 shellPath 或选项失效时重新推算。 */
-export async function getCachedPiShellProbe(piPath: string | null): Promise<PiShellProbe> {
-  const { version, executablePath } = await getPiInfo(piPath);
+/** 手改 shellPath 或选项失效时重新推算。 */
+export async function getCachedPiShellProbe(): Promise<PiShellProbe> {
   const raw = readPiSettingsLenient().shellPath;
   const shellPath = typeof raw === "string" && raw.length ? raw : null;
-  const key = JSON.stringify([
-    executablePath,
-    version,
-    shellPath,
-    shellPath && accessible(shellPath),
-  ]);
+  const key = JSON.stringify([shellPath, shellPath && accessible(shellPath)]);
   if (cached?.key === key && Date.now() - cached.at < 30_000) return cached.result;
-  const result = probePiShell(version, shellPath);
+  const result = probePiShell(shellPath);
   cached = { key, at: Date.now(), result };
   return result;
 }
 
 /** 校验候选路径后读改写，仅设置或清除 pi 的 shellPath。 */
-export async function setPiShellPath(
-  value: string | null,
-  piPath: string | null,
-): Promise<PiShellProbe> {
+export async function setPiShellPath(value: string | null): Promise<PiShellProbe> {
   if (value !== null) {
     value = value.trim();
     if (!value || !accessible(value)) throw new Error(t("settings.config.shell.fileMissing"));
@@ -189,7 +172,7 @@ export async function setPiShellPath(
   else next.shellPath = value;
   writePiSettings(next);
   cached = null;
-  return getCachedPiShellProbe(piPath);
+  return getCachedPiShellProbe();
 }
 
 /** PiDesk 独立终端选 Git Bash 时不读取 pi 的 shellPath，也不启动 WSL 代替 Git Bash。 */

@@ -38,7 +38,13 @@ const electronBin = require("electron");
 const tscBin = path.join(path.dirname(require.resolve("typescript/package.json")), "bin", "tsc");
 
 /** 需要「改了就重启 Electron」的源码目录，路径相对 projectRoot。 */
-const MAIN_WATCH_DIRS = ["src/main", "src/preload", "src/shared"];
+const MAIN_WATCH_DIRS = [
+  "src/main",
+  "src/runtime",
+  "src/preload",
+  "src/shared",
+  "packages/view-sdk/src",
+];
 /**
  * 透传给 Electron 的额外参数，如 `pnpm dev -- --inspect=9229`。
  * 必须滤掉裸分隔符 `--`：实测 pnpm v12 会把它本身也传下来，而 Chromium 遇到裸 `--`
@@ -84,14 +90,16 @@ let recompileQueued = false;
 const log = (message) => console.log(`\u001b[36m[dev]\u001b[0m ${message}`);
 
 /** 运行一次主进程/预加载的类型编译，返回是否成功。 */
-function compileMain() {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [tscBin, "-p", "tsconfig.main.json"], {
-      cwd: projectRoot,
-      stdio: "inherit",
+async function compileMain() {
+  const compile = (config) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [tscBin, "-p", config], {
+        cwd: projectRoot,
+        stdio: "inherit",
+      });
+      child.on("exit", (code) => resolve(code === 0));
     });
-    child.on("exit", (code) => resolve(code === 0));
-  });
+  return (await compile("packages/view-sdk/tsconfig.build.json")) && compile("tsconfig.main.json");
 }
 
 /** 结束 Electron 进程树：Windows 下必须 /T，否则渲染进程与 node-pty 子 shell 会变孤儿。 */

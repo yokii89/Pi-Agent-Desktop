@@ -8,12 +8,15 @@ directories:
   output: release
 files:
   - dist/**/*
+  - packages/view-sdk/package.json
+  - packages/view-sdk/dist/*.js
+  - assets/native-tools/**/*
   # electron-builder 使用经典 build/icon.ico 嵌入安装 EXE；运行时可选变体由 build/app-icons 提供。
   - build/icon.ico
   - build/icon.png
   - "build/app-icons/{classic,blue,green,pink,yellow}.{ico,png}"
-  # 打包进 asar 的 node_modules 仅限主进程运行时依赖（package.json "dependencies"，当前仅
-  # electron-updater / node-pty 及其传递依赖）；渲染层依赖已被 vite 打进 dist，
+  # 打包进 asar 的 node_modules 仅限主进程与内置 Runtime 的 dependencies 及其传递依赖。
+  # 渲染层依赖已被 vite 打进 dist，
   # 一律放 devDependencies，electron-builder 默认不打包它们。
   # node-pty 剔除调试符号、非目标平台 prebuilds（只发 win32-x64）与运行时死重：
   # build/Release、deps/、third_party/ 是 node-gyp 构建产物与 winpty/conpty 源码镜像——
@@ -21,6 +24,7 @@ files:
   # build/Debug → prebuilds/，而 build/Release 内并无 .node），conpty 配套 dll/exe 与 .node
   # 同目录互找，prebuilds/win32-x64/conpty/ 已自带；src/、scripts/ 为 TS 源码与构建脚本。
   - "!**/*.pdb"
+  - "!**/node_modules/@earendil-works/pi-tui/native/win32/prebuilds/win32-arm64/**"
   - "!**/node_modules/node-pty/prebuilds/{darwin-*,win32-arm64}/**"
   - "!**/node_modules/node-pty/{build,deps,third_party,src,scripts}/**"
 # 运行时 Windows 任务栏与系统通知图标需要真实磁盘路径：解包内置变体 ICO / PNG；其余应用资源仍留在 asar。
@@ -31,6 +35,7 @@ asarUnpack:
   - "build/app-icons/*.ico"
   - "build/app-icons/*.png"
   - "**/node_modules/node-pty/prebuilds/**"
+  - "**/node_modules/@earendil-works/pi-tui/native/win32/prebuilds/win32-x64/*.node"
 # node-pty 1.1.0 自带的 prebuilds 是 N-API（跨 Node / Electron ABI 通用，打包前由 scripts/package.mjs 预检在位），
 # 不需要 electron-builder 再按 Electron ABI 重编 node-gyp——那一步在 pnpm 布局下既慢又容易失败。
 npmRebuild: false

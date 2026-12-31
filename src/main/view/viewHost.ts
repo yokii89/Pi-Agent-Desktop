@@ -587,10 +587,10 @@ async function handleOpen(conn: ViewConnection, id: string, payload: unknown): P
   const rawContributionKey = sanitizeContributionKey(open.contributionKey);
   let contributionKey: string | undefined;
   try {
-    const { getCatalogSnapshot } = await import("../extension/contributionCatalog");
-    const { getSessionCwd } = await import("../session/sessionCwdRegistry");
-    const { resolveContributionBinding } = await import("./contributionBinding");
-    const { listRuntimeSnapshots } = await import("../session/runtimeCoordinator");
+    const { getCatalogSnapshot } = await import("../extension/contributionCatalog.js");
+    const { getSessionCwd } = await import("../session/sessionCwdRegistry.js");
+    const { resolveContributionBinding } = await import("./contributionBinding.js");
+    const { listRuntimeSnapshots } = await import("../session/runtimeCoordinator.js");
     const stale = listRuntimeSnapshots().some(
       (runtime) => runtime.sessionId === openSessionId && runtime.staleExtension,
     );
@@ -1184,7 +1184,7 @@ export function closeSessionViews(
   }
 }
 
-/** SDK 弹窗与 RPC extension_ui_request 分属两个通道，自动回收必须同时保护。 */
+/** View 弹窗与 SDK 对话框分属两个通道，自动回收必须同时保护。 */
 export function hasSessionModal(sessionId: string): boolean {
   for (const view of views.values()) {
     if (

@@ -7,7 +7,7 @@ import { useUiStore } from "../../stores/uiStore";
 import { ExtensionUiDialog } from "./ExtensionUiDialog";
 
 /**
- * 扩展对话框宿主（docs/design/123）：挂在 App 根，是 `extension_ui_request`
+ * 扩展对话框宿主（docs/design/123）：挂在 App 根，是 SDK 扩展对话框请求
  * 在渲染层的唯一订阅点。
  *
  * 只渲染 **active 会话** 的对话框（与 modal 栈同一条隔离规则）。后台会话的请求留在

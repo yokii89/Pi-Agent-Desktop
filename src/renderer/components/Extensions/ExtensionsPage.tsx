@@ -22,11 +22,7 @@ import { IconButton } from "../ui/IconButton";
 import { Segmented, type SegmentedItem } from "../ui/Segmented";
 import { ContributionDiagnostics } from "./ContributionDiagnostics";
 import styles from "./ExtensionsPage.module.css";
-import {
-  appendInstallLog,
-  InstallPackageDialog,
-  type InstallPackageRequest,
-} from "./InstallPackageDialog";
+import { InstallPackageDialog, type InstallPackageRequest } from "./InstallPackageDialog";
 import { LocalResourcesSection } from "./LocalResourcesSection";
 import { PackageList } from "./PackageList";
 
@@ -101,15 +97,11 @@ export function ExtensionsPage() {
 
   useEffect(() => {
     return extensionService.onOutput((message) => {
-      if (!installingRef.current) return;
-      setInstallLogs((prev) => appendInstallLog(prev, message).logs);
-      if (message.type === "exit" || message.type === "error") {
-        installingRef.current = false;
-        setInstalling(false);
-        void refresh();
-      }
+      // 推送只补进度，完成与失败由安装/卸载请求统一结算，避免提前解锁和重复刷新。
+      if (!installingRef.current || message.type !== "log") return;
+      setInstallLogs((prev) => [...prev, message.payload]);
     });
-  }, [refresh]);
+  }, []);
 
   const entries = useMemo<PiPackageEntry[]>(() => {
     if (!snapshot) return [];
@@ -300,7 +292,7 @@ export function ExtensionsPage() {
     setInstallOpen(true);
     setInstalling(true);
     installingRef.current = true;
-    setInstallLogs([`pi remove ${entry.source}`]);
+    setInstallLogs([`${t("extensions.uninstall")}: ${entry.source}`]);
     setInstallError(null);
     try {
       await extensionService.remove({
@@ -310,6 +302,7 @@ export function ExtensionsPage() {
       });
       await refresh();
       showToast(t("extensions.uninstalled"));
+      setInstallOpen(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setInstallError(msg);
@@ -326,7 +319,7 @@ export function ExtensionsPage() {
       setInstalling(true);
       installingRef.current = true;
       setInstallError(null);
-      setInstallLogs([`pi install ${req.source}${req.local ? " -l" : ""}`]);
+      setInstallLogs([`${t("extensions.install")}: ${req.source}`]);
       try {
         await extensionService.install({
           source: req.source,

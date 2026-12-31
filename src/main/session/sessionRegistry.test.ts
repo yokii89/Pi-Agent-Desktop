@@ -81,6 +81,17 @@ describe("SessionRegistry file index lifecycle", () => {
     expect(reg.has("s1")).toBe(false);
   });
 
+  it("uses the same path identity while running and stopping, then releases it", () => {
+    const reg = new SessionRegistry();
+    const alias = process.platform === "win32" ? "Folder/../A.JSONL" : "folder/../a.jsonl";
+    reg.upsert(live("s1", "a.jsonl"));
+    expect(reg.findByFile(alias)?.id).toBe("s1");
+    reg.patch("s1", { shuttingDown: true, childAlive: false });
+    expect(reg.decideStart({ sessionFile: alias }, () => "s2", 8).kind).toBe("reject");
+    reg.remove("s1");
+    expect(reg.sessionIdForFile(alias)).toBeNull();
+  });
+
   it("TOCTOU: concurrent file starts share one inflight promise", async () => {
     const reg = new SessionRegistry();
     let spawned = 0;
@@ -91,7 +102,7 @@ describe("SessionRegistry file index lifecycle", () => {
     };
     const [a, b] = await Promise.all([
       reg.beginFileStart("a.jsonl", task),
-      reg.beginFileStart("a.jsonl", task),
+      reg.beginFileStart("./a.jsonl", task),
     ]);
     expect(a).toBe("s1");
     expect(b).toBe("s1");

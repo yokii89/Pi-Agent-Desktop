@@ -63,7 +63,7 @@ function ensureBound(): void {
 }
 
 /**
- * pi RPC 会话服务：渲染层自研 UI 的唯一数据源。
+ * Pi SDK 会话服务：渲染层自研 UI 的唯一数据源。
  * 请求-响应直通主进程；pi 事件经主进程白名单转发后在此分发。
  * 进程绑定型 API 一律带 SessionId（多实例路由）。
  */
@@ -79,7 +79,7 @@ export const sessionService = {
   },
 
   /**
-   * 启动 pi RPC 进程。
+   * 启动 Pi SDK 进程。
    * 同 sessionFile 存活实例复用并返回既有 SessionId；否则新建。
    * 常驻到显式 dispose —— 切换 active 不会杀后台进程。
    * 不自动 bindActiveSession：由 store 在 setActive 时绑定。
@@ -150,7 +150,7 @@ export const sessionService = {
     await unwrap(api.session.compact(sessionId));
   },
 
-  /** 中断指定会话（RPC abort）；缺省当前实例。 */
+  /** 中断指定会话；缺省当前实例。 */
   stop(sessionId?: SessionId): void {
     const api = pideskApi();
     const id = sessionId ?? currentSessionId;

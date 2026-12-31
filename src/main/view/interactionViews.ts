@@ -35,7 +35,7 @@ function changed() {
   for (const listener of listeners) listener();
 }
 
-/** RPC and SDK travel over separate pipes and either can arrive first. */
+/** Session events and View messages use separate transports and either can arrive first. */
 export function observeQuestionTool(sessionId: string, event: PiAgentEvent): void {
   if (event.type === "tool_execution_start" && event.toolName === "ask_user_question") {
     const fingerprint = questionFingerprint(event.args);

@@ -4,6 +4,18 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parsePackageSource, resolveInstallPath } from "./packageSource";
 
+it("locates SDK-managed npm packages in both scopes", () => {
+  const agentDir = path.resolve("test-home", ".pi", "agent");
+  const cwd = path.resolve("workspace");
+  const source = parsePackageSource("npm:@scope/demo@1.2.3");
+  for (const local of [true, false]) {
+    const base = local ? path.join(cwd, ".pi") : agentDir;
+    expect(resolveInstallPath(source, { agentDir, local, cwd })).toBe(
+      path.join(base, "npm", "node_modules", "@scope", "demo"),
+    );
+  }
+});
+
 describe("resolveInstallPath local sources", () => {
   it("resolves global relative paths from the agent settings directory", () => {
     const agentDir = path.resolve("test-home", ".pi", "agent");

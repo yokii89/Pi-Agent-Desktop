@@ -29,7 +29,7 @@ import {
 /**
  * 会话条目渲染模型（AGENTS.md「中央会话区规范」+ docs/中间栏对话流设计）：
  * 用户消息气泡、AI 文档流、run 边界与结构化工具块。
- * 纯函数 reducer：把 pi RPC 事件流组装成可渲染条目。
+ * 纯函数 reducer：把 Pi SDK 事件流组装成可渲染条目。
  */
 
 export type RunStatus = "running" | "completed" | "failed" | "interrupted";
@@ -109,15 +109,13 @@ export interface UserEntry {
   continuesTurn?: boolean;
   /** 发送瞬间乐观插入、尚未确认的条目；pi 回 queued/handled 时按此精确撤回。 */
   optimistic?: true;
-  /** RPC 正文可能包含浏览器上下文；仅待确认回显参与本地消息匹配。 */
+  /** 消息正文可能包含浏览器上下文；仅待确认回显参与本地消息匹配。 */
   echoText?: string;
   /** 已接收的 pi 用户消息时间戳，用于识别同一事件的重复投递。 */
-  rpcTimestamp?: number;
-  rpcText?: string;
-  /** message_start 已到达、等待 message_end 的用户消息。 */
-  rpcPending?: true;
+  receivedTimestamp?: number;
+  receivedText?: string;
   /** 外部消息先于队列交付通知到达时，允许后者补回本地附件。 */
-  unclaimedRpc?: true;
+  unclaimedEcho?: true;
 }
 
 export interface ToolAssistantBlock {
@@ -252,7 +250,7 @@ export type SessionAction =
       /** 发送瞬间的乐观插入（pi 明确返回 queued/handled 时撤回）。 */
       optimistic?: boolean;
       continuesTurn?: boolean;
-      /** Request-owned id for precise rollback after cancellation or a delayed RPC response. */
+      /** Request-owned id for precise rollback after cancellation or a delayed response. */
       id?: string;
     }
   /**
@@ -298,7 +296,7 @@ export function sessionEntriesReducer(
         : state.findLastIndex(
             (entry) =>
               entry.kind === "user" &&
-              entry.unclaimedRpc &&
+              entry.unclaimedEcho &&
               entry.text === (action.echoText ?? action.text),
           );
       if (existing >= 0) {
@@ -311,7 +309,7 @@ export function sessionEntriesReducer(
           consoleErrors: action.consoleErrors,
           images: action.images?.length ? action.images : entry.images,
           continuesTurn: action.continuesTurn || entry.continuesTurn,
-          unclaimedRpc: undefined,
+          unclaimedEcho: undefined,
         };
         return next;
       }
@@ -391,13 +389,13 @@ function receiveUserMessage(entries: SessionEntry[], message: PiChatMessage): Se
     entries.some(
       (entry) =>
         entry.kind === "user" &&
-        entry.rpcTimestamp === message.timestamp &&
-        (entry.rpcText ?? entry.text) === text,
+        entry.receivedTimestamp === message.timestamp &&
+        (entry.receivedText ?? entry.text) === text,
     )
   )
     return entries;
   const candidates = entries.flatMap((entry, index) =>
-    entry.kind === "user" && entry.echoText !== undefined && entry.rpcTimestamp === undefined
+    entry.kind === "user" && entry.echoText !== undefined && entry.receivedTimestamp === undefined
       ? [{ entry, index }]
       : [],
   );
@@ -412,8 +410,8 @@ function receiveUserMessage(entries: SessionEntry[], message: PiChatMessage): Se
     next[match.index] = {
       ...match.entry,
       echoText: undefined,
-      rpcTimestamp: message.timestamp,
-      rpcText: text,
+      receivedTimestamp: message.timestamp,
+      receivedText: text,
     };
     return next;
   }
@@ -422,9 +420,9 @@ function receiveUserMessage(entries: SessionEntry[], message: PiChatMessage): Se
     id: uid(),
     text,
     images: images.length ? images : undefined,
-    rpcTimestamp: message.timestamp,
-    rpcText: text,
-    unclaimedRpc: true,
+    receivedTimestamp: message.timestamp,
+    receivedText: text,
+    unclaimedEcho: true,
   };
   const last = entries.at(-1);
   // agent_start 先于首条用户事件，保持气泡位于本轮 run 头之前。

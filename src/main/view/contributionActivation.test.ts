@@ -17,7 +17,7 @@ type FailCode =
 /** 与 contributionActivation 对齐的失败分类纯函数。 */
 function classifyStartError(message: string): FailCode {
   if (message.includes("并行会话已达上限")) return "limit-reached";
-  if (message.includes("RPC ready")) return "runtime-ready-timeout";
+  if (message.includes("运行时就绪")) return "runtime-ready-timeout";
   return "runtime-start-failed";
 }
 
@@ -45,10 +45,10 @@ describe("activation failure classification", () => {
     );
   });
   it("ready 超时 → runtime-ready-timeout", () => {
-    expect(classifyStartError("RPC ready 探测超时：get_state")).toBe("runtime-ready-timeout");
+    expect(classifyStartError("运行时就绪探测超时：state")).toBe("runtime-ready-timeout");
   });
   it("其它 spawn 失败", () => {
-    expect(classifyStartError("找不到 pi 可执行文件")).toBe("runtime-start-failed");
+    expect(classifyStartError("无法启动 SDK 进程")).toBe("runtime-start-failed");
   });
 });
 

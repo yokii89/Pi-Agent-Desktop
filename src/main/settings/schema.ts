@@ -8,6 +8,7 @@ import {
   DEFAULT_SESSION_STREAM_FONT_PX,
   type PideskSettings,
 } from "../../shared/ipc";
+import { DEFAULT_NATIVE_FEATURES } from "../../shared/nativeFeatures";
 import { NAV_WIDTH_DEFAULT } from "../../shared/navWidth";
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
@@ -38,7 +39,6 @@ export const DEFAULT_SETTINGS: PideskSettings = {
   projects: [],
   projectFolders: [],
   lastProjectId: null,
-  piExecutablePath: null,
   terminalShell: "powershell",
   terminalTabCompletion: "cycle",
   theme: "dark",
@@ -68,6 +68,7 @@ export const DEFAULT_SETTINGS: PideskSettings = {
   // 并行 pi 会话上限（多会话架构决策 #7）；超限 start 失败，不自动杀最旧
   maxParallelSessions: 8,
   // 会话预热默认开启（docs/design/44：打开/新建会话即触发，把冷启动移到发送之前）
+  nativeFeatures: { ...DEFAULT_NATIVE_FEATURES },
   sessionPrefetchEnabled: true,
   // 后台会话空闲回收（docs/design/138）：30 分钟无用户动作即释放进程，0 = 关闭
   sessionIdleReclaimMinutes: DEFAULT_SESSION_IDLE_RECLAIM_MINUTES,
@@ -166,7 +167,6 @@ export const SETTABLE_KEYS = [
   "projects",
   "projectFolders",
   "lastProjectId",
-  "piExecutablePath",
   "terminalShell",
   "terminalTabCompletion",
   "theme",
@@ -189,6 +189,7 @@ export const SETTABLE_KEYS = [
   "closeAction",
   "browserEnabled",
   "maxParallelSessions",
+  "nativeFeatures",
   "sessionPrefetchEnabled",
   "sessionIdleReclaimMinutes",
   "welcomeRecentsEnabled",

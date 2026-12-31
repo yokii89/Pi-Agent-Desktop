@@ -12,7 +12,7 @@ export interface MonitorCapabilities {
 interface MonitorCapabilitiesArgs {
   active: boolean;
   cwd: string | null;
-  /** 会话进程存活：只有它能保证 `get_commands` 走 RPC 而不是新起进程。 */
+  /** 只允许使用存活 Runtime 查询技能目录，避免为监控卡启动会话。 */
   processAlive: boolean;
   requestCommands: () => Promise<PiSlashCommand[]>;
   entries: readonly SessionEntry[];
@@ -22,8 +22,8 @@ interface MonitorCapabilitiesArgs {
  * 技能与 MCP 的取数：调用事实全部从会话条目派生，这里只负责拿技能目录。
  *
  * 目录用来把「模型读了某个 SKILL.md」映射回技能名，读 `slashCommandCache`
- * （cwd 级，斜杠面板写过就有）；未命中且进程存活时才补发一次 `get_commands`——
- * 冷会话不为了这张卡 spawn pi（docs/会话进程懒加载方案 §5.2）。
+ * （cwd 级，斜杠面板写过就有）；未命中且进程存活时才补发一次 `commands`——
+ * 冷会话不为了这张卡启动 Runtime（docs/会话进程懒加载方案 §5.2）。
  * MCP 不再读 mcp.json：卡上只展示实际调用，可用量归 MCP 面板。
  */
 export function useMonitorCapabilities(args: MonitorCapabilitiesArgs): MonitorCapabilities {

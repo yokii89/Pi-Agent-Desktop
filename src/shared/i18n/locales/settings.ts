@@ -207,7 +207,7 @@ export const settingsMessages = defineMessages({
   },
   "settings.profile.syncHint": {
     "zh-CN":
-      "只同步界面偏好（主题、语言、字体、思考动画、通知、快捷键等）。项目路径、pi 路径、会话记录等本机数据不会上传。",
+      "只同步界面偏好（主题、语言、字体、思考动画、通知、快捷键等）。项目路径、会话记录等本机数据不会上传。",
     "en-US":
       "Only UI preferences (theme, language, fonts, thinking animation, notifications, shortcuts) are synced. Machine-local paths and sessions are never uploaded.",
   },
@@ -1075,45 +1075,17 @@ export const settingsMessages = defineMessages({
     "en-US":
       "Could not read or save cache settings. Check the global pi settings file and its permissions.",
   },
-  "settings.config.piPath": {
-    "zh-CN": "pi 可执行路径",
-    "en-US": "pi executable path",
-  },
-  "settings.config.piPath.configured": {
-    "zh-CN": "已配置：{path}",
-    "en-US": "Configured: {path}",
-  },
-  "settings.config.piPath.detected": {
-    "zh-CN": "检测到：{path}",
-    "en-US": "Detected: {path}",
-  },
-  "settings.config.piPath.missing": {
-    "zh-CN": "未检测到 pi：请安装（pnpm/npm 全局或官方 standalone），或手动指定可执行文件",
-    "en-US":
-      "pi not detected. Install it (pnpm/npm global or official standalone), or pick the executable",
-  },
-  "settings.config.piPath.invalid": {
-    "zh-CN": "该文件无法作为 pi 运行（未通过 --version 校验）",
-    "en-US": "This file cannot run as pi (failed --version check)",
-  },
-  "settings.config.piPath.validated": {
-    "zh-CN": "pi 校验通过：v{version}",
-    "en-US": "pi check passed: v{version}",
-  },
   "settings.config.validating": { "zh-CN": "校验中…", "en-US": "Validating…" },
   "settings.config.browse": { "zh-CN": "浏览…", "en-US": "Browse…" },
   "settings.config.piVersion": { "zh-CN": "pi 版本", "en-US": "pi version" },
-  "settings.config.piVersion.ready": {
-    "zh-CN": "已就绪：v{version}",
-    "en-US": "Ready: v{version}",
-  },
-  "settings.config.piVersion.missing": {
-    "zh-CN": "未找到 pi 或未安装",
-    "en-US": "pi not found or not installed",
+  "settings.config.piVersion.embedded": {
+    "zh-CN": "PiDesk 内置 Pi SDK，随应用更新，无需另行安装 pi。",
+    "en-US":
+      "PiDesk includes the Pi SDK and updates it with the app. No separate pi installation is needed.",
   },
   "settings.config.notConnected": {
-    "zh-CN": "未接入",
-    "en-US": "Not connected",
+    "zh-CN": "版本未知",
+    "en-US": "Version unavailable",
   },
   "settings.config.bashShell": {
     "zh-CN": "Shell（bash）",
@@ -1342,10 +1314,6 @@ export const settingsMessages = defineMessages({
   "settings.about.pideskVersion": {
     "zh-CN": "PiDesk 版本",
     "en-US": "PiDesk version",
-  },
-  "settings.about.executablePath": {
-    "zh-CN": "可执行文件：{path}",
-    "en-US": "Executable: {path}",
   },
   "settings.about.checkUpdates": {
     "zh-CN": "检查更新",
@@ -1880,10 +1848,6 @@ export const settingsMessages = defineMessages({
     "en-US": "Failed to save",
   },
 
-  "settings.extensions.selectiveLoadUnsupported": {
-    "zh-CN": "当前 pi 版本不支持独立加载扩展设置，请升级后重试。",
-    "en-US": "This pi version can't load extension settings independently. Upgrade and try again.",
-  },
   "settings.extensions.connectFailed": {
     "zh-CN": "扩展设置连接失败：{error}",
     "en-US": "Failed to connect to extension settings: {error}",

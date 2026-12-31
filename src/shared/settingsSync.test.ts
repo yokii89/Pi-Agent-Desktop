@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PideskSettings } from "./ipc";
+import { DEFAULT_NATIVE_FEATURES } from "./nativeFeatures";
 import {
   diffSyncableSettings,
   parseSettingsSyncEnvelope,
@@ -22,7 +23,6 @@ function fakeSettings(): PideskSettings {
       },
     ],
     lastProjectId: "p1",
-    piExecutablePath: "C:/pi/pi.exe",
     terminalShell: "powershell",
     terminalTabCompletion: "cycle",
     theme: "dark",
@@ -45,6 +45,7 @@ function fakeSettings(): PideskSettings {
     closeAction: "ask",
     browserEnabled: true,
     maxParallelSessions: 4,
+    nativeFeatures: { ...DEFAULT_NATIVE_FEATURES },
     sessionPrefetchEnabled: false,
     sessionIdleReclaimMinutes: 60,
     welcomeRecentsEnabled: true,

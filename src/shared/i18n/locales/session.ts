@@ -1007,10 +1007,6 @@ export const sessionMessages = defineMessages({
     "zh-CN": "请检查 models.json 和已激活的凭据。{detail}",
     "en-US": "Check models.json and the active credential. {detail}",
   },
-  "session.diagnostic.reloadCancelled": {
-    "zh-CN": "扩展取消了会话重载，当前配置未变。",
-    "en-US": "An extension cancelled the session reload. The current configuration is unchanged.",
-  },
   "session.diagnostic.probeFailed": {
     "zh-CN": "无法读取可用模型列表。",
     "en-US": "Could not load the available models.",

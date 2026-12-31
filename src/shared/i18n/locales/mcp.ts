@@ -65,9 +65,13 @@ export const mcpMessages = defineMessages({
   },
   "mcp.page.empty.description": {
     "zh-CN":
-      "添加 stdio 或 streamable HTTP 服务器后，其工具即可在会话中使用。配置保存在 pi 的用户级 mcp.json，与 pi CLI 共享。",
+      "添加 stdio 或 streamable HTTP 服务器后，其工具即可在会话中使用。配置保存在 pi 的用户级 mcp.json 中。",
     "en-US":
-      "Add a stdio or streamable HTTP server and its tools become available in sessions. The config lives in pi's user-level mcp.json, shared with the pi CLI.",
+      "Add a stdio or streamable HTTP server and its tools become available in sessions. The config lives in pi's user-level mcp.json.",
+  },
+  "mcp.page.untrustedProject": {
+    "zh-CN": "此项目尚未受信任，已跳过项目的 .pi/mcp.json。",
+    "en-US": "This project is not trusted. Its .pi/mcp.json was skipped.",
   },
   "mcp.page.probeNote": { "zh-CN": "提示：{note}", "en-US": "Note: {note}" },
   "mcp.page.probeError": { "zh-CN": "探测失败：{error}", "en-US": "Probe failed: {error}" },
@@ -88,15 +92,9 @@ export const mcpMessages = defineMessages({
     "zh-CN": "当前没有活跃会话；新配置将在下次启动会话时生效。",
     "en-US": "No live sessions; the new configuration applies when the next session starts.",
   },
-  "mcp.degrade.title": {
-    "zh-CN": "当前 pi（{version}）不支持 MCP",
-    "en-US": "pi {version} does not support MCP",
-  },
-  "mcp.degrade.description": {
-    "zh-CN":
-      "MCP 服务器管理依赖 pi ≥ 0.99 的内置 MCP 扩展；升级 pi（例如运行 pi update self）后重开此页即可使用。",
-    "en-US":
-      "MCP server management requires the MCP extension built into pi ≥ 0.99. Upgrade pi (e.g. run `pi update self`) and reopen this page.",
+  "mcp.error.commandUnavailable": {
+    "zh-CN": "当前会话未注册 /mcp 命令。",
+    "en-US": "The current session has not registered the /mcp command.",
   },
 
   "mcp.card.tools": { "zh-CN": "{count} 个工具", "en-US": "{count} tools" },
@@ -123,7 +121,6 @@ export const mcpMessages = defineMessages({
   "mcp.card.menu.login": { "zh-CN": "登录…", "en-US": "Sign in…" },
   "mcp.card.menu.logout": { "zh-CN": "登出", "en-US": "Sign out" },
   "mcp.card.menu.reconnect": { "zh-CN": "重连", "en-US": "Reconnect" },
-  "mcp.card.menu.copyLoginCommand": { "zh-CN": "复制登录命令", "en-US": "Copy login command" },
   "mcp.card.menu.needsLiveSession": { "zh-CN": "需要活跃会话", "en-US": "Requires a live session" },
   "mcp.card.menu.needsHttpServer": {
     "zh-CN": "仅 streamable HTTP 服务器",
@@ -199,9 +196,9 @@ export const mcpMessages = defineMessages({
   },
   "mcp.commandExample": {
     "zh-CN":
-      'Windows 上，pi 1.8 起会将整个命令字段视为可执行文件路径。路径可以含空格。示例："command": "npx", "args": ["-y", "example-server"]。参数栏每行填一个参数。',
+      'Windows 上，pi 会将整个命令字段视为可执行文件路径。路径可以含空格。示例："command": "npx", "args": ["-y", "example-server"]。参数栏每行填一个参数。',
     "en-US":
-      'On Windows, pi 1.8+ treats the entire command field as an executable path. Spaces in paths are fine. Example: "command": "npx", "args": ["-y", "example-server"]. Enter one argument per line.',
+      'On Windows, pi treats the entire command field as an executable path. Spaces in paths are fine. Example: "command": "npx", "args": ["-y", "example-server"]. Enter one argument per line.',
   },
   "mcp.edit.commandWarning": {
     "zh-CN": "命令中可能包含参数，请检查。",

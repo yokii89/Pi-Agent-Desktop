@@ -46,8 +46,8 @@ interface SessionMonitorProps {
  *
  * 内容全部派生自已有 store：会话条目（摘要 / 来源）、审查域的**工作区汇总**
  * （项目全部未提交改动，不是本轮差集）、git 分支与推送、扩展 Bash 作业投影、
- * `get_commands` 的技能清单、mcp.json 快照。
- * 不新增 pi RPC，也不做任何持久化——恢复会话后重新派生即可。
+ * 缓存或存活 Runtime 的技能清单、会话里的 MCP 调用。
+ * 不启动冷会话，也不做任何持久化——恢复会话后重新派生即可。
  */
 export function SessionMonitor({ active }: SessionMonitorProps) {
   const t = useT();

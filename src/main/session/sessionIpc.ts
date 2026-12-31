@@ -29,9 +29,9 @@ import type {
   ThinkingLevelId,
 } from "../../shared/ipc";
 import { AUTH_IPC, isThinkingLevelId, PI_IPC, SESSION_IPC } from "../../shared/ipc";
+import { nativePlanPath } from "../../shared/nativePlan";
 import { readPromptImages } from "../../shared/promptImages";
 import { envelope, envelopeAsync } from "../ipc/envelope";
-import { getSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import { disposeIdleSession } from "./disposeIdleSession";
 import { exportSessionHtml, exportSessionMarkdown } from "./exportSession";
@@ -143,6 +143,7 @@ function mapSlashCommands(data: unknown): PiSlashCommand[] {
       description?: unknown;
       source?: unknown;
       sourceInfo?: unknown;
+      planPath?: unknown;
     };
     if (typeof record.name !== "string" || !record.name) continue;
     const source =
@@ -161,6 +162,12 @@ function mapSlashCommands(data: unknown): PiSlashCommand[] {
       description: typeof record.description === "string" ? record.description : undefined,
       source,
       ...(sourcePath ? { filePath: sourcePath } : {}),
+      ...(record.name === "clear" && sourceInfo?.path === "builtin:pidesk-newapi"
+        ? { desktopAction: "clear" as const }
+        : {}),
+      ...(record.name === "plan" && sourceInfo?.path === "builtin:pidesk-plan"
+        ? { desktopAction: "plan" as const, planPath: nativePlanPath(record.planPath) }
+        : {}),
     });
   }
   return out;
@@ -231,7 +238,7 @@ function piInfoFallbackLabel(info: Pick<PiInfo, "provider" | "model">): string |
   return info.provider != null ? `${info.provider}/${info.model}` : info.model;
 }
 
-/** 注册 pi RPC 会话 IPC（多实例：进程绑定 handler 必须带 sessionId）。 */
+/** 注册 Pi SDK 会话 IPC（多实例：进程绑定 handler 必须带 sessionId）。 */
 export function registerSessionIpc(): void {
   registerHistorySearchIpc();
   registerSessionRecoveryIpc();
@@ -244,7 +251,6 @@ export function registerSessionIpc(): void {
         await applyDefaultModelToSession(id, { retries: 4, delayMs: 300 });
         // 会话恢复可能改写 settings；用注册表激活项再钉一次（同步写，Node 单线程内无交错）
         reassertActiveCredential();
-        // RPC 已可用：runtime 状态推进到 ready/idle（访问模式三态依赖）
         return id;
       }),
   );
@@ -351,8 +357,8 @@ export function registerSessionIpc(): void {
 
   /**
    * 重命名会话：pi 的 session_info 是唯一存储。
-   * - 存活实例 + 非空名字：走 RPC（pi 自己追加并广播 session_info_changed）。
-   * - 清空或实例未存活：直接追加一条 session_info（pi RPC 拒绝空名）。
+   * - 存活实例 + 非空名字：走运行时（pi 自己追加并广播 session_info_changed）。
+   * - 清空或实例未存活：直接追加一条 session_info（Pi SDK 拒绝空名）。
    */
   ipcMain.handle(
     SESSION_IPC.rename,
@@ -366,7 +372,7 @@ export function registerSessionIpc(): void {
           typeof req.sessionId === "string" && req.sessionId.length > 0 ? req.sessionId : null;
         const isJsonl = req.file.toLowerCase().endsWith(".jsonl");
 
-        // 未落盘的新会话：只能借运行时实例走 RPC（清空时写它已创建的 JSONL）
+        // 未落盘的新会话：只能通过运行时实例改名（清空时写它已创建的 JSONL）
         if (!isJsonl) {
           if (!requestedId || !hasSession(requestedId)) throw new Error("会话尚未启动");
           if (name) {
@@ -391,7 +397,7 @@ export function registerSessionIpc(): void {
           await setSessionName(liveId, name);
           return { name };
         }
-        // 清空（pi RPC 拒绝空名）或实例不存活：直接写文件
+        // 清空（Pi SDK 拒绝空名）或实例不存活：直接写文件
         await appendSessionName(file, name ?? "");
         return { name };
       }),
@@ -446,8 +452,7 @@ export function registerSessionIpc(): void {
     (_event, req: { sessionId?: unknown }): Promise<IpcResult<PiModelState>> =>
       envelopeAsync(async () => {
         const sessionId = requireSessionId(req?.sessionId);
-        // 只取默认模型/思考档，不跑 `pi --version`：会话切换每次都会刷新，同步探测会占满主进程
-        const info = getPiConfigInfo(getSettings().piExecutablePath);
+        const info = getPiConfigInfo();
         const fallback = piInfoFallbackLabel(info);
         if (!hasSession(sessionId)) {
           // 目标未启动：回退 pi 配置，不得误读其它存活实例（A5）；
@@ -499,7 +504,7 @@ export function registerSessionIpc(): void {
         // 强制刷新来自按激活厂商过滤的选择器，短连收到其他厂商的目录也可能没有可选项。
         const activeProvider = force ? reassertActiveCredential() : undefined;
         if (force) invalidateGatewayModelCache();
-        // force 时一律短连；非 force 仅当目标 sessionId 存活才走会话 RPC（钉死目标，防串会话）
+        // force 时一律短连；非 force 仅当目标 sessionId 存活才查询该实例（钉死目标，防串会话）
         const useLive = !force && sessionId !== null && hasSession(sessionId);
         const data = useLive
           ? await fetchAvailableModels(sessionId as SessionId)
@@ -671,21 +676,10 @@ export function registerSessionIpc(): void {
       envelope(() => updatePiCacheSettings(change)),
   );
 
-  ipcMain.handle(
-    PI_IPC.info,
-    (_event, req: { path?: unknown; refresh?: unknown }): Promise<IpcResult<PiInfo>> =>
-      envelopeAsync(async () => {
-        const requested = req?.path;
-        // 显式字符串 = 设置页校验候选路径；其余（含 preload 的 null）沿用当前设置
-        const path = typeof requested === "string" ? requested : getSettings().piExecutablePath;
-        return getPiInfo(path, { refresh: req?.refresh === true });
-      }),
-  );
-
+  ipcMain.handle(PI_IPC.info, (): IpcResult<PiInfo> => envelope(getPiInfo));
   ipcMain.handle(
     PI_IPC.shellGet,
-    (): Promise<IpcResult<PiShellProbe>> =>
-      envelopeAsync(() => getCachedPiShellProbe(getSettings().piExecutablePath)),
+    (): Promise<IpcResult<PiShellProbe>> => envelopeAsync(getCachedPiShellProbe),
   );
 
   ipcMain.handle(
@@ -695,9 +689,9 @@ export function registerSessionIpc(): void {
         const value = req?.path;
         if (typeof value === "string") {
           if (value.trim().length === 0) throw new Error("shellPath 不能为空字符串");
-          return setPiShellPath(value, getSettings().piExecutablePath);
+          return setPiShellPath(value);
         }
-        if (value === null) return setPiShellPath(null, getSettings().piExecutablePath);
+        if (value === null) return setPiShellPath(null);
         throw new Error("shellPath 必须是非空字符串或 null");
       }),
   );

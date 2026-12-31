@@ -18,11 +18,10 @@ import { procService } from "./proc/procService";
 import { remoteService } from "./remote/remoteService";
 import { disposeTaskScheduler, initTaskScheduler } from "./scheduler/taskScheduler";
 import { disposeIdleReclaim, initIdleReclaim } from "./session/idleReclaim";
-import { detectPiExecutablePath } from "./session/piLauncher";
 import { disposeAllSessions } from "./session/piSession";
 import { getCachedPiShellProbe } from "./session/piShell";
 import { migrateLegacySessionTitles } from "./session/sessionNameMigration";
-import { getSettings, retrySettingsLoad, updateSettings } from "./settings/settings";
+import { retrySettingsLoad } from "./settings/settings";
 import { registerTerminalLifecycle } from "./terminal/terminal";
 import { disposeUpdater, scheduleStartupCheck } from "./updater/updaterService";
 import { disposeViewHost, ensureViewHost } from "./view/viewHost";
@@ -70,24 +69,6 @@ function clearResidualLock(): void {
   }
 }
 
-/**
- * 启动时一次性环境探测：
- * 1. 若用户未手动配置 pi 路径，PATH 上能找到则自动写入 settings；
- * 2. 预热 bash 候选缓存，设置页 shellGet 直接读缓存，不再每次进页全量探测。
- */
-function bootstrapEnvironmentProbe(): void {
-  try {
-    if (!getSettings().piExecutablePath) {
-      const detected = detectPiExecutablePath();
-      if (detected) updateSettings({ piExecutablePath: detected });
-    }
-  } catch {
-    // 探测失败不阻塞启动；设置页仍可手动浏览
-  }
-  // 查找顺序取决于 pi 版本。异步预热失败时，环境页仍可重新探测。
-  void getCachedPiShellProbe(getSettings().piExecutablePath).catch(() => {});
-}
-
 app.whenReady().then(async () => {
   while (!retrySettingsLoad()) {
     const choice = dialog.showMessageBoxSync({
@@ -112,7 +93,8 @@ app.whenReady().then(async () => {
     console.warn("[session-name] 旧标题迁移未完成", err);
   }
   createMainWindow();
-  bootstrapEnvironmentProbe();
+  // 预热 Bash 候选缓存，失败时设置页仍可重新探测。
+  void getCachedPiShellProbe().catch(() => {});
   bootstrapResidualNotice();
   // 上次运行留下的后台进程先验存活收进待认领池，用户打开对应会话时才成行（docs/design/133 §3）
   void procService.adoptSurvivors();
@@ -147,7 +129,6 @@ app.on("will-quit", () => {
   disposeUpdater();
   // 检查器浮窗：退出前强制销毁，避免残留独立窗
   disposeInspectorWindow();
-  // 多实例并行：遍历全部 pi 会话进程 dispose（各实例 3s kill 兜底）
   disposeAllSessions();
   // 后台进程：按用户选择一并结束或保留（保留只放弃登记）
   if (getQuitProcPolicy() !== "keep") {

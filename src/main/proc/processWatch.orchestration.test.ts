@@ -125,6 +125,32 @@ describe("ProcessWatcher 边界编排", () => {
     watcher.dispose();
   });
 
+  it.each([false, true])("被权限拦下的调用不认领随后作业，基线已返回=%s", async (ready) => {
+    const first = deferred<ProcessSnapshot | null>();
+    const enumerate = vi
+      .fn<() => Promise<ProcessSnapshot | null>>()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue(baselineWithService);
+    const register = vi.fn();
+    const watcher = new ProcessWatcher({ enumerate, register, markExited: vi.fn() });
+    const started = watcher.noteBashStart("s1", 1, "blocked");
+    if (ready) {
+      first.resolve(baselineWithoutService);
+      await started;
+    }
+    watcher.noteBashEnd("s1", "blocked", true);
+    expect(watcher.hasPotentialBackgroundWork("s1", baselineWithoutService)).toBe(false);
+    await watcher.noteBashStart("s1", 1, "actual");
+    watcher.noteBashEnd("s1", "actual");
+    first.resolve(baselineWithService);
+    await started;
+    await vi.advanceTimersByTimeAsync(WATCH_TIMING.settleMs + WATCH_TIMING.recheckMs[0]);
+    expect(register).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pid: 300, sourceToolCallId: "actual" }),
+    );
+    watcher.dispose();
+  });
+
   it("下一调用开始时不会取消上一调用已安排的收口", async () => {
     const watcher = new ProcessWatcher({
       enumerate: async () => baselineWithoutService,

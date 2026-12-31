@@ -1,7 +1,44 @@
-import { describe, expect, it } from "vitest";
-import { normalizeReport } from "./mcpProbe";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../shared/i18n";
+import { runAgentTask } from "../agent/agentTask";
+import { normalizeReport, probeMcpServers } from "./mcpProbe";
 
-/** `pi mcp list --json` 单条报告的宽松归一化直测（docs/design/40 优化 13）。 */
+vi.mock("../agent/agentTask", () => ({ runAgentTask: vi.fn() }));
+
+describe("probeMcpServers", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("只合并相同目录的在途任务，并过滤 SDK 报告", async () => {
+    const task = vi.mocked(runAgentTask);
+    task.mockResolvedValueOnce({
+      servers: [{ name: "demo", tools: ["read", null] }, {}],
+      errors: ["warning", 1],
+      ignoredProject: true,
+    });
+    task.mockResolvedValueOnce({ servers: [] });
+    const first = probeMcpServers(".");
+    const other = probeMcpServers("..");
+    expect(probeMcpServers(process.cwd())).toBe(first);
+    expect(other).not.toBe(first);
+    expect(task).toHaveBeenCalledTimes(2);
+    expect(task).toHaveBeenCalledWith(process.cwd(), { op: "probeMcp" }, 60_000);
+    await expect(first).resolves.toMatchObject({
+      servers: [{ name: "demo", tools: ["read"] }],
+      errors: ["warning"],
+      note: t("mcp.page.untrustedProject"),
+    });
+    await expect(other).resolves.toMatchObject({ servers: [] });
+  });
+
+  it("探测失败后同目录可重新发起任务", async () => {
+    vi.mocked(runAgentTask).mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce({});
+    await expect(probeMcpServers(".")).rejects.toThrow("timeout");
+    await expect(probeMcpServers(".")).resolves.toMatchObject({ servers: [], errors: [] });
+  });
+});
+
 describe("normalizeReport", () => {
   it("非对象或缺 name 返回 null", () => {
     expect(normalizeReport(null)).toBeNull();
@@ -18,6 +55,7 @@ describe("normalizeReport", () => {
       "needs-auth",
       "failed",
       "closed",
+      "disabled",
     ]) {
       expect(normalizeReport({ name: "fs", state })?.state).toBe(state);
     }

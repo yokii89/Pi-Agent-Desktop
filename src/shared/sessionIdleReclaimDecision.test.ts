@@ -36,9 +36,9 @@ describe("decideIdleReclaim", () => {
     },
   );
 
-  it("在途 RPC 即使 runtime 为 idle 也不能回收", () => {
+  it("在途请求 即使 runtime 为 idle 也不能回收", () => {
     expect(decideIdleReclaim(input({ hasPendingRequests: true }), NOW, THRESHOLD).reason).toBe(
-      "pending-rpc",
+      "pending-request",
     );
   });
   it("超阈值且空闲的后台会话可回收", () => {

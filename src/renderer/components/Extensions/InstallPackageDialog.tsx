@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { t as translate } from "../../../shared/i18n";
-import type { ExtensionPushMessage } from "../../../shared/ipc";
 import { useT } from "../../hooks/useT";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
@@ -108,9 +106,13 @@ export function InstallPackageDialog({
           />
         </div>
         <p className={styles.warning}>{t("extensions.installDialog.warning")}</p>
-        {error ? <p className={styles.errorBanner}>{error}</p> : null}
+        {error ? (
+          <p className={styles.errorBanner} data-selectable-text>
+            {error}
+          </p>
+        ) : null}
         {logs.length > 0 ? (
-          <div ref={logRef} className={styles.logBox}>
+          <div ref={logRef} className={styles.logBox} data-selectable-text>
             {logs.join("\n")}
           </div>
         ) : null}
@@ -131,29 +133,4 @@ export function InstallPackageDialog({
       </div>
     </Modal>
   );
-}
-
-/** 把推送消息并入日志行；exit/error 返回是否应结束安装。 */
-export function appendInstallLog(
-  logs: string[],
-  message: ExtensionPushMessage,
-): { logs: string[]; done: boolean; ok: boolean } {
-  if (message.type === "log") {
-    return { logs: [...logs, message.payload], done: false, ok: false };
-  }
-  if (message.type === "error") {
-    return { logs: [...logs, message.payload], done: true, ok: false };
-  }
-  return {
-    logs: [
-      ...logs,
-      message.payload.ok
-        ? translate("common.done")
-        : translate("extensions.install.exitFailed", {
-            code: message.payload.code ?? "",
-          }),
-    ],
-    done: true,
-    ok: message.payload.ok,
-  };
 }

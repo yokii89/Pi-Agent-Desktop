@@ -1,8 +1,7 @@
-import { ArrowClockwise, Copy, Plus, Storefront, Warning } from "@phosphor-icons/react";
+import { ArrowClockwise, Copy, Plus, Storefront } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   McpExposure,
-  McpPiSupport,
   McpSaveServerRequest,
   McpServerEntry,
   McpServerReport,
@@ -29,8 +28,8 @@ function needsAttention(report: McpServerReport | null | undefined): boolean {
 }
 
 /**
- * MCP 管理页（docs/design/39）：用户级 mcp.json 的增删改 + `pi mcp list --json`
- * 状态探测 + 活跃会话重载。项目级条目只读展示（受 project trust 约束，P1 再编辑）。
+ * MCP 管理页（docs/design/39）：用户级 mcp.json 的增删改、独立探测与活跃会话重载。
+ * 项目级条目受项目信任约束，仅供查看。
  * 探测快照与 dirty 标记存全局 mcpStore：切页不丢（docs/design/40 MCP优化方案 1）。
  */
 export function McpPage() {
@@ -66,8 +65,6 @@ export function McpPage() {
 
   const [removeTarget, setRemoveTarget] = useState<string | null>(null);
 
-  const [piSupport, setPiSupport] = useState<McpPiSupport | null>(null);
-
   // 探测中逐秒显示已等待时间（npx 冷启动慢，静止的「正在连接」像卡死）
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
@@ -80,17 +77,6 @@ export function McpPage() {
     probing && probingStartedAt !== null
       ? Math.max(0, Math.floor((nowTick - probingStartedAt) / 1000))
       : 0;
-
-  useEffect(() => {
-    // 查询失败（理论上不会：主进程自行兜底为 unknown）按 unknown 处理，不降级
-    void mcpService
-      .getPiSupport()
-      .then(setPiSupport)
-      .catch(() => setPiSupport(null));
-  }, []);
-
-  /** 宿主 pi 确定不支持内置 MCP（< 0.99）：配置编辑是静默空操作，全页冻结为只读。 */
-  const mcpFrozen = piSupport?.status === "unsupported";
 
   const refreshList = useCallback(async (): Promise<void> => {
     const seq = ++listSeq.current;
@@ -292,18 +278,6 @@ export function McpPage() {
     [activeSessionId, processAlive, showToast, t],
   );
 
-  const handleCopyLoginCommand = useCallback(
-    async (name: string): Promise<void> => {
-      try {
-        await navigator.clipboard.writeText(`pi mcp login ${name}`);
-        showToast(t("common.copiedWhat", { what: "pi mcp login" }));
-      } catch {
-        showToast(t("common.copyFailed"));
-      }
-    },
-    [showToast, t],
-  );
-
   const openAdd = useCallback(() => {
     setSaveError(null);
     setEditTarget(null);
@@ -355,7 +329,6 @@ export function McpPage() {
         </div>
         <div className={styles.headerActions}>
           <AsyncActionButton
-            disabled={mcpFrozen}
             resetKey={projectDir}
             loading={probing}
             loadingLabel={t("common.loading")}
@@ -370,28 +343,16 @@ export function McpPage() {
           >
             {t("mcp.page.refreshStatus")}
           </AsyncActionButton>
-          <Button disabled={mcpFrozen} onClick={() => setMarketOpen(true)}>
+          <Button onClick={() => setMarketOpen(true)}>
             <Storefront size={16} weight="regular" />
             {t("mcp.page.browseMarket")}
           </Button>
-          <Button variant="primary" disabled={mcpFrozen} onClick={openAdd}>
+          <Button variant="primary" onClick={openAdd}>
             <Plus size={16} weight="regular" />
             {t("mcp.page.add")}
           </Button>
         </div>
       </div>
-
-      {mcpFrozen && piSupport ? (
-        <div className={styles.degradeBanner} role="status">
-          <Warning size={20} weight="regular" />
-          <div className={styles.degradeText}>
-            <strong className={styles.degradeTitle}>
-              {t("mcp.degrade.title", { version: piSupport.version ?? "" })}
-            </strong>
-            <span>{t("mcp.degrade.description")}</span>
-          </div>
-        </div>
-      ) : null}
 
       {dirty ? (
         <div className={styles.reloadBanner}>
@@ -467,14 +428,12 @@ export function McpPage() {
               <div className={styles.empty}>
                 <p className={styles.emptyTitle}>{t("mcp.page.empty.title")}</p>
                 <p>{t("mcp.page.empty.description")}</p>
-                {!mcpFrozen ? (
-                  <div className={styles.emptyAction}>
-                    <Button variant="primary" onClick={openAdd}>
-                      <Plus size={16} weight="regular" />
-                      {t("mcp.page.add")}
-                    </Button>
-                  </div>
-                ) : null}
+                <div className={styles.emptyAction}>
+                  <Button variant="primary" onClick={openAdd}>
+                    <Plus size={16} weight="regular" />
+                    {t("mcp.page.add")}
+                  </Button>
+                </div>
               </div>
             ) : null}
             {sortedEntries.map(({ name, config, invalid }) => (
@@ -487,7 +446,6 @@ export function McpPage() {
                 probedAt={probeForProject?.probedAt ?? null}
                 busy={busy}
                 hasLiveSession={hasLiveSession}
-                actionsDisabled={mcpFrozen}
                 onEdit={invalid ? undefined : () => openEdit(name, config)}
                 onRemove={() => setRemoveTarget(name)}
                 onSetEnabled={
@@ -497,7 +455,6 @@ export function McpPage() {
                   invalid ? undefined : (exposure) => void handleSetExposure(name, config, exposure)
                 }
                 onAction={(action) => void handleAction(name, action)}
-                onCopyLoginCommand={() => void handleCopyLoginCommand(name)}
               />
             ))}
             {sortedProjectOnlyReports.map((report) => (

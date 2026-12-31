@@ -1,11 +1,15 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
+import {
+  type AgentCommand,
+  type AgentOutput,
+  type AgentTarget,
+  SESSION_EVENT_TYPES,
+} from "../../shared/agent/protocol";
 import { RUNTIME_READY_TIMEOUT_MS } from "../../shared/contribution";
-import { t } from "../../shared/i18n";
+import { getI18nLocale } from "../../shared/i18n";
 import type {
   PiAgentEvent,
   PiImageContent,
@@ -17,6 +21,7 @@ import type {
   SessionStartRequest,
 } from "../../shared/ipc";
 import { SESSION_IPC, SESSION_UI_IPC } from "../../shared/ipc";
+import { type AgentProcess, startSdkProcess, stopAgentProcess } from "../agent/agentProcess";
 import { procService } from "../proc/procService";
 import { getSettings } from "../settings/settings";
 import { clearQuestionTools, observeQuestionTool } from "../view/interactionViews";
@@ -34,7 +39,6 @@ import {
   type SessionUiSink,
 } from "./extensionUi";
 import { PiDiagnostics } from "./piDiagnostics";
-import { resolvePiCommand } from "./piLauncher";
 import { readDefaultModel } from "./piSettings";
 import { QueuedImages } from "./queuedImages";
 import {
@@ -54,30 +58,8 @@ import {
   normalizeMaxParallelSessions,
   type SessionInstanceSnapshot,
   SessionRegistry,
+  sessionFileKey,
 } from "./sessionRegistry";
-
-/** 转发给渲染层的 pi 事件白名单：其余事件渲染层暂不需要。 */
-const FORWARD_EVENT_TYPES = new Set<string>([
-  "agent_start",
-  "agent_end",
-  "agent_settled",
-  /** 插话 / 稍后队列全量快照（排队气泡与交付对账的数据源）。 */
-  "queue_update",
-  /** 档位变化（本应用设置 / 扩展设置 / 切模型被 clamp）；芯片据此对账。 */
-  "thinking_level_changed",
-  "message_start",
-  "message_update",
-  "message_end",
-  /** 会话名变化（/name、扩展或 PiDesk rename）；渲染层据此更新侧栏标题。 */
-  "session_info_changed",
-  "tool_execution_start",
-  "tool_execution_update",
-  "tool_execution_end",
-  "auto_retry_start",
-  "auto_retry_end",
-  "compaction_start",
-  "compaction_end",
-]);
 
 /**
  * 高频流式事件进帧合批（约 32ms）；边界事件立即 flush + 单条下发，
@@ -99,7 +81,7 @@ interface PendingRequest {
 }
 
 interface SessionInstance extends SessionInstanceSnapshot {
-  child: ChildProcessWithoutNullStreams | null;
+  child: AgentProcess | null;
   /** 同 id 重启 ++，用于 exit 回调过滤过期子进程。 */
   generation: number;
   nextRequestId: number;
@@ -128,7 +110,7 @@ function push(sessionId: SessionId, message: Omit<SessionPushMessage, "sessionId
 }
 
 /**
- * 扩展 UI 子协议的传输：推给渲染层 + 写回该会话 pi 的 stdin。
+ * 扩展 UI 子协议的传输：推给渲染层 + 写回该会话的进程。
  * 与 SessionPushMessage 分开一条通道，不改会话事件流的固定结构（docs/design/123）。
  */
 const sessionUiSink: SessionUiSink = {
@@ -139,11 +121,11 @@ const sessionUiSink: SessionUiSink = {
     win.webContents.send(SESSION_UI_IPC.output, message);
     return true;
   },
-  writeLine(sessionId, record) {
+  sendAnswer(sessionId, answer) {
     const child = instances.get(sessionId)?.child;
     if (!child) return false;
     try {
-      child.stdin.write(`${JSON.stringify(record)}\n`);
+      child.send({ kind: "answer", answer });
       return true;
     } catch {
       // 进程正在退出：调用方按「已不在」处理
@@ -198,7 +180,7 @@ function getLiveInstance(id: SessionId): SessionInstance | null {
   return inst;
 }
 
-/** 指定 sessionId 是否有存活 pi RPC 进程。 */
+/** 指定 sessionId 是否有存活会话进程。 */
 export function hasSession(id: SessionId): boolean {
   return getLiveInstance(id) !== null;
 }
@@ -237,29 +219,10 @@ function buildInstance(id: SessionId, cwd: string, sessionFile: string | null): 
   };
 }
 
-function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStreams): void {
+function bindInstanceIO(inst: SessionInstance, child: AgentProcess): void {
   const generation = inst.generation;
   /** 过期子进程（restart/dispose 后）的数据不得再写入当前实例。 */
   const stale = (): boolean => inst.generation !== generation || inst.child !== child;
-
-  // stdin 按请求写入；stdout 用 StringDecoder + 手动 LF 分割，
-  // 不能用 readline：它还会按 U+2028/U+2029 分行，而合法 JSON 字符串里允许这些码点
-  const decoder = new StringDecoder("utf8");
-  let lineBuffer = "";
-  child.stdout.on("data", (chunk: Buffer) => {
-    if (stale()) return;
-    lineBuffer += decoder.write(chunk);
-    let newlineAt = lineBuffer.indexOf("\n");
-    while (newlineAt !== -1) {
-      handleProtocolLine(inst, lineBuffer.slice(0, newlineAt).replace(/\r$/, ""));
-      lineBuffer = lineBuffer.slice(newlineAt + 1);
-      newlineAt = lineBuffer.indexOf("\n");
-    }
-  });
-  child.stdout.on("end", () => {
-    if (stale()) return;
-    handleProtocolLine(inst, lineBuffer.replace(/\r$/, ""));
-  });
 
   const diagnostics = new PiDiagnostics(
     (message) => {
@@ -274,15 +237,15 @@ function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStr
     (payload) => push(inst.id, { type: "error", payload }),
   );
   inst.diagnostics = diagnostics;
-  child.stderr.on("data", (chunk: Buffer) => {
+  child.stderr?.on("data", (chunk: Buffer) => {
     if (!stale()) diagnostics.write(chunk);
   });
-  child.stderr.on("end", () => {
+  child.stderr?.on("end", () => {
     if (!stale()) diagnostics.end();
   });
 
   // exit 可能早于最后一块 stderr，启动失败也可能只收到 error + close。
-  child.once("close", (code) => {
+  void child.closed.then((code) => {
     if (stale()) return;
     diagnostics.end();
     inst.child = null;
@@ -294,6 +257,7 @@ function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStr
     }
     inst.pendingRequests.clear();
     inst.queuedImages.reset();
+    procService.noteSessionDisposed(inst.id);
     // pi 退出 → 旁路对端关闭；只回收该会话名下打开中的视图
     clearQuestionTools(inst.id);
     closeSessionViews(inst.id);
@@ -305,13 +269,6 @@ function bindInstanceIO(inst: SessionInstance, child: ChildProcessWithoutNullStr
     markRuntimeExit(inst.id);
     clearSessionCwd(inst.id);
     push(inst.id, { type: "exit", payload: code ?? -1 });
-  });
-  child.stdin.on("error", (error) => {
-    if (!stale()) push(inst.id, { type: "error", payload: error.message });
-  });
-  child.on("error", (error) => {
-    if (stale()) return;
-    push(inst.id, { type: "error", payload: `pi 进程异常：${error.message}` });
   });
 }
 
@@ -330,13 +287,11 @@ async function spawnInstance(
 ): Promise<SessionInstance> {
   const cwd = fork?.cwd ?? (req.cwd && fs.existsSync(req.cwd) ? req.cwd : os.homedir());
   const sessionFile = req.sessionFile ?? null;
-  const { file, args } = resolvePiCommand(getSettings().piExecutablePath);
-  args.push("--mode", "rpc");
-  if (fork) {
-    args.push("--fork", fork.sourceFile, "--session-id", fork.newId);
-  } else if (sessionFile) {
-    args.push("--session", sessionFile);
-  }
+  const target: AgentTarget = fork
+    ? { kind: "fork", sourceFile: fork.sourceFile, newId: fork.newId }
+    : sessionFile
+      ? { kind: "resume", file: sessionFile }
+      : { kind: "create" };
 
   // View Host 失败不阻塞会话：扩展 SDK 探测不到 env 时回落 TUI/对话框
   let viewEnv: Awaited<ReturnType<typeof ensureViewHost>> | null = null;
@@ -346,7 +301,11 @@ async function spawnInstance(
     viewEnv = null;
   }
 
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PIDESK_NATIVE_FEATURES: JSON.stringify(getSettings().nativeFeatures),
+    PIDESK_LOCALE: getI18nLocale(),
+  };
   if (viewEnv) {
     // 双前缀（docs/design/08 §12）：PIDESK_VIEW_* 为主，PI_VIEW_* 同值别名供其它宿主复用
     env.PIDESK_VIEW_ENDPOINT = viewEnv.endpoint;
@@ -366,7 +325,7 @@ async function spawnInstance(
   // Contribution key 映射（docs/design/16）：access-mode / panel / settings 都要透传，
   // 否则 Telegram 等 panel 扩展拿不到 key，Catalog 冷态绑定会失败。
   try {
-    const { getCatalogSnapshot } = await import("../extension/contributionCatalog");
+    const { getCatalogSnapshot } = await import("../extension/contributionCatalog.js");
     const catalog = getCatalogSnapshot(cwd);
     const keyById: Record<string, string> = {};
     const ambiguous = new Set<string>();
@@ -400,13 +359,13 @@ async function spawnInstance(
   inst.cwd = cwd;
   inst.sessionFile = sessionFile;
   inst.shuttingDown = false;
-  inst.generation += 1;
+  const generation = ++inst.generation;
+  const child = startSdkProcess({ cwd, env, target }, (message) => {
+    if (inst.generation === generation && inst.child === child) handleAgentOutput(inst, message);
+  });
+  inst.child = child;
   inst.childAlive = true;
   instances.set(sessionId, inst);
-  syncRegistrySnapshot(inst);
-
-  const child = spawn(file, args, { cwd, env, windowsHide: true });
-  inst.child = child;
   noteSessionCwd(sessionId, cwd);
   // 后台进程登记以 JSONL 路径为跨重启锚点：SessionId 每次都换，sessionFile 不换
   procService.noteSessionFile(sessionId, sessionFile);
@@ -428,10 +387,10 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * 把 settings 的 defaultProvider/defaultModel 写入目标会话（RPC set_model）。
+ * 把 settings 的 defaultProvider/defaultModel 写入目标会话。
  * target 为 "all" 时广播到所有存活实例。
  * 返回是否至少有一个目标成功对齐；失败按退避重试，覆盖冷启动模型表未就绪、
- * 以及 `--session` 恢复把旧 model_change 写回这两种竞态。
+ * 以及 恢复会话时把旧 model_change 写回这两种竞态。
  */
 export async function applyDefaultModelToSession(
   target: SessionId | "all" = "all",
@@ -470,11 +429,10 @@ export async function applyDefaultModelToSession(
 }
 
 /**
- * 启动 pi RPC 会话（多实例并行，docs/多会话并行架构方案）。
+ * 启动 pi 会话（多实例并行，docs/多会话并行架构方案）。
  * - 同 sessionFile 存活实例：返回既有 SessionId，不 spawn 第二个（决策 #4）
  * - 同 sessionId 再 start：先 dispose 该实例再 spawn（generation++）
  * - 超过 maxParallelSessions：失败，不自动杀最旧
- * stdout 为严格 JSONL（仅 LF 分隔）。
  */
 const startsById = new Map<SessionId, Promise<SessionId>>();
 const disposalPromises = new Map<SessionId, Promise<void>>();
@@ -521,6 +479,7 @@ async function startSessionOnce(req: SessionStartRequest, fork?: ForkLaunch): Pr
     const sessionId = decision.sessionId;
     if (decision.kind === "restart") {
       disposeSession(sessionId);
+      await waitForSessionDisposal(sessionId);
     }
 
     // 在第一次 await 前预留额度，避免不同冷会话并发启动突破上限。
@@ -550,21 +509,12 @@ async function startSessionOnce(req: SessionStartRequest, fork?: ForkLaunch): Pr
 
 const reservedRecoveryFiles = new Set<string>();
 
-function sessionFileKey(file: string): string {
-  const resolved = path.resolve(file);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
 function isSessionFileReservedForRecovery(file: string): boolean {
   return reservedRecoveryFiles.has(sessionFileKey(file));
 }
 
 function isSessionFileLive(file: string): boolean {
-  const key = sessionFileKey(file);
-  return registry.listIds().some((id) => {
-    const registered = registry.get(id)?.sessionFile;
-    return !!registered && sessionFileKey(registered) === key;
-  });
+  return registry.sessionIdForFile(file) !== null;
 }
 
 /** 准备原会话分支期间，普通历史启动不得抢先打开同一来源。 */
@@ -572,7 +522,7 @@ export function sessionFileInUse(file: string): boolean {
   return isSessionFileReservedForRecovery(file) || isSessionFileLive(file);
 }
 
-/** 单独预留运行时名额。核验 get_state 之前不能用来源或未确认的路径认领索引。 */
+/** 单独预留运行时名额。核验 state 之前不能用来源或未确认的路径认领索引。 */
 export async function startRecoveredSession(
   fork: ForkLaunch,
   verifyFile: (file: string) => Promise<void>,
@@ -586,7 +536,7 @@ export async function startRecoveredSession(
   try {
     runtimeId = await startSessionOnce({ cwd: fork.cwd, reason: "manual" }, fork);
     const inst = getLiveInstance(runtimeId);
-    const state = await request(runtimeId, "get_state", {}, RUNTIME_READY_TIMEOUT_MS);
+    const state = await request(runtimeId, { op: "state" }, RUNTIME_READY_TIMEOUT_MS);
     if (
       !state ||
       typeof state !== "object" ||
@@ -620,46 +570,41 @@ export async function startRecoveredSession(
   }
 }
 
-/** 处理一行 pi 协议输出：事件（白名单转发）或请求响应（按 id 关联）。 */
-function handleProtocolLine(inst: SessionInstance, line: string): void {
-  if (!line.trim()) return;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return;
-  }
-  if (typeof parsed !== "object" || parsed === null) return;
-  const record = parsed as { type?: unknown; id?: unknown };
-
-  if (record.type === "response") {
-    const id = typeof record.id === "number" ? record.id : -1;
-    const pending = inst.pendingRequests.get(id);
-    if (!pending) return;
-    inst.pendingRequests.delete(id);
-    const body = parsed as { success?: unknown; data?: unknown; error?: unknown };
-    if (body.success === true) {
-      pending.resolve(body.data);
-    } else {
-      pending.reject(new Error(typeof body.error === "string" ? body.error : "pi 请求失败"));
+/** 先分流控制消息与扩展交互，只有白名单事件进入会话流。 */
+function handleAgentOutput(inst: SessionInstance, message: AgentOutput): void {
+  switch (message.kind) {
+    case "result": {
+      const pending = inst.pendingRequests.get(message.id);
+      if (!pending) return;
+      inst.pendingRequests.delete(message.id);
+      if (message.ok) pending.resolve(message.data);
+      else pending.reject(new Error(message.error));
+      return;
     }
-    return;
+    case "ui":
+      sessionUi().handleRecord(inst.id, message.request);
+      return;
+    case "dismiss":
+      sessionUi().dismiss(inst.id, message.id, message.reason);
+      return;
+    case "extensionError":
+      inst.diagnostics?.extensionError(message.detail);
+      return;
+    case "warning":
+      inst.diagnostics?.write(Buffer.from(`Warning: ${message.message}\n`));
+      return;
+    case "progress":
+      return;
+    case "error":
+      push(inst.id, { type: "error", payload: message.message });
+      return;
+    case "event":
+      break;
   }
-
-  // 扩展 UI 子协议：对话框方法必须应答，否则 pi 侧工具永久挂起（docs/design/122 §3）。
-  // 放在白名单判定之前：它不是会话事件，不该被当成未知事件丢弃。
-  if (record.type === "extension_ui_request") {
-    sessionUi().handleRecord(inst.id, parsed);
-    return;
-  }
-
-  if (record.type === "extension_error") {
-    inst.diagnostics?.extensionError(parsed as Record<string, unknown>);
-    return;
-  }
-
-  if (typeof record.type === "string" && FORWARD_EVENT_TYPES.has(record.type)) {
-    const agentEvent = parsed as PiAgentEvent;
+  const event = message.event;
+  if (!event || typeof event !== "object" || !("type" in event)) return;
+  if (typeof event.type === "string" && SESSION_EVENT_TYPES.has(event.type)) {
+    const agentEvent = event as PiAgentEvent;
     observeQuestionTool(inst.id, agentEvent);
     const outputEvent =
       agentEvent.type === "queue_update"
@@ -682,28 +627,31 @@ function handleProtocolLine(inst: SessionInstance, line: string): void {
       }
     } else if (agentEvent.type === "tool_execution_end") {
       // toolName 在 end 事件里可缺省：一律按 toolCallId 收口 pending bash（无则 no-op）
-      procService.noteBashEnd(inst.id, agentEvent.toolCallId);
+      // SDK 只在真正进入 execute 后记录时长（包括抛错）。权限/参数拦截不能认领下一次调用的进程。
+      const skipped = agentEvent.isError === true && agentEvent.durationMs === undefined;
+      procService.noteBashEnd(inst.id, agentEvent.toolCallId, skipped);
     }
     pushAgentEvent(inst, outputEvent);
   }
 }
 
-/** 向指定会话发送 RPC 请求并等待响应。 */
+/** 向指定会话提交操作；prompt 等待受理而非整轮结束。 */
 function request(
   sessionId: SessionId,
-  command: string,
-  fields: Record<string, unknown> = {},
+  command: AgentCommand,
   timeoutMs?: number,
 ): Promise<unknown> {
   const inst = getLiveInstance(sessionId);
   if (!inst?.child) {
     return Promise.reject(new Error("pi 会话未启动"));
   }
-  if (command === "prompt" && inst.manualCompactionPending) {
+  if (command.op === "prompt" && inst.manualCompactionPending) {
     return Promise.reject(new Error("会话正在压缩，请等待完成后重试"));
   }
   // 读状态的后台轮询不续命；用户操作在写出前和应答后都记账，覆盖长耗时扩展命令。
-  const userAction = !command.startsWith("get_") || command === "get_messages";
+  const userAction = !["state", "commands", "stats", "models", "thinkingLevels"].includes(
+    command.op,
+  );
   if (userAction) markRuntimeUsedByUser(sessionId);
   const id = ++inst.nextRequestId;
   return new Promise<unknown>((resolve, reject) => {
@@ -712,7 +660,7 @@ function request(
         ? undefined
         : setTimeout(() => {
             inst.pendingRequests.delete(id);
-            reject(new Error(`${command} 请求超时`));
+            reject(new Error(`${command.op} 请求超时`));
           }, timeoutMs);
     inst.pendingRequests.set(id, {
       resolve: (value) => {
@@ -729,11 +677,11 @@ function request(
       },
     });
     try {
-      inst.child?.stdin.write(`${JSON.stringify({ type: command, ...fields, id })}\n`);
+      inst.child?.send({ kind: "request", id, command });
     } catch (error) {
       clearTimeout(timer);
       inst.pendingRequests.delete(id);
-      reject(error instanceof Error ? error : new Error("写入 pi stdin 失败"));
+      reject(error instanceof Error ? error : new Error("向 pi 提交请求失败"));
     }
   });
 }
@@ -767,7 +715,7 @@ export async function compactSession(sessionId: SessionId): Promise<void> {
       throw new Error("会话正在运行，请等待空闲后重试");
     }
     // 模型摘要可能耗时数分钟；仅转发 pi 原生事件，不合成 transcript 通知。
-    await request(sessionId, "compact", {}, 10 * 60_000);
+    await request(sessionId, { op: "compact" }, 10 * 60_000);
   } finally {
     inst.manualCompactionPending = false;
   }
@@ -787,13 +735,13 @@ export interface PromptSessionOptions {
 function parseDisposition(data: unknown): PromptDisposition {
   const value =
     data && typeof data === "object" ? (data as { disposition?: unknown }).disposition : undefined;
-  // 老 pi 的 prompt 响应没有 disposition：能成功只可能是非流式受理
-  return value === "queued" || value === "handled" ? value : "started";
+  if (value === "queued" || value === "handled" || value === "started") return value;
+  throw new Error("Invalid prompt disposition");
 }
 
 /**
- * 提交用户输入（RPC prompt；"/" 技能与模板由 pi 自动展开）。
- * `images` 对齐 rpc.md 的 `ImageContent[]`，随 prompt 一并进入 user content。
+ * 提交用户输入（"/" 技能与模板由 pi 自动展开）。
+ * `images` 使用 SDK 的 `ImageContent[]`，随 prompt 一并进入 user content。
  * 返回 pi 的受理结果（started / queued / handled），渲染层据此对账乐观消息。
  */
 export function promptSession(
@@ -815,17 +763,18 @@ export function promptSession(
     options?.streamingBehavior ?? "followUp",
     fields.images,
   );
-  return request(sessionId, "prompt", fields, options?.timeoutMs).then(
-    (data) => {
-      const disposition = parseDisposition(data);
-      if (pending) shadow?.finishPrompt(pending, disposition);
-      return disposition;
-    },
-    (error: unknown) => {
-      if (pending) shadow?.finishPrompt(pending);
-      throw error;
-    },
-  );
+  return request(sessionId, { op: "prompt", ...fields }, options?.timeoutMs)
+    .then(parseDisposition)
+    .then(
+      (disposition) => {
+        if (pending) shadow?.finishPrompt(pending, disposition);
+        return disposition;
+      },
+      (error: unknown) => {
+        if (pending) shadow?.finishPrompt(pending);
+        throw error;
+      },
+    );
 }
 
 function toStringArray(value: unknown): string[] {
@@ -839,7 +788,7 @@ export async function clearSessionQueue(sessionId: SessionId): Promise<PiQueuedM
   const shadow = getLiveInstance(sessionId)?.queuedImages;
   const clearing = shadow?.beginClear();
   try {
-    const data = await request(sessionId, "clear_queue", {}, 5000);
+    const data = await request(sessionId, { op: "clearQueue" }, 5000);
     const record = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
     const snapshot = {
       steering: toStringArray(record.steering),
@@ -852,11 +801,11 @@ export async function clearSessionQueue(sessionId: SessionId): Promise<PiQueuedM
   }
 }
 
-/** 中断当前执行（RPC abort；pi 会在空闲后应答）。 */
+/** 中断当前执行，等待内核空闲后应答。 */
 export function abortSession(sessionId: SessionId): Promise<void> {
   clearQuestionTools(sessionId);
   sessionUi().dropSession(sessionId);
-  return request(sessionId, "abort").then(() => undefined);
+  return request(sessionId, { op: "abort" }).then(() => undefined);
 }
 
 /** Existing desktop UI fire-and-forget wrapper. */
@@ -865,7 +814,7 @@ export function interruptSession(sessionId: SessionId): void {
 }
 
 /**
- * 渲染层作答扩展对话框（写回 `extension_ui_response`）。
+ * 渲染层作答扩展对话框。
  * 返回 false = 该请求已被超时 / 会话结束先行结算，或应答与方法不匹配。
  */
 export function respondSessionUi(
@@ -883,25 +832,22 @@ export function getSessionProcessToken(sessionId: SessionId): object | null {
   return getLiveInstance(sessionId)?.child ?? null;
 }
 
-/** 在途 RPC（包括非 agent 命令）必须得到应答，自动回收不得将其打断。 */
+/** 在途请求（包括非 agent 命令）必须得到应答，自动回收不得将其打断。 */
 export function hasPendingSessionRequests(sessionId: SessionId): boolean {
   return (getLiveInstance(sessionId)?.pendingRequests.size ?? 0) > 0;
 }
 
 /**
- * 导出目标会话为 HTML（RPC `export_html`）：读的是 pi 内存中的会话状态，
- * 比 CLI 的独立导出多出系统提示词与工具定义；仅对存活实例可用。
+ * 存活实例从内存导出 HTML，比独立导出多出系统提示词与工具定义。
  */
 export function exportHtml(sessionId: SessionId, outputPath: string): Promise<void> {
   markRuntimeUsedByUser(sessionId);
-  return request(sessionId, "export_html", { outputPath }).then(() => undefined);
+  return request(sessionId, { op: "exportHtml", outputPath }).then(() => undefined);
 }
 
-/** 读取当前会话消息（RPC get_messages，恢复历史会话用）。 */
+/** 读取当前会话消息（恢复历史会话用）。 */
 export async function fetchSessionMessages(sessionId: SessionId): Promise<unknown[]> {
-  const data = await request(sessionId, "get_messages");
-  // pi 实际返回 { messages: [...] } 包装对象；兼容裸数组以防协议回退
-  if (Array.isArray(data)) return data;
+  const data = await request(sessionId, { op: "messages" });
   if (
     data &&
     typeof data === "object" &&
@@ -912,27 +858,24 @@ export async function fetchSessionMessages(sessionId: SessionId): Promise<unknow
   return [];
 }
 
-/** 读取 pi 可用斜杠命令（RPC get_commands）。 */
+/** 读取 pi 可用斜杠命令。 */
 export function fetchSlashCommands(sessionId: SessionId): Promise<unknown> {
-  return request(sessionId, "get_commands");
+  return request(sessionId, { op: "commands" });
 }
 
-/** 设置思考档位（RPC set_thinking_level；pi 会按当前模型能力 clamp）。 */
+/** 设置思考档位（pi 会按当前模型能力 clamp）。 */
 export function setThinkingLevel(sessionId: SessionId, level: string): Promise<void> {
-  return request(sessionId, "set_thinking_level", { level }).then(() => undefined);
+  return request(sessionId, { op: "setThinking", level }).then(() => undefined);
 }
 
-/**
- * 读取当前模型支持的思考档位（RPC get_available_thinking_levels）。
- * pi < 0.81 不认该命令会回 error；5 秒超时兜住不答的旧实现，调用方按「未知」回退。
- */
+/** 读取当前模型支持的思考档位。 */
 export function fetchAvailableThinkingLevels(sessionId: SessionId): Promise<unknown> {
-  return request(sessionId, "get_available_thinking_levels", {}, 5000);
+  return request(sessionId, { op: "thinkingLevels" }, 5000);
 }
 
-/** 设置会话名（RPC set_session_name；非空名字由 pi 追加 session_info）。 */
+/** 设置会话名（非空名字由 pi 追加 session_info）。 */
 export function setSessionName(sessionId: SessionId, name: string): Promise<void> {
-  return request(sessionId, "set_session_name", { name }).then(() => undefined);
+  return request(sessionId, { op: "rename", name }).then(() => undefined);
 }
 
 /** 存活实例对应的会话文件；未启动或尚未落盘为 null。 */
@@ -942,15 +885,7 @@ export function getLiveSessionFile(sessionId: SessionId): string | null {
 
 /** 会话文件当前是否有本应用存活的 pi 实例。 */
 export function liveSessionIdForFile(file: string): SessionId | null {
-  const direct = registry.sessionIdForFile(file);
-  if (direct && hasSession(direct)) return direct;
-  // 路径大小写 / 分隔符差异时按 resolve 后比较兜底
-  const target = path.resolve(file);
-  for (const id of listLiveSessions()) {
-    const inst = instances.get(id);
-    if (inst?.sessionFile && path.resolve(inst.sessionFile) === target) return id;
-  }
-  return null;
+  return registry.findByFile(file)?.id ?? null;
 }
 
 /** 读取会话状态（模型 / 思考档位等）。 */
@@ -958,7 +893,7 @@ export async function fetchSessionState(
   sessionId: SessionId,
   timeoutMs?: number,
 ): Promise<unknown> {
-  const state = await request(sessionId, "get_state", {}, timeoutMs);
+  const state = await request(sessionId, { op: "state" }, timeoutMs);
   const file =
     state && typeof state === "object"
       ? (state as { sessionFile?: unknown }).sessionFile
@@ -966,6 +901,8 @@ export async function fetchSessionState(
   if (typeof file === "string" && file) {
     const inst = instances.get(sessionId);
     if (inst) {
+      // 新建时尚无文件名。首次拿到 SDK 路径后才能把后台进程关联到跨重启的 JSONL。
+      if (inst.sessionFile !== file) procService.noteSessionFile(sessionId, file);
       inst.sessionFile = file;
       registry.patch(sessionId, { sessionFile: file });
       noteRuntimeSessionFile(sessionId, file);
@@ -974,59 +911,39 @@ export async function fetchSessionState(
   return state;
 }
 
-/** 读取会话用量统计（RPC get_session_stats，含 contextUsage）。 */
+/** 读取会话用量统计（含 contextUsage）。 */
 export function fetchSessionStats(sessionId: SessionId, timeoutMs?: number): Promise<unknown> {
-  return request(sessionId, "get_session_stats", {}, timeoutMs);
+  return request(sessionId, { op: "stats" }, timeoutMs);
 }
 
-/** 切换模型（RPC set_model）。 */
+/** 切换模型。 */
 export function setSessionModel(
   sessionId: SessionId,
   provider: string,
   modelId: string,
 ): Promise<unknown> {
-  return request(sessionId, "set_model", { provider, modelId });
+  return request(sessionId, { op: "setModel", provider, modelId });
 }
 
-/** 读取可用模型列表（RPC get_available_models）。 */
+/** 读取可用模型列表。 */
 export async function fetchAvailableModels(sessionId: SessionId): Promise<unknown> {
   const diagnostics = getLiveInstance(sessionId)?.diagnostics;
-  const data = await request(sessionId, "get_available_models");
+  const data = await request(sessionId, { op: "models" });
   return diagnostics ? diagnostics.checkModelList(data) : data;
 }
 
-/**
- * 重载会话配置（docs/design/39）：RPC switch_session 切回当前会话文件，
- * 触发 session_shutdown → session_start，MCP 扩展在 session_start 重读 mcp.json；
- * 对话历史保留。尚未落盘的空会话改发 new_session（同样触发 session_start 且无内容可丢）。
- * 忙碌中拒绝（switch 与运行中的 agent 竞争），由 UI 引导稍后重试。
- */
-export async function reloadSessionConfig(sessionId: SessionId): Promise<{ switched: boolean }> {
+/** 原位重载资源，保持进程、会话文件及尚未落盘的历史。 */
+export async function reloadSessionConfig(sessionId: SessionId): Promise<void> {
   const runtimeState = getRuntimeState(sessionId);
   if (runtimeState === "busy" || runtimeState === "starting") {
     throw new Error("会话正在运行，请等待空闲后重试");
   }
-  const state = await fetchSessionState(sessionId, 10_000);
-  const file =
-    state && typeof state === "object"
-      ? (state as { sessionFile?: unknown }).sessionFile
-      : undefined;
   getLiveInstance(sessionId)?.diagnostics?.beginReload();
-  // 两条路径都会触发 session_before_switch，RPC success 仍可能携带 cancelled。
-  const data =
-    typeof file === "string" && file
-      ? await request(sessionId, "switch_session", { sessionPath: file }, 15_000)
-      : await request(sessionId, "new_session", {}, 15_000);
-  const cancelled =
-    data && typeof data === "object" && (data as { cancelled?: unknown }).cancelled === true;
-  if (cancelled) {
-    throw new Error(t("session.diagnostic.reloadCancelled"));
-  }
-  return { switched: true };
+  await request(sessionId, { op: "reload" }, 15_000);
 }
 
 /**
- * 结束指定会话的 pi 进程：先关 stdin（pi 约定为干净退出），超时兜底 kill。
+ * 结束指定会话的 pi 进程：先请求干净退出，超时兜底 kill。
  * 只影响该实例的 pending 与视图；历史 JSONL 保留。
  */
 export function disposeSession(sessionId: SessionId): void {
@@ -1044,7 +961,7 @@ export function disposeSession(sessionId: SessionId): void {
   flushEventBatch(inst);
   clearQuestionTools(sessionId);
   closeSessionViews(sessionId);
-  // 后台进程登记保留（有意留下的服务）；只取消未决 bash 快照窗口
+  // 取消本实例尚未完成的认领与探测，保留用户有意留下的服务。
   procService.noteSessionDisposed(sessionId);
   for (const pending of inst.pendingRequests.values()) {
     pending.reject(new Error("pi 会话已结束"));
@@ -1062,31 +979,14 @@ export function disposeSession(sessionId: SessionId): void {
     instances.delete(sessionId);
     return;
   }
-  const disposed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  disposalPromises.set(sessionId, disposed);
-  void disposed.finally(() => disposalPromises.delete(sessionId));
-  try {
-    child.stdin.end();
-  } catch {
-    // 进程已退出时忽略
-  }
-  // pi 收到 stdin EOF 后会先跑完收尾（MCP token 刷新落盘、扩展 dispose）再退，
-  // 且关停一旦开始不再被 EOF / 单次信号打断（pi 1.5.1，#11599）。窗口给到 5s，
-  // 否则强杀会把已换出的 refresh token 丢掉，下次启动就是 invalid_grant（#11692）。
-  const killTimer = setTimeout(() => {
-    try {
-      child.kill();
-    } catch {
-      // 已退出时忽略
-    }
-  }, 5000);
-  child.once("exit", () => {
-    clearTimeout(killTimer);
+  const disposed = stopAgentProcess(child).then(() => {
+    disposalPromises.delete(sessionId);
     if (instances.get(sessionId)?.child === null) {
       registry.remove(sessionId);
       instances.delete(sessionId);
     }
   });
+  disposalPromises.set(sessionId, disposed);
 }
 
 /** 应用退出：遍历全部实例 dispose，各 5s kill 兜底（will-quit）。 */

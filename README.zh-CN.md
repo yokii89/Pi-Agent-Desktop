@@ -16,9 +16,9 @@
 
 </div>
 
-> 很多 agent 客户端，这一个跑在你的 pi 上。
+> 内置官方 Pi SDK，沿用你的模型配置和会话历史。
 
-PiDesk 是开源 coding agent [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户端。它不重新实现 agent：pi 以 `--mode rpc` 子进程运行（stdio 上的 JSONL），PiDesk 负责驱动它。会话历史始终是 pi 原生的 JSONL 文件，终端里的 pi 与 PiDesk 里的 pi 是同一份数据。**[官方网站](https://pidesk-web.pages.dev/)** 有带截图的完整导览和两段真操作演示。
+PiDesk 是开源 coding agent [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户端。当前分支使用官方 Pi SDK，每个会话运行在独立的 Electron 子进程中，无需另外安装 Pi CLI。会话历史始终是 pi 原生的 JSONL 文件，终端里的 pi 与 PiDesk 里的 pi 是同一份数据。**[官方网站](https://pidesk-web.pages.dev/)** 有带截图的完整导览和两段真操作演示。
 
 ## 只做客户端该做的事
 
@@ -26,7 +26,7 @@ PiDesk 是开源 coding agent [pi](https://github.com/earendil-works/pi) 的 Win
 - **会话历史始终是 pi 原生文件。** 不复制正文、不做二次同步、不存在「两份数据谁为准」；PiDesk 只另存标题、归档、置顶这类标记。卸载 PiDesk，你的会话在终端里照样打得开。
 - **MCP 配置写在 pi 的用户级 `mcp.json`**，与 CLI 共用一份。
 - **没有 PiDesk 账号，也没有 PiDesk 的模型额度。** 模型鉴权由 pi 自身配置承担；GitHub 登录是可选项，用来同步设置。
-- pi 升级协议，PiDesk 不需要同步实现一份。
+- Pi SDK 随 PiDesk 更新，不会因为系统 PATH 中的 pi 版本变化而切换。
 
 ## 功能
 
@@ -68,7 +68,7 @@ PiDesk 是开源 coding agent [pi](https://github.com/earendil-works/pi) 的 Win
 PiDesk 不制造生态，只做生态的宿主。
 
 - **扩展** —— 管理 pi packages：安装 / 卸载 / 启停，分全局与当前项目，扩展、技能、提示模板、主题都能按资源级开关。
-- **MCP 服务器** —— 配置增删改、状态探测、热重载进正在跑的会话；市场支持官方注册表搜索 + 精选清单一键预填，不用手抄 JSON。会话区用同一套状态行承接 `mcp__*` 调用。（需 pi ≥ 0.99.0。）
+- **MCP 服务器** —— 配置增删改、状态探测、热重载进正在跑的会话；市场支持官方注册表搜索 + 精选清单一键预填，不用手抄 JSON。会话区用同一套状态行承接 `mcp__*` 调用。
 - **View SDK**（`@pidesk/view-sdk`） —— 可序列化的 View 协议 + 宿主能力协商 + 软降级：扩展声明要装在哪个槽位、需要什么能力，宿主逐项裁决，装不下就按声明降级。八个挂载槽位，pi 本体零改动。
 - **定时任务**与**用量统计**（汇总卡片 + 按天/按月趋势 + 按模型明细），定时任务复用同一套会话引擎。
 
@@ -87,7 +87,7 @@ PiDesk 不制造生态，只做生态的宿主。
 | 没做 | 为什么 |
 | --- | --- |
 | 会话正文副本 | 正文始终是 pi 原生 JSONL。PiDesk 只另存标记，外加整篇导出成 Markdown 或 HTML 的能力。 |
-| 内置 pi | 安装包里没有 agent。你在设置里指向本机的 pi 可执行文件，PiDesk 探测版本并启动它。 |
+| 捆绑外部 CLI | 直接调用 Pi SDK，不必再安装、定位和维护单独的 pi 命令。 |
 | 账号体系 | 模型鉴权归 pi。不登录 GitHub 也完全能用。 |
 | 聊天气泡 UI | agent 的输出本来就是文档。 |
 | 重造 agent 能力 | 子代理、权限门、沙箱属于 pi 的扩展生态。PiDesk 负责把它们渲染出来，并让扩展通过 SDK 注册视图与访问模式。 |
@@ -95,19 +95,15 @@ PiDesk 不制造生态，只做生态的宿主。
 
 ## 开始使用
 
-1. 安装 pi CLI —— `npm install -g @earendil-works/pi-coding-agent`，并在 pi 里配好模型鉴权。
-2. 从 [Releases](https://github.com/yokii89/Pi-Agent-Desktop/releases) 下载 NSIS 安装包（附 SHA-256 校验和）。
-3. 首次启动在设置里指定 pi 可执行文件路径、选择工作目录，然后新建任务。
-
-![设置 → 配置：pi 可执行文件路径与版本探测](./assets/images/pi-executable.webp)
-
-*设置 → 配置：指向本机的 pi 可执行文件，PiDesk 会探测版本并报告就绪状态。*
+1. 从 [Releases](https://github.com/yokii89/Pi-Agent-Desktop/releases) 下载安装包，或从本分支构建。以下说明适用于「设置 → 配置」显示内置 Pi SDK 的版本；旧版本仍需外部 Pi CLI。
+2. 在设置中配置模型凭据，或沿用已有的 Pi 配置。
+3. 选择项目目录，新建任务。Bash 工具、远程扩展包及本地 MCP 服务仍需相应的 Shell、Git、包管理器或服务程序。
 
 想先看再装？[官网](https://pidesk-web.pages.dev/#demo)有两段录自运行实例的演示：MCP 全流程，以及把网页元素拾取进对话。
 
 ## 本地开发
 
-前置要求：Windows 10/11 · Node.js ≥ 20 · [pnpm](https://pnpm.io)（版本由 `packageManager` 字段锁定）· pi CLI
+前置要求：Windows 10/11 · Node.js ≥ 22.19 · [pnpm](https://pnpm.io)（版本由 `packageManager` 字段锁定）
 
 ```bash
 pnpm install   # node-pty 需要针对 Electron ABI 重编译时，先跑 pnpm run rebuild:native
@@ -121,6 +117,7 @@ pnpm dist      # 产出 Windows NSIS 安装包与 SHA-256 校验和（release/�
 | `pnpm build` / `pnpm start` | 构建产物 / 以产物启动 |
 | `pnpm dist` / `pnpm release` | 打包 / 本地 bump + tag 触发 CI 发版 |
 | `pnpm typecheck` / `pnpm lint` | tsc strict 检查 / Biome 格式化与 Lint |
+| `pnpm check:agent-runtime` | 离线验证内置 SDK；[Windows 打包态验证](./scripts/agentRuntime/README.md) |
 | `pnpm test:view` / `pnpm test:sdk:coverage` | 协议与 SDK 测试 / SDK 覆盖率 |
 
 推送 `v*` tag 时，GitHub Actions 自动构建并发布到 Releases。更新日志在 `release-notes/<tag>.md`，中英双语。
@@ -129,7 +126,8 @@ pnpm dist      # 产出 Windows NSIS 安装包与 SHA-256 校验和（release/�
 
 | 目录 | 职责 |
 | --- | --- |
-| `src/main` | Electron 主进程：pi RPC 驱动、终端 pty、内嵌浏览器、git、MCP、窗口与设置 |
+| `src/main` | Electron 主进程：会话调度、终端 pty、内嵌浏览器、git、MCP、窗口与设置 |
+| `src/runtime` | 独立进程：Pi SDK、工具、扩展与一次性任务 |
 | `src/preload` | `contextBridge` 白名单 API（`window.pidesk`） |
 | `src/renderer` | React 19 界面：会话区、面板、设置、扩展 View 宿主 |
 | `src/shared` | IPC 协议、i18n 文案表、共享类型 |

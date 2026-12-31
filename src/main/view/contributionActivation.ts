@@ -157,7 +157,7 @@ async function runActivation(
     if (code === "runtime-ready-timeout") {
       throw new ActivationError({
         code: "runtime-ready-timeout",
-        message: err instanceof Error ? err.message : "RPC ready 超时",
+        message: err instanceof Error ? err.message : "运行时就绪超时",
         contributionKey,
         sessionId: req.sessionId,
       });
