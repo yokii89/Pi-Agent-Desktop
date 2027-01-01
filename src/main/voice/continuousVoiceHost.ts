@@ -60,6 +60,7 @@ export function getContinuousVoiceHost() {
     service: getVoiceHost().service,
     vad,
     model: () => ensureVoiceVadModel(app.getAppPath()),
+    audio: () => getVoiceHost().audio.create(),
     bind: (sessionId) => {
       const token = getSessionProcessToken(sessionId);
       if (!token || !current({ sessionId, token })) throw new Error("VOICE_IDENTITY");
@@ -111,7 +112,7 @@ export function getContinuousVoiceHost() {
     changed: (snapshot) => {
       const listening = snapshot.listening;
       setContinuousVoiceTrayStatus(
-        listening ? { phase: listening.phase, stop: () => controller.stop() } : undefined,
+        listening ? { phase: listening.phase, stop: () => controller.close() } : undefined,
       );
       const win = getMainWindow();
       if (win && !win.isDestroyed()) win.webContents.send(CONTINUOUS_VOICE_IPC.changed, snapshot);
@@ -143,7 +144,7 @@ export function getContinuousVoiceHost() {
     dispose: () => dispose(),
   });
   async function dispose() {
-    controller.stop();
+    const retiring = controller.dispose();
     unactivity();
     unvoice();
     unnative();
@@ -157,7 +158,7 @@ export function getContinuousVoiceHost() {
     }
     powerMonitor.off("suspend", stop);
     powerMonitor.off("lock-screen", stop);
-    await vad.stop();
+    await retiring;
     host = undefined;
   }
   host = { controller, dispose };

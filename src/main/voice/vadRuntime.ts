@@ -1,14 +1,19 @@
 import { CONTINUOUS_VOICE_LIMITS as LIMIT } from "../../shared/continuousVoice";
 import type { SpeechProcess } from "./offlineRuntime";
+import type { VoiceSampleRange } from "./vadSegmentation";
 
 export interface VoiceVadResult {
   speech: boolean;
   segments: Float32Array[];
+  ranges?: VoiceSampleRange[];
 }
 /** One acknowledged PCM batch at a time. A stalled native call is killed, never replayed. */
 export class VoiceVadRuntime {
   private child?: SpeechProcess;
   private sequence = 0;
+  private receivedSamples = 0;
+  private segmentSequence = 0;
+  private segmentEnd = 0;
   private pending?: {
     sequence: number;
     resolve: (result: VoiceVadResult) => void;
@@ -23,6 +28,7 @@ export class VoiceVadRuntime {
     await this.retiring;
     signal?.throwIfAborted();
     const child = this.spawn();
+    this.receivedSamples = this.segmentSequence = this.segmentEnd = 0;
     this.child = child;
     this.exited = new Promise((resolve) => {
       child.once("exit", () => {
@@ -47,7 +53,8 @@ export class VoiceVadRuntime {
       if (
         reply.ok !== true ||
         typeof reply.speech !== "boolean" ||
-        !Array.isArray(reply.segments)
+        !Array.isArray(reply.segments) ||
+        !Array.isArray(reply.ranges)
       ) {
         pending.reject(
           new Error(reply.error === "VOICE_SENTENCE_LIMIT" ? reply.error : "VOICE_VAD"),
@@ -56,6 +63,7 @@ export class VoiceVadRuntime {
       }
       if (
         reply.segments.length > 2 ||
+        reply.ranges.length !== reply.segments.length ||
         reply.segments.some(
           (samples) =>
             !(samples instanceof Float32Array) ||
@@ -66,7 +74,24 @@ export class VoiceVadRuntime {
         pending.reject(new Error("VOICE_VAD"));
         return;
       }
-      pending.resolve({ speech: reply.speech, segments: reply.segments });
+      for (let i = 0; i < reply.ranges.length; i++) {
+        const range = reply.ranges[i];
+        if (
+          !range ||
+          !Number.isSafeInteger(range.start) ||
+          !Number.isSafeInteger(range.end) ||
+          range.sequence !== this.segmentSequence + 1 ||
+          range.start < this.segmentEnd ||
+          range.end > this.receivedSamples ||
+          range.end - range.start !== reply.segments[i].length
+        ) {
+          pending.reject(new Error("VOICE_VAD"));
+          return;
+        }
+        this.segmentSequence = range.sequence;
+        this.segmentEnd = range.end;
+      }
+      pending.resolve({ speech: reply.speech, segments: reply.segments, ranges: reply.ranges });
     });
     const abort = () => {
       void this.stop().catch(() => {});
@@ -83,8 +108,16 @@ export class VoiceVadRuntime {
   accept(samples: Float32Array): Promise<VoiceVadResult> {
     return this.request({ samples });
   }
-  private async request(data: { model?: string; samples?: Float32Array }): Promise<VoiceVadResult> {
+  flush(): Promise<VoiceVadResult> {
+    return this.request({ flush: true });
+  }
+  private async request(data: {
+    model?: string;
+    samples?: Float32Array;
+    flush?: boolean;
+  }): Promise<VoiceVadResult> {
     if (!this.child || this.pending) throw new Error("VOICE_VAD");
+    this.receivedSamples += data.samples?.length ?? 0;
     const sequence = ++this.sequence;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

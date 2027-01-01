@@ -74,6 +74,7 @@ vi.mock("../voice/desktopVoiceHost", () => ({
     f.retain = deps.retain;
     return {
       controller: {},
+      viewing: vi.fn(),
       refresh: vi.fn(),
       changed: vi.fn(),
       activity: vi.fn(),

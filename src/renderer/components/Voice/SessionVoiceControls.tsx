@@ -17,9 +17,13 @@ import styles from "./ContinuousVoiceInput.module.css";
 export function SessionVoiceControls({
   onTranscript,
   disabled,
+  onPhaseChange,
+  onUndoTranscript,
 }: {
-  onTranscript: (text: string) => void;
+  onTranscript: (text: string, id?: string) => void;
+  onUndoTranscript?: (id: string) => void;
   disabled: boolean;
+  onPhaseChange?: (phase: "idle" | "preparing" | "recording" | "transcribing") => void;
 }) {
   const t = useT();
   const { ensureSession, readNavigationRevision, isSessionInputTarget } = useSessionMeta();
@@ -29,6 +33,7 @@ export function SessionVoiceControls({
   const [manualPhase, setManualPhase] = useState<
     "idle" | "preparing" | "recording" | "transcribing"
   >("idle");
+  useEffect(() => onPhaseChange?.(manualPhase), [onPhaseChange, manualPhase]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -75,16 +80,18 @@ export function SessionVoiceControls({
           aria-label={t("voice.continuous.stop")}
           title={t("voice.continuous.stop")}
           aria-pressed
+          disabled={listening.finishing}
           onClick={() =>
             void service.stop(listening.id).catch((error) => showToast(voiceErrorText(t, error)))
           }
         >
           <Stop size={16} weight="fill" />
-          {t("voice.continuous.stop")}
+          {t(listening.finishing ? "voice.capture.transcribing" : "voice.continuous.stop")}
         </button>
       ) : (
         <VoiceInputButton
           onTranscript={onTranscript}
+          onUndoTranscript={onUndoTranscript}
           onPhaseChange={setManualPhase}
           onSetup={voiceSetupService.open}
           disabled={disabled || starting}

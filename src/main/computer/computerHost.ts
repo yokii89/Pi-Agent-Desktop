@@ -266,7 +266,10 @@ export function getComputerHost() {
   bindWindow();
   const unlife = registerComputerLifecycle({
     holds: (id) => broker.holds(id),
-    viewing: (id) => broker.viewing(id),
+    viewing: (id) => {
+      voiceHost?.viewing(id);
+      broker.viewing(id);
+    },
     dispose: () => host?.dispose(),
   });
   host = {

@@ -1,8 +1,7 @@
-/** P0 budgets, pending real microphone/STT measurements before first release. */
+/** Per-work-unit/failure budgets. Live microphones have no overall duration limit. */
 export const VOICE_LIMITS = {
   preparationMs: 15_000,
-  recordingMs: 30_000,
-  recordingWarningMs: 5_000,
+  recordingMs: 30_000, // One encoded/STT clip, never a live microphone timer.
   encodingMs: 5_000,
   audioBytes: 8 * 1024 * 1024,
   transcriptionMs: 30_000,
@@ -190,7 +189,10 @@ export interface DesktopVoiceSnapshot {
     sessionId: string;
     title: string;
     phase: "preparing" | "recording" | "encoding" | "transcribing" | "submitting";
+    captureReady?: boolean;
     transcript?: string;
+    pending?: number;
+    receivedSeconds?: number;
   };
   drafts: { id: string; sessionId: string; text: string; interrupted: boolean }[];
   notice?: { id: string; code: string };
@@ -206,7 +208,10 @@ export interface VoiceApi {
   onSnapshot: (listener: (snapshot: VoiceSnapshot) => void) => () => void;
   desktopReady: () => Promise<import("./ipc").IpcResult<DesktopVoiceSnapshot>>;
   desktopStarted: (id: string) => Promise<import("./ipc").IpcResult<void>>;
-  desktopRelease: (request: VoiceReleaseRequest) => Promise<import("./ipc").IpcResult<void>>;
+  desktopBatch: (
+    request: import("./continuousVoice").ContinuousVoiceBatch,
+  ) => Promise<import("./ipc").IpcResult<void>>;
+  desktopRelease: (id: string) => Promise<import("./ipc").IpcResult<void>>;
   desktopCancel: (id: string) => Promise<import("./ipc").IpcResult<void>>;
   desktopAcknowledge: (id: string) => Promise<import("./ipc").IpcResult<void>>;
   onDesktopChanged: (listener: (snapshot: DesktopVoiceSnapshot) => void) => () => void;
@@ -222,6 +227,7 @@ export const VOICE_IPC = {
   changed: "pidesk:voice:changed",
   desktopReady: "pidesk:voice:desktopReady",
   desktopStarted: "pidesk:voice:desktopStarted",
+  desktopBatch: "pidesk:voice:desktopBatch",
   desktopRelease: "pidesk:voice:desktopRelease",
   desktopCancel: "pidesk:voice:desktopCancel",
   desktopAcknowledge: "pidesk:voice:desktopAcknowledge",

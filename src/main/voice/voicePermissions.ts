@@ -3,7 +3,7 @@ import { getVoiceHost } from "./voiceHost";
 
 /** A short-lived capture grants only the main window microphone; frames and embedded sites cannot inherit it. */
 export function installVoicePermissions(win: BrowserWindow): void {
-  const { service } = getVoiceHost();
+  const { service, dictation } = getVoiceHost();
   const contents = win.webContents;
   const owner = contents.id;
   const recording = () => !win.isDestroyed() && win.isVisible() && service.recordingFor(owner);
@@ -30,6 +30,7 @@ export function installVoicePermissions(win: BrowserWindow): void {
   );
   const cancel = () => {
     void service.cancel(owner).catch(() => {});
+    void dictation.cancel(owner).catch(() => {});
   };
   contents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
     if (!inPlace && mainFrame) cancel();
@@ -37,4 +38,5 @@ export function installVoicePermissions(win: BrowserWindow): void {
   contents.on("render-process-gone", cancel);
   contents.once("destroyed", cancel);
   win.on("hide", cancel);
+  win.on("minimize", cancel);
 }

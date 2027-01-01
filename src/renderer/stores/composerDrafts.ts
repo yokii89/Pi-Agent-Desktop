@@ -15,8 +15,9 @@ export type ComposerDraftPart =
 export const MAX_CHAT_ELEMENTS = 12;
 
 export interface ComposerDraftEdit {
-  kind: "text" | "quote" | "focus";
+  kind: "text" | "quote" | "focus" | "voice" | "undoVoice";
   text: string;
+  voiceId?: string;
 }
 
 /** 未发送任务的模式意向；实际权限仍须由目标 Runtime 确认。 */
@@ -323,7 +324,9 @@ export class ComposerDraftHandle {
   }
 
   enqueue(edit: ComposerDraftEdit): void {
-    if (!edit.text.trim()) return;
+    if (edit.kind === "undoVoice") {
+      if (!edit.voiceId) return;
+    } else if (!edit.text.trim()) return;
     this.update((draft) => ({ ...draft, edits: [...draft.edits, edit] }));
   }
 

@@ -30,7 +30,14 @@ async function fixture() {
     const call = child.postMessage.mock.calls.at(-1);
     if (!call) throw new Error("Missing VAD request");
     const { sequence } = call[0] as { sequence: number };
-    child.emit("message", { sequence, ok: true, speech: false, segments: [], ...extra });
+    child.emit("message", {
+      sequence,
+      ok: true,
+      speech: false,
+      segments: [],
+      ranges: [],
+      ...extra,
+    });
   };
   reply(children[0]);
   await ready;

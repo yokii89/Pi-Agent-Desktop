@@ -21,7 +21,7 @@ export async function prepareContinuousFixtures(directory: string): Promise<void
       ],
       [
         "continuous.wav",
-        '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">Hello guide.<break time="1800ms"/>Hello guide.<break time="1800ms"/></speak>',
+        '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">Hello guide.<break time="2800ms"/>Hello guide.<break time="2800ms"/></speak>',
       ],
     ].flatMap(([file, phrase]) => [
       `$speech.SetOutputToWaveFile(${quote(path.join(directory, file))}, $format)`,

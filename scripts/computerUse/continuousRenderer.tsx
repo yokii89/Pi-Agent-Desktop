@@ -84,6 +84,12 @@ export async function runContinuous() {
       publish({ listening: undefined, ended: { sessionId: "first-session", reason: "stopped" } });
       return { ok: true, data: undefined };
     },
+    close: async () => ({ ok: true, data: undefined }),
+    finish: async (id) => {
+      stopped.push(id);
+      publish({ listening: undefined, ended: { sessionId: "first-session", reason: "stopped" } });
+      return { ok: true, data: undefined };
+    },
     batch: async () => ({ ok: true, data: undefined }),
     action: async ({ id, action }) => {
       if (action === "acknowledge")

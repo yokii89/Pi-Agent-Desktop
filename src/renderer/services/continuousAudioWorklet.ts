@@ -10,13 +10,21 @@ class ContinuousAudioProcessor extends AudioWorkletProcessor {
   private samples = new Float32Array(LIMIT.batchSamples);
   private offset = 0;
   private pending = 0;
+  private finished = false;
   constructor() {
     super();
     this.port.onmessage = (event: MessageEvent) => {
       if (event.data === "ack" && this.pending > 0) this.pending--;
+      if (event.data === "finish" && !this.finished) {
+        this.finished = true;
+        const samples = this.samples.slice(0, this.offset);
+        this.port.postMessage({ finished: true, samples }, [samples.buffer]);
+        this.offset = 0;
+      }
     };
   }
   process(inputs: Float32Array[][]): boolean {
+    if (this.finished) return true;
     const input = inputs[0]?.[0];
     if (!input) return true;
     for (const value of input) {

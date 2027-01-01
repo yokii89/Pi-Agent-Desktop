@@ -1,4 +1,4 @@
-import { Hourglass, Microphone, Stop, X } from "@phosphor-icons/react";
+import { ArrowUUpLeft, Hourglass, Microphone, Stop, X } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useT } from "../../hooks/useT";
 import { useVoiceRecording } from "../../hooks/useVoiceRecording";
@@ -16,21 +16,27 @@ export function VoiceInputButton({
   labelled = false,
   onPhaseChange,
   onSetup,
+  onUndoTranscript,
 }: {
-  onTranscript: (text: string) => void;
+  onTranscript: (text: string, id?: string) => void;
+  onUndoTranscript?: (id: string) => void;
   disabled?: boolean;
   labelled?: boolean;
   onPhaseChange?: (phase: CapturePhase) => void;
   onSetup?: () => void;
 }) {
   const t = useT();
-  const { phase, stream, endingSoon, start, stop, cancel } = useVoiceRecording(
+  const { phase, stream, start, stop, cancel, pending, undo } = useVoiceRecording(
     onTranscript,
     onSetup,
+    onUndoTranscript,
   );
   useEffect(() => onPhaseChange?.(phase), [onPhaseChange, phase]);
   const buttonRef = useVoicePillMotion(phase);
-  const label = t(endingSoon ? "voice.capture.endingSoon" : `voice.capture.${phase}`);
+  const label =
+    phase === "transcribing" && pending > 0
+      ? t("voice.capture.pending", { count: pending })
+      : t(`voice.capture.${phase}`);
   const active = phase !== "idle";
   return (
     <div className={styles.control}>
@@ -54,7 +60,7 @@ export function VoiceInputButton({
           aria-hidden="true"
         >
           {phase === "recording" ? (
-            <VoiceRecordingVisual stream={stream} endingSoon={endingSoon} />
+            <VoiceRecordingVisual stream={stream} pending={pending} />
           ) : (
             <span>{label}</span>
           )}
@@ -74,7 +80,7 @@ export function VoiceInputButton({
       <span className={styles.announcement} role="status">
         {active ? label : ""}
       </span>
-      {active && (
+      {active && phase !== "recording" && (
         <button
           type="button"
           className={styles.cancel}
@@ -83,6 +89,17 @@ export function VoiceInputButton({
           onClick={cancel}
         >
           <X size={16} weight="regular" />
+        </button>
+      )}
+      {!active && undo && (
+        <button
+          type="button"
+          className={styles.cancel}
+          title={t("voice.capture.undo")}
+          aria-label={t("voice.capture.undo")}
+          onClick={undo}
+        >
+          <ArrowUUpLeft size={16} weight="regular" />
         </button>
       )}
     </div>

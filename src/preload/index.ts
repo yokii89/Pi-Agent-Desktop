@@ -23,6 +23,7 @@ import type {
   WorkerAcquireResult,
 } from "../shared/contribution";
 import { CATALOG_IPC, RUNTIME_IPC, WORKER_IPC } from "../shared/contribution";
+import { DICTATION_IPC, type DictationApi, type DictationUpdate } from "../shared/dictation";
 import type {
   GitHubAuthState,
   GitHubDeviceStart,
@@ -333,6 +334,13 @@ contextBridge.exposeInMainWorld("pidesk", {
     stop: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.stop, sessionId),
     onChanged: (listener) => subscribe<ComputerTaskSnapshot>(COMPUTER_IPC.changed, listener),
   } satisfies ComputerApi,
+  dictation: {
+    start: () => ipcRenderer.invoke(DICTATION_IPC.start),
+    batch: (request) => ipcRenderer.invoke(DICTATION_IPC.batch, request),
+    finish: (id) => ipcRenderer.invoke(DICTATION_IPC.finish, id),
+    cancel: (id) => ipcRenderer.invoke(DICTATION_IPC.cancel, id),
+    onChanged: (listener) => subscribe<DictationUpdate>(DICTATION_IPC.changed, listener),
+  } satisfies DictationApi,
   voice: {
     snapshot: () => ipcRenderer.invoke(VOICE_IPC.snapshot),
     install: (id) => ipcRenderer.invoke(VOICE_IPC.install, id),
@@ -344,7 +352,8 @@ contextBridge.exposeInMainWorld("pidesk", {
     onSnapshot: (listener) => subscribe<VoiceSnapshot>(VOICE_IPC.changed, listener),
     desktopReady: () => ipcRenderer.invoke(VOICE_IPC.desktopReady),
     desktopStarted: (id) => ipcRenderer.invoke(VOICE_IPC.desktopStarted, id),
-    desktopRelease: (request) => ipcRenderer.invoke(VOICE_IPC.desktopRelease, request),
+    desktopBatch: (request) => ipcRenderer.invoke(VOICE_IPC.desktopBatch, request),
+    desktopRelease: (id) => ipcRenderer.invoke(VOICE_IPC.desktopRelease, id),
     desktopCancel: (id) => ipcRenderer.invoke(VOICE_IPC.desktopCancel, id),
     desktopAcknowledge: (id) => ipcRenderer.invoke(VOICE_IPC.desktopAcknowledge, id),
     onDesktopChanged: (listener) =>
@@ -354,6 +363,8 @@ contextBridge.exposeInMainWorld("pidesk", {
     snapshot: () => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.snapshot),
     start: (sessionId) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.start, sessionId),
     stop: (id, error) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.stop, error ? { id, error } : id),
+    close: (id) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.close, id),
+    finish: (id) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.finish, id),
     batch: (request) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.batch, request),
     action: (request) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.action, request),
     onChanged: (listener) =>

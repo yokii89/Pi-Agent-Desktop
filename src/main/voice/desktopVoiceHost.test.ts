@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DictationUpdate } from "../../shared/dictation";
 import { DEFAULT_VOICE_SETTINGS } from "../../shared/voice";
-import { encodeVoiceWav } from "../../shared/voiceWav";
 import type { ComputerHelperClient } from "../computer/helperClient";
 import type { ComputerTaskBroker, ComputerVoiceBinding } from "../computer/taskBroker";
 
@@ -14,6 +14,7 @@ const f = vi.hoisted(() => ({
   begin: vi.fn(),
   transcribe: vi.fn(),
   cancel: vi.fn(),
+  voiceUpdate: undefined as ((update: DictationUpdate) => void) | undefined,
   prompt: vi.fn(),
   interrupt: vi.fn(),
   win: {
@@ -41,7 +42,10 @@ vi.mock("../session/piSession", () => ({
 vi.mock("../window/createMainWindow", () => ({ getMainWindow: () => f.win }));
 vi.mock("../window/tray", () => ({ setVoiceTrayStatus: vi.fn() }));
 vi.mock("./voiceHost", () => ({
-  getVoiceHost: () => ({ service: { begin: f.begin, transcribe: f.transcribe, cancel: f.cancel } }),
+  createVoiceDictation: (changed: (update: DictationUpdate) => void) => {
+    f.voiceUpdate = changed;
+    return { start: f.begin, batch: vi.fn(async () => {}), finish: f.transcribe, cancel: f.cancel };
+  },
 }));
 
 import { createDesktopVoiceHost } from "./desktopVoiceHost";
@@ -64,8 +68,10 @@ beforeEach(() => {
     interrupted: false,
   };
   f.register.mockReturnValue(true);
-  f.begin.mockReturnValue({ id: "clip" });
-  f.transcribe.mockResolvedValue("hello");
+  f.begin.mockResolvedValue({ id: "clip" });
+  f.transcribe.mockImplementation(async () => {
+    f.voiceUpdate?.({ id: "clip", sequence: 1, text: "hello" });
+  });
   f.cancel.mockResolvedValue(undefined);
   f.prompt.mockResolvedValue("started");
 });
@@ -100,6 +106,28 @@ function fixture() {
   return { host, broker, request, retain, release };
 }
 describe("desktop voice shortcut and monitor lifetime", () => {
+  it.each(["viewing", "access", "reload", "exit", "model"] as const)(
+    "%s cancels original capture and cannot resume on return",
+    async (reason) => {
+      const g = fixture();
+      g.host.refresh();
+      await flush();
+      g.host.event({ v: 2, event: "voicePressed", gestureId: 1, epoch: 1, atMs: 1 });
+      await flush();
+      if (reason === "viewing") g.host.viewing("another");
+      else
+        g.host.activity(
+          reason === "access"
+            ? { sessionId: "s", kind: "access" }
+            : { sessionId: "s", token: f.token, kind: reason },
+        );
+      expect(f.cancel).toHaveBeenCalled();
+      expect(g.host.controller.snapshot().clip).toBeUndefined();
+      g.host.viewing("s");
+      expect(g.host.controller.snapshot().clip).toBeUndefined();
+      expect(f.prompt).not.toHaveBeenCalled();
+    },
+  );
   it("reserves only the selected chord while a task is available and unregisters on close", async () => {
     const g = fixture();
     g.host.refresh();
@@ -137,9 +165,12 @@ describe("desktop voice shortcut and monitor lifetime", () => {
     expect(g.retain).toHaveBeenCalledTimes(2);
     expect(g.release).toHaveBeenCalledOnce();
     expect(f.interrupt).toHaveBeenCalledExactlyOnceWith("s");
-    g.host.controller.started(7, "clip");
+    await flush();
+    const id = g.host.controller.snapshot().clip?.id;
+    if (!id) throw new Error("Missing clip");
+    g.host.controller.started(7, id);
     g.host.event({ v: 2, event: "voiceReleased", gestureId: 1, epoch: 3, atMs: 3 });
-    await g.host.controller.transcribe(7, "clip", encodeVoiceWav(new Float32Array(160)));
+    await g.host.controller.transcribe(7, id);
     expect(f.prompt).not.toHaveBeenCalled();
     expect(g.host.controller.snapshot().drafts[0]).toMatchObject({
       sessionId: "s",
@@ -166,7 +197,7 @@ describe("desktop voice shortcut and monitor lifetime", () => {
     await flush();
     g.host.event({ v: 2, event: "voicePressed", gestureId: 1, epoch: 1, atMs: 1 });
     g.host.event({ v: 2, event: "stopped", epoch: 2, atMs: 2 });
-    expect(f.cancel).toHaveBeenCalledWith(7, "clip");
+    expect(f.cancel).toHaveBeenCalled();
     f.settings.voice.shortcut = "Control+Shift+F9";
     f.changed?.();
     await flush();

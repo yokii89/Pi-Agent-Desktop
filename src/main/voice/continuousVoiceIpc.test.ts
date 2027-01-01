@@ -1,6 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { CONTINUOUS_VOICE_IPC as IPC } from "../../shared/continuousVoice";
-import { VOICE_LIMITS } from "../../shared/voice";
 
 const f = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -12,6 +11,8 @@ const f = vi.hoisted(() => {
     stopFor: vi.fn(),
     batch: vi.fn(),
     action: vi.fn(),
+    closeFor: vi.fn(),
+    finishFor: vi.fn(),
   };
   return { handlers, contents, win, controller };
 });
@@ -49,6 +50,10 @@ it("binds the local sender and only edits or sends an existing host-owned item",
   const call = (channel: string, request: unknown) => f.handlers.get(channel)?.(event(), request);
   await call(IPC.start, "session");
   expect(f.controller.start).toHaveBeenCalledWith(17, "session");
+  await call(IPC.close, "listen");
+  await call(IPC.finish, "listen");
+  expect(f.controller.closeFor).toHaveBeenCalledWith(17, "listen");
+  expect(f.controller.finishFor).toHaveBeenCalledWith(17, "listen");
   expect(await call(IPC.start, { sessionId: "session", source: "local" })).toMatchObject({
     ok: false,
   });
@@ -63,7 +68,6 @@ it("binds the local sender and only edits or sends an existing host-owned item",
 });
 it("rejects invalid edit text and unsupported actions before invoking the controller", async () => {
   for (const request of [
-    { id: "item", action: "send", text: "x".repeat(VOICE_LIMITS.textCharacters + 1) },
     { id: "item", action: "edit", text: 123 },
     { id: "item", action: "discard", text: "not an edit" },
     { id: "item", action: "submit", text: "not supported" },

@@ -275,7 +275,9 @@ export function VoiceSettingsPanel() {
           <VoiceInputButton
             labelled
             disabled={!saved || dirty || busy || downloading}
-            onTranscript={setTranscript}
+            onTranscript={(text) =>
+              setTranscript((previous) => (previous ? `${previous}\n${text}` : text))
+            }
           />
         </div>
         <p className={styles.testNote}>{t("voice.test.description")}</p>

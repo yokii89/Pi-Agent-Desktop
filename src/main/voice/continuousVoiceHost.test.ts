@@ -29,6 +29,7 @@ const f = vi.hoisted(() => {
     start: vi.fn(async () => {}),
     accept: vi.fn(async () => ({ speech: false, segments: [new Float32Array(8000)] })),
     stop: vi.fn(async () => {}),
+    flush: vi.fn(async () => ({ speech: false, segments: [] })),
   };
   const broker = {
     guideVoiceState: vi.fn<() => { inputId: string; callId: string; guideId: string } | undefined>(
@@ -67,10 +68,23 @@ vi.mock("./vadRuntime", () => ({
     start = f.vad.start;
     accept = f.vad.accept;
     stop = f.vad.stop;
+    flush = f.vad.flush;
   },
 }));
 vi.mock("./vadModel", () => ({ ensureVoiceVadModel: async () => "pinned.onnx" }));
-vi.mock("./voiceHost", () => ({ getVoiceHost: () => ({ service: f.service }) }));
+vi.mock("./voiceHost", () => ({
+  getVoiceHost: () => ({
+    service: f.service,
+    audio: {
+      create: async () => ({
+        write: async () => "audio",
+        read: async () => ({ mimeType: "audio/wav", bytes: new Uint8Array() }),
+        remove: async () => {},
+        dispose: async () => {},
+      }),
+    },
+  }),
+}));
 vi.mock("../computer/computerHost", () => ({ getComputerHost: () => ({ broker: f.broker }) }));
 vi.mock("../session/piSession", () => ({
   getSessionProcessToken: () => f.token,
@@ -102,6 +116,7 @@ beforeEach(() => {
   f.token = {};
   f.watched = "session";
   f.state = "idle";
+  f.vad.accept.mockResolvedValue({ speech: false, segments: [] });
   f.broker.guideVoiceState.mockReturnValue(undefined);
   f.broker.hasExecutingAction.mockReturnValue(false);
 });
@@ -111,12 +126,41 @@ afterEach(async () => {
 const tick = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
+it("host disposal waits for the controller to retire its audio resources", async () => {
+  const host = getContinuousVoiceHost();
+  await host.controller.start(17, "session");
+  let release!: () => void;
+  f.service.releaseContinuous.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  let disposed = false;
+  const disposing = host.dispose().then(() => {
+    disposed = true;
+  });
+  await tick();
+  expect(disposed).toBe(false);
+  expect(host.controller.snapshot().listening).toBeUndefined();
+  release();
+  await disposing;
+  expect(disposed).toBe(true);
+});
+async function finishExpression(
+  controller: ReturnType<typeof getContinuousVoiceHost>["controller"],
+) {
+  f.vad.accept.mockResolvedValueOnce({ speech: false, segments: [new Float32Array(8000)] });
+  await controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
+  f.vad.accept.mockResolvedValue({ speech: false, segments: [] });
+  for (let sequence = 2; sequence <= 14; sequence++)
+    await controller.batch(17, { id: "listen", sequence, samples: new Float32Array(2560) });
+  await tick();
+}
 it("only the viewed real Runtime accepts local idle input, with a second idle gate and no desktop consent", async () => {
   const host = getContinuousVoiceHost();
   await host.controller.start(17, "session");
   expect(continuousVoiceHolds("session")).toBe(true);
-  await host.controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
-  await tick();
+  await finishExpression(host.controller);
   expect(f.prompt).toHaveBeenCalledWith("session", "local words", {
     source: "local",
     requireIdle: true,
@@ -144,8 +188,7 @@ it("rechecks the same Guide and wakes it only after the SDK acknowledges steerin
         accept = resolve;
       }),
   );
-  await host.controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
-  await tick();
+  await finishExpression(host.controller);
   expect(f.feedback).toHaveBeenCalledWith("session", f.token, "original", "call", "local words");
   expect(f.broker.releaseGuideVoice).not.toHaveBeenCalled();
   accept();
@@ -183,8 +226,7 @@ it("activity after microphone closure updates the send action without automatica
   const host = getContinuousVoiceHost();
   f.state = "running";
   await host.controller.start(17, "session");
-  await host.controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
-  await tick();
+  await finishExpression(host.controller);
   host.controller.stop();
   expect(host.controller.snapshot().items[0].canInterrupt).toBe(true);
   f.state = "idle";
@@ -204,8 +246,7 @@ it("a retained item's session cannot stop listening in another session when its 
   const host = getContinuousVoiceHost();
   f.state = "running";
   await host.controller.start(17, "session");
-  await host.controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
-  await tick();
+  await finishExpression(host.controller);
   host.controller.stop();
   f.watched = "another";
   await host.controller.start(17, "another");
@@ -219,8 +260,7 @@ it.each(["hide", "access", "viewing"])(
     const host = getContinuousVoiceHost();
     f.state = "running";
     await host.controller.start(17, "session");
-    await host.controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
-    await tick();
+    await finishExpression(host.controller);
     host.controller.stop();
     let finish!: () => void;
     f.abort.mockImplementationOnce(

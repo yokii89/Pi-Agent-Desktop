@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { VOICE_LIMITS } from "../../../shared/voice";
 import { useT } from "../../hooks/useT";
 import { prefersReducedMotion } from "../../utils/animation";
 import { VOICE_PILL_MOTION } from "../../utils/motionTokens";
@@ -8,10 +7,10 @@ import styles from "./VoiceInputButton.module.css";
 /** 只观察现有录音流，不另行申请麦克风，也不接入扬声器。 */
 export function VoiceRecordingVisual({
   stream,
-  endingSoon = false,
+  pending = 0,
 }: {
   stream?: MediaStream;
-  endingSoon?: boolean;
+  pending?: number;
 }) {
   const t = useT();
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -111,17 +110,9 @@ export function VoiceRecordingVisual({
       frame = requestAnimationFrame(paint);
     };
     const timer = window.setInterval(() => {
-      const seconds = Math.min(
-        Math.floor(VOICE_LIMITS.recordingMs / 1000),
-        Math.floor((performance.now() - started) / 1000),
-      );
+      const seconds = Math.floor((performance.now() - started) / 1000);
       const text = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-      const countdown = Math.ceil(VOICE_LIMITS.recordingMs / 1000) - seconds;
-      const display =
-        countdown <= VOICE_LIMITS.recordingWarningMs / 1000
-          ? `${text} / 0:${String(VOICE_LIMITS.recordingMs / 1000).padStart(2, "0")}`
-          : text;
-      if (clock.textContent !== display) clock.textContent = display;
+      if (clock.textContent !== text) clock.textContent = text;
     }, 250);
     const theme = new MutationObserver(() => {
       color = getComputedStyle(canvas).color;
@@ -144,7 +135,7 @@ export function VoiceRecordingVisual({
   return (
     <span className={styles.recording} aria-hidden="true">
       <canvas ref={canvasRef} className={styles.wave} />
-      {endingSoon && <span>{t("voice.capture.finishing")}</span>}
+      <span>{t(pending > 1 ? "voice.capture.delayed" : "voice.capture.listening")}</span>
       <span ref={clockRef} className={styles.clock}>
         0:00
       </span>

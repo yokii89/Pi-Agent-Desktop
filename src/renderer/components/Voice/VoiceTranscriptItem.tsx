@@ -51,7 +51,10 @@ export function VoiceTranscriptItem({
           className={styles.editor}
           aria-label={t("voice.continuous.edit")}
           value={text}
-          maxLength={VOICE_LIMITS.textCharacters}
+          maxLength={Math.max(
+            VOICE_LIMITS.textCharacters,
+            item.text.length + VOICE_LIMITS.textCharacters,
+          )}
           rows={2}
           onChange={(event) => {
             // Reverting to an older value is still a local edit while its save is in flight.

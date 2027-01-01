@@ -1,15 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { CONTINUOUS_VOICE_LIMITS as LIMIT } from "../../shared/continuousVoice";
 import { VOICE_LIMITS } from "../../shared/voice";
+import { encodeVoiceWav } from "../../shared/voiceWav";
 import { ContinuousVoiceController, type ContinuousVoiceState } from "./continuousVoice";
 import type { VoiceVadResult } from "./vadRuntime";
 
 const controllers: ContinuousVoiceController[] = [];
 afterEach(() => {
   for (const controller of controllers.splice(0)) controller.stop();
+  vi.useRealTimers();
 });
 const tick = async () => {
-  for (let i = 0; i < 30; i++) await Promise.resolve();
+  for (let i = 0; i < 150; i++) await Promise.resolve();
 };
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -36,14 +38,24 @@ async function setup() {
     start: vi.fn(async () => {}),
     accept: vi.fn(async () => results.shift() ?? { speech: false, segments: [] }),
     stop: vi.fn(async () => {}),
+    flush: vi.fn(async () => ({ speech: false, segments: [] as Float32Array[] })),
   };
   const submit = vi.fn(async (_binding: unknown, _text: string) => {});
   const feedback = vi.fn(async () => {});
   const interrupt = vi.fn(async () => {});
   const token = {};
   const changed = vi.fn();
+  let audioSequence = 0;
+  const audio = {
+    write: vi.fn(async () => `audio-${++audioSequence}`),
+    read: vi.fn(async () => encodeVoiceWav(new Float32Array(8000), LIMIT.sampleRate)),
+    remove: vi.fn(async () => {}),
+    dispose: vi.fn(async () => {}),
+  };
+  const openAudio = vi.fn(async () => audio);
   const controller = new ContinuousVoiceController({
     service,
+    audio: openAudio,
     vad,
     submit,
     feedback,
@@ -66,7 +78,18 @@ async function setup() {
     });
     await tick();
   };
-  const sentence = (speech = false) => feed({ speech, segments: [new Float32Array(8000)] });
+  const pause = async () => {
+    for (
+      let i = 0;
+      i < Math.ceil((LIMIT.sampleRate * LIMIT.utteranceSilenceSeconds) / LIMIT.batchSamples);
+      i++
+    )
+      if (controller.snapshot().listening) await feed({ speech: false, segments: [] });
+  };
+  const sentence = async (speech = false) => {
+    await feed({ speech, segments: [new Float32Array(8000)] });
+    await pause();
+  };
   return {
     controller,
     service,
@@ -76,6 +99,9 @@ async function setup() {
     interrupt,
     changed,
     feed,
+    pause,
+    audio,
+    openAudio,
     sentence,
     setCurrent: (value: boolean) => {
       current = value;
@@ -86,6 +112,40 @@ async function setup() {
   };
 }
 
+it("reports cache preparation failures without disguising them as VAD failures", async () => {
+  const f = await setup();
+  f.controller.stop();
+  f.openAudio.mockRejectedValueOnce(new Error("VOICE_CACHE"));
+  await expect(f.controller.start(17, "original")).rejects.toThrow("VOICE_CACHE");
+  expect(f.controller.snapshot().ended?.reason).toBe("VOICE_CACHE");
+  expect(f.service.releaseContinuous).toHaveBeenCalledTimes(2);
+});
+it("disposal waits for in-flight recognition and the final audio cleanup", async () => {
+  const f = await setup();
+  const recognition = deferred<string>();
+  const cleanup = deferred<void>();
+  f.service.transcribe.mockReturnValueOnce(recognition.promise);
+  f.audio.dispose.mockReturnValueOnce(cleanup.promise);
+  await f.feed({ speech: true, segments: [new Float32Array(8000)] });
+  let disposed = false;
+  const disposing = f.controller.dispose().then(() => {
+    disposed = true;
+  });
+  await tick();
+  expect(f.controller.snapshot().listening).toBeUndefined();
+  expect(f.audio.dispose).not.toHaveBeenCalled();
+  expect(disposed).toBe(false);
+  recognition.resolve("late words");
+  await tick();
+  expect(f.audio.remove).toHaveBeenCalledOnce();
+  expect(f.audio.dispose).toHaveBeenCalledOnce();
+  expect(disposed).toBe(false);
+  cleanup.resolve();
+  await disposing;
+  expect(disposed).toBe(true);
+  expect(f.submit).not.toHaveBeenCalled();
+  expect(f.controller.snapshot().items).toEqual([]);
+});
 it("continuous sentences share the service reservation and send once to the original Runtime", async () => {
   const f = await setup();
   await f.sentence();
@@ -105,6 +165,18 @@ it("silence and non-final speech never invoke STT or submit", async () => {
   expect(f.service.transcribe).not.toHaveBeenCalled();
   expect(f.submit).not.toHaveBeenCalled();
   expect(f.vad.stop).toHaveBeenCalled();
+});
+it("refreshes the capture deadline on each batch and still stops a lost microphone", async () => {
+  vi.useFakeTimers();
+  const f = await setup();
+  for (let i = 0; i < 3; i++) {
+    await vi.advanceTimersByTimeAsync(LIMIT.captureTimeoutMs - 1);
+    await f.feed({ speech: false, segments: [] });
+    expect(f.controller.snapshot().listening).toBeDefined();
+  }
+  await vi.advanceTimersByTimeAsync(LIMIT.captureTimeoutMs);
+  expect(f.controller.snapshot().ended?.reason).toBe("VOICE_CAPTURE_LOST");
+  expect(f.vad.stop).toHaveBeenCalledOnce();
 });
 it("ordinary busy speech remains visible even if AI becomes idle before the phrase ends", async () => {
   const f = await setup();
@@ -178,17 +250,18 @@ it("empty STT results produce no message; failure pauses and retires both worker
 it("duplicated PCM is acknowledged without a second VAD call and gaps stop capture", async () => {
   const f = await setup();
   await f.sentence();
+  const calls = f.vad.accept.mock.calls.length;
   await f.controller.batch(17, {
     id: "listening-1",
     sequence: 1,
     samples: new Float32Array(LIMIT.batchSamples),
   });
-  expect(f.vad.accept).toHaveBeenCalledOnce();
+  expect(f.vad.accept).toHaveBeenCalledTimes(calls);
   expect(f.submit).toHaveBeenCalledOnce();
   await expect(
     f.controller.batch(17, {
       id: "listening-1",
-      sequence: 3,
+      sequence: calls + 2,
       samples: new Float32Array(LIMIT.batchSamples),
     }),
   ).rejects.toThrow("VOICE_BACKPRESSURE");
@@ -212,8 +285,11 @@ it("cancellation discards late STT and cannot populate a new listener", async ()
   f.service.transcribe.mockReturnValueOnce(pending.promise);
   await f.sentence();
   f.controller.stop();
-  await f.controller.start(17, "another");
+  const starting = f.controller.start(17, "another");
+  await tick();
+  expect(f.service.reserveContinuous).toHaveBeenCalledOnce();
   pending.resolve("late private words");
+  await starting;
   await tick();
   expect(f.controller.snapshot().items).toEqual([]);
   expect(f.submit).not.toHaveBeenCalled();
@@ -256,7 +332,7 @@ it("Runtime identity loss discards late STT even if the logical session ID is un
   expect(f.controller.snapshot().items).toEqual([]);
   expect(f.controller.snapshot().ended?.reason).toBe("VOICE_IDENTITY");
 });
-it("one STT plus two waiting segments bounds audio memory and overflow pauses", async () => {
+it("slow recognition spools more than two pending segments without stopping capture", async () => {
   const f = await setup();
   const pending = deferred<string>();
   f.service.transcribe.mockReturnValueOnce(pending.promise);
@@ -265,21 +341,26 @@ it("one STT plus two waiting segments bounds audio memory and overflow pauses", 
   await f.sentence();
   expect(f.controller.snapshot().listening?.pending).toBe(2);
   expect(f.service.transcribe).toHaveBeenCalledOnce();
-  await f.sentence();
-  expect(f.controller.snapshot().ended?.reason).toBe("VOICE_BACKPRESSURE");
-  pending.resolve("late");
+  for (let i = 0; i < 6; i++) await f.sentence();
+  expect(f.controller.snapshot().listening?.pending).toBe(8);
+  expect(f.audio.write).toHaveBeenCalledTimes(9);
+  expect(f.controller.snapshot().ended).toBeUndefined();
+  pending.resolve("first");
   await tick();
-  expect(f.submit).not.toHaveBeenCalled();
+  expect(f.service.transcribe).toHaveBeenCalledTimes(9);
+  expect(f.audio.remove).toHaveBeenCalledTimes(9);
+  expect(f.submit).toHaveBeenCalledTimes(9);
 });
-it("waiting text is never evicted when the bounded inbox fills", async () => {
+it("waiting text is never evicted and its count cannot end a recording", async () => {
   const f = await setup();
   f.setState({ kind: "generating" });
   for (let i = 0; i < LIMIT.inboxItems; i++) await f.sentence();
   const first = f.controller.snapshot().items[0];
   await f.sentence();
-  expect(f.controller.snapshot().items).toHaveLength(16);
+  expect(f.controller.snapshot().items).toHaveLength(17);
   expect(f.controller.snapshot().items[0]).toEqual(first);
-  expect(f.controller.snapshot().ended?.reason).toBe("VOICE_BACKPRESSURE");
+  expect(f.controller.snapshot().ended).toBeUndefined();
+  expect(f.controller.snapshot().listening).toBeDefined();
 });
 it("explicit interrupt waits for SDK abort, then submits once with the original binding", async () => {
   const f = await setup();
@@ -489,7 +570,11 @@ it("bounds edits and rejects empty deliveries without allowing text to create a 
   await f.controller.action("forged", "send", "new words");
   expect(f.controller.snapshot().items).toHaveLength(1);
   await expect(
-    f.controller.action(item.id, "edit", "x".repeat(VOICE_LIMITS.textCharacters + 1)),
+    f.controller.action(
+      item.id,
+      "edit",
+      "x".repeat(item.text.length + VOICE_LIMITS.textCharacters + 1),
+    ),
   ).rejects.toThrow("VOICE_RESPONSE");
   await expect(f.controller.action(item.id, "save", "  ")).rejects.toThrow("VOICE_RESPONSE");
   expect(f.controller.snapshot().items[0]).toEqual(item);
@@ -497,16 +582,69 @@ it("bounds edits and rejects empty deliveries without allowing text to create a 
   expect(f.controller.snapshot().items[0].text).toBe("");
   expect(f.submit).not.toHaveBeenCalled();
 });
-it("warns near the phrase limit and resets after VAD finalizes the phrase", async () => {
+it("recognizes size splits and short pauses without sending half an expression", async () => {
   const f = await setup();
-  const batches = Math.ceil(
-    (LIMIT.sampleRate * (LIMIT.sentenceMs - LIMIT.sentenceWarningMs)) / 1000 / LIMIT.batchSamples,
-  );
-  for (let i = 0; i < batches - 1; i++) await f.feed({ speech: true, segments: [] });
-  expect(f.controller.snapshot().listening?.longPhrase).toBe(false);
+  f.service.transcribe.mockResolvedValueOnce("first half").mockResolvedValueOnce("second half");
+  await f.feed({ speech: true, segments: [new Float32Array(8000)] });
+  await f.feed({ speech: false, segments: [] });
+  expect(f.submit).not.toHaveBeenCalled();
+  await f.feed({ speech: true, segments: [new Float32Array(8000)] });
+  expect(f.service.transcribe).toHaveBeenCalledTimes(2);
+  expect(f.submit).not.toHaveBeenCalled();
+  await f.pause();
+  expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.anything(), "first half second half");
+});
+
+it("closing immediately suppresses automatic sends, drains accepted tail audio and keeps one expression", async () => {
+  const f = await setup();
+  const pending = deferred<string>();
+  f.service.transcribe.mockReturnValueOnce(pending.promise).mockResolvedValueOnce("tail words");
+  await f.feed({ speech: true, segments: [new Float32Array(8000)] });
+  f.controller.closeFor(18, "listening-1");
+  expect(f.controller.snapshot().listening?.finishing).toBeUndefined();
+  f.controller.closeFor(17, "listening-1");
+  expect(f.controller.snapshot().listening?.finishing).toBe(true);
   await f.feed({ speech: true, segments: [] });
-  expect(f.changed.mock.lastCall?.[0].listening.longPhrase).toBe(true);
-  expect(f.service.transcribe).not.toHaveBeenCalled();
-  await f.sentence();
-  expect(f.controller.snapshot().listening?.longPhrase).toBe(false);
+  f.vad.flush.mockResolvedValueOnce({ speech: false, segments: [new Float32Array(137)] });
+  const finishing = f.controller.finishFor(17, "listening-1");
+  await tick();
+  await f.controller.finishFor(17, "listening-1");
+  expect(f.vad.flush).toHaveBeenCalledOnce();
+  expect(f.submit).not.toHaveBeenCalled();
+  pending.resolve("first words");
+  await finishing;
+  expect(f.submit).not.toHaveBeenCalled();
+  expect(f.controller.snapshot().listening).toBeUndefined();
+  expect(f.controller.snapshot().items).toMatchObject([
+    { sessionId: "original", text: "first words tail words", destination: "waiting" },
+  ]);
+  expect(f.audio.remove).toHaveBeenCalledTimes(2);
+});
+it("cancellation retains already recognized unfinished text but rejects the late tail", async () => {
+  const f = await setup();
+  await f.feed({ speech: true, segments: [new Float32Array(8000)] });
+  expect(f.controller.snapshot().listening?.transcript).toBe("a complete phrase");
+  const pending = deferred<string>();
+  f.service.transcribe.mockReturnValueOnce(pending.promise);
+  await f.feed({ speech: true, segments: [new Float32Array(8000)] });
+  f.controller.stop("VOICE_IDENTITY");
+  pending.resolve("late tail");
+  await tick();
+  expect(f.controller.snapshot().items).toMatchObject([
+    { sessionId: "original", text: "a complete phrase", destination: "waiting" },
+  ]);
+  expect(f.submit).not.toHaveBeenCalled();
+});
+it("an expression larger than one STT response stays whole and remains editable after closure", async () => {
+  const f = await setup();
+  f.setState({ kind: "generating" });
+  f.service.transcribe.mockResolvedValue("word ".repeat(2400));
+  for (let i = 0; i < 4; i++) await f.feed({ speech: true, segments: [new Float32Array(8000)] });
+  await f.pause();
+  const item = f.controller.snapshot().items[0];
+  expect(item.text.length).toBeGreaterThan(VOICE_LIMITS.textCharacters * 2);
+  expect(f.controller.snapshot().items).toHaveLength(1);
+  await f.controller.action(item.id, "save", item.text + " corrected");
+  expect(f.controller.snapshot().items[0].text).toBe(item.text + " corrected");
+  expect(f.controller.snapshot().listening).toBeDefined();
 });

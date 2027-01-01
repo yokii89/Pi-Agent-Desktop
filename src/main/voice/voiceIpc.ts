@@ -1,14 +1,19 @@
 import { type BrowserWindow, ipcMain } from "electron";
+import type { ContinuousVoiceBatch } from "../../shared/continuousVoice";
 import { isVoiceModelId, VOICE_IPC, type VoiceReleaseRequest } from "../../shared/voice";
 import { envelopeAsync } from "../ipc/envelope";
 import { getMainWindow } from "../window/createMainWindow";
 import type { DesktopVoiceController } from "./desktopVoice";
+import type { DictationController } from "./dictation";
+import { registerDictationIpc } from "./dictationIpc";
 import { getVoiceHost } from "./voiceHost";
 
 export function registerVoiceIpc(
   getWindow: () => BrowserWindow | null = getMainWindow,
   getDesktop?: () => DesktopVoiceController,
+  getDictation?: () => DictationController,
 ): void {
+  registerDictationIpc(getWindow, getDictation);
   const { service, models } = getVoiceHost();
   const handle = (
     channel: string,
@@ -73,10 +78,12 @@ export function registerVoiceIpc(
   handle(VOICE_IPC.desktopAcknowledge, async (_owner, id) =>
     (await desktop()).acknowledge(clipId(id)),
   );
-  handle(VOICE_IPC.desktopRelease, async (owner, value) => {
-    if (!value || typeof value !== "object" || !("id" in value) || !("audio" in value))
-      throw new Error("VOICE_AUDIO");
-    const id = clipId(value.id);
-    await (await desktop()).transcribe(owner, id, (value as VoiceReleaseRequest).audio);
+  handle(VOICE_IPC.desktopBatch, async (owner, value) => {
+    if (!value || typeof value !== "object" || !("id" in value)) throw new Error("VOICE_AUDIO");
+    clipId(value.id);
+    await (await desktop()).batch(owner, value as ContinuousVoiceBatch);
   });
+  handle(VOICE_IPC.desktopRelease, async (owner, id) =>
+    (await desktop()).transcribe(owner, clipId(id)),
+  );
 }

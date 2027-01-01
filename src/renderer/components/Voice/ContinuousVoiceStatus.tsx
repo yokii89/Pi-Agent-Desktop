@@ -68,14 +68,24 @@ export function ContinuousVoiceStatus({
       <div className={styles.heading}>
         <MicrophoneStage size={20} weight={listening?.phase === "speaking" ? "fill" : "regular"} />
         <strong role="status">
-          {t(listening ? `voice.continuous.${listening.phase}` : "voice.continuous.title")}
+          {t(
+            listening?.finishing
+              ? "voice.capture.transcribing"
+              : listening
+                ? `voice.continuous.${listening.phase}`
+                : "voice.continuous.title",
+          )}
         </strong>
         {listening && (
           <Button
             aria-label={t("voice.continuous.stop")}
-            onClick={() => void service.stop(listening.id).catch(onError)}
+            onClick={() =>
+              void (
+                listening.finishing ? service.cancel(listening.id) : service.stop(listening.id)
+              ).catch(onError)
+            }
           >
-            {t("voice.continuous.stop")}
+            {t(listening.finishing ? "voice.capture.cancel" : "voice.continuous.stop")}
           </Button>
         )}
         {listening && listening.context !== "idle" && (
@@ -89,6 +99,7 @@ export function ContinuousVoiceStatus({
       )}
       {listening && (
         <>
+          {listening.transcript && <p className={styles.text}>{listening.transcript}</p>}
           <p className={styles.note} role="status">
             {t(`voice.continuous.context.${listening.context}`)}
           </p>
@@ -100,11 +111,6 @@ export function ContinuousVoiceStatus({
                   listening.transcribing ? "voice.capture.transcribing" : "voice.continuous.ready",
                 ),
               })}
-            </p>
-          )}
-          {listening.longPhrase && (
-            <p className={styles.warning} role="status">
-              {t("voice.continuous.longPhrase")}
             </p>
           )}
         </>

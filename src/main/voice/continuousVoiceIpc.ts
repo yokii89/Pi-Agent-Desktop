@@ -4,7 +4,6 @@ import {
   type ContinuousVoiceBatch,
   CONTINUOUS_VOICE_IPC as IPC,
 } from "../../shared/continuousVoice";
-import { VOICE_LIMITS } from "../../shared/voice";
 import { envelopeAsync } from "../ipc/envelope";
 import { getMainWindow } from "../window/createMainWindow";
 import type { ContinuousVoiceController } from "./continuousVoice";
@@ -35,6 +34,8 @@ export function registerContinuousVoiceIpc(
   };
   handle(IPC.snapshot, () => controller().snapshot());
   handle(IPC.start, (owner, value) => controller().start(owner, id(value)));
+  handle(IPC.close, (owner, value) => controller().closeFor(owner, id(value)));
+  handle(IPC.finish, (owner, value) => controller().finishFor(owner, id(value)));
   handle(IPC.stop, (owner, value) => {
     if (typeof value === "string") return controller().stopFor(owner, id(value));
     if (
@@ -67,7 +68,6 @@ export function registerContinuousVoiceIpc(
     if (
       text !== undefined &&
       (typeof text !== "string" ||
-        text.length > VOICE_LIMITS.textCharacters ||
         !["edit", "save", "send", "interrupt"].includes(String(value.action)))
     )
       throw new Error("VOICE_RESPONSE");

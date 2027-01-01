@@ -1,32 +1,36 @@
 import type { DesktopVoiceSnapshot } from "../../shared/voice";
-import { VoiceCapture } from "./voiceCapture";
-import { voiceService, voiceWav } from "./voiceService";
+import { PcmVoiceCapture } from "./pcmVoiceCapture";
+import { voiceService } from "./voiceService";
 
 interface Capture {
   id: string;
   controller: AbortController;
-  microphone: VoiceCapture;
+  microphone: PcmVoiceCapture;
   released: boolean;
 }
 
 /** The application shell owns this collector; composer and session panel lifetimes do not. */
 export class DesktopVoiceCapture {
   private active?: Capture;
+  private id?: string;
   constructor(private readonly error: (error: unknown) => void) {}
   receive(snapshot: DesktopVoiceSnapshot): void {
     const clip = snapshot.clip;
+    this.id = clip?.id;
     if (this.active?.id !== clip?.id) this.clear();
     if (!clip) return;
-    if (!this.active && clip.phase === "preparing") {
+    if (!this.active && clip.phase === "preparing" && clip.captureReady) {
       const capture: Capture = {
         id: clip.id,
         controller: new AbortController(),
-        microphone: new VoiceCapture(() => this.failed(capture, new Error("VOICE_MICROPHONE"))),
+        microphone: new PcmVoiceCapture(voiceService.desktopBatch, (error) =>
+          this.failed(capture, error),
+        ),
         released: false,
       };
       this.active = capture;
       void capture.microphone
-        .start(capture.controller.signal)
+        .start(capture.id, capture.controller.signal)
         .then(async () => {
           if (this.active === capture && !capture.controller.signal.aborted)
             await voiceService.desktopStarted(capture.id);
@@ -40,7 +44,8 @@ export class DesktopVoiceCapture {
     }
   }
   dispose(): void {
-    const id = this.active?.id;
+    const id = this.id;
+    this.id = undefined;
     this.clear();
     if (id) void voiceService.desktopCancel(id).catch(() => {});
   }
@@ -57,9 +62,9 @@ export class DesktopVoiceCapture {
   }
   private async release(capture: Capture): Promise<void> {
     try {
-      const audio = await voiceWav(await capture.microphone.stop(), capture.controller.signal);
+      await capture.microphone.finish();
       if (this.active === capture && !capture.controller.signal.aborted)
-        await voiceService.desktopRelease(capture.id, audio);
+        await voiceService.desktopRelease(capture.id);
     } catch (error) {
       this.failed(capture, error);
     }

@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import {
+  type ComposerHandle,
+  Composer as DraftComposer,
+} from "../../src/renderer/components/SessionArea/Composer";
 import { VoiceInputButton } from "../../src/renderer/components/SessionArea/VoiceInputButton";
 import { VoiceSettingsPanel } from "../../src/renderer/components/Settings/VoiceSettingsPanel";
 import { ContinuousVoiceStatus } from "../../src/renderer/components/Voice/ContinuousVoiceInput";
@@ -78,8 +82,10 @@ let unlistenContinuous: (() => void) | undefined;
 let changeLocale: (locale: "en-US" | "zh-CN") => void;
 let syntheticSpeech: AudioContext | undefined;
 let syntheticSource: AudioBufferSourceNode | undefined;
+let syntheticGain: GainNode | undefined;
 let restoreMicrophone: (() => void) | undefined;
 export async function setContinuousSpeech(wav: string) {
+  await clearSyntheticSpeech();
   const bytes = Uint8Array.from(atob(wav), (char) => char.charCodeAt(0));
   const view = new DataView(bytes.buffer);
   const context = new AudioContext({ sampleRate: 16000 });
@@ -91,19 +97,31 @@ export async function setContinuousSpeech(wav: string) {
   source.buffer = audio;
   source.loop = true;
   syntheticSource = source;
-  const output = context.createMediaStreamDestination();
-  source.connect(output);
+  const gain = context.createGain();
+  syntheticGain = gain;
+  source.connect(gain);
   source.start();
   await context.resume();
   const microphone = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (constraints) => {
     const granted = await microphone(constraints);
     for (const track of granted.getTracks()) track.stop();
+    const output = context.createMediaStreamDestination();
+    gain.connect(output);
     return output.stream;
   };
   restoreMicrophone = () => {
     navigator.mediaDevices.getUserMedia = microphone;
   };
+}
+async function clearSyntheticSpeech() {
+  restoreMicrophone?.();
+  restoreMicrophone = undefined;
+  syntheticSource?.stop();
+  await syntheticSpeech?.close();
+  syntheticSpeech = undefined;
+  syntheticSource = undefined;
+  syntheticGain = undefined;
 }
 function ContinuousShell() {
   const ui = useUiStore();
@@ -179,9 +197,7 @@ export async function continuousStop() {
   stop.click();
   await waitFor(() => !continuousSnapshot.listening);
   continuousCapture?.dispose();
-  restoreMicrophone?.();
-  syntheticSource?.stop();
-  await syntheticSpeech?.close();
+  await clearSyntheticSpeech();
   check(
     !document.querySelector('button[aria-label="关闭麦克风"]'),
     "Late listening UI survived stop",
@@ -202,10 +218,17 @@ export async function continuousEdit() {
   const editor = document.querySelector<HTMLTextAreaElement>("textarea");
   check(editor, "Stopped-listener editor missing");
   editSupplement(editor, "intermediate correction");
-  editor.blur();
-  await waitFor(() =>
-    continuousSnapshot.items.some((item) => item.text === "intermediate correction"),
+  check(
+    document.hasFocus() && document.activeElement === editor,
+    "Stopped-listener editing requires fixture window focus",
   );
+  editor.blur();
+  await waitFor(
+    () =>
+      continuousError ||
+      continuousSnapshot.items.some((item) => item.text === "intermediate correction"),
+  );
+  if (continuousError) throw continuousError;
   editSupplement(editor, correctedSupplement);
   // Unmount a focused composer to exercise edit preservation without blur.
   flushSync(() =>
@@ -361,7 +384,8 @@ function Composer({ draftKey, recordKey = draftKey }: { draftKey: string; record
       <VoiceInputButton
         key={recordKey}
         labelled
-        onTranscript={(text) => draft.enqueue({ kind: "text", text })}
+        onTranscript={(text, voiceId) => draft.enqueue({ kind: "voice", text, voiceId })}
+        onUndoTranscript={(voiceId) => draft.enqueue({ kind: "undoVoice", text: "", voiceId })}
       />
       <Toast />
     </div>
@@ -413,6 +437,75 @@ export async function capture() {
   );
   check(rejected, "Late microphone permission was accepted after cancellation");
 }
+
+export async function draftEditing() {
+  if (!element) throw new Error("Missing fixture root");
+  let composer: ComposerHandle | undefined;
+  flushSync(() =>
+    root.render(
+      <UiProvider>
+        <DraftComposer
+          draftContent={[]}
+          onDraftChange={() => {}}
+          elements={[]}
+          onRemoveElement={() => {}}
+          fileMentions={[]}
+          onSend={() => {}}
+          onReady={(handle) => {
+            composer = handle;
+          }}
+        />
+      </UiProvider>,
+    ),
+  );
+  await waitFor(() => composer);
+  const handle = composer;
+  check(handle, "Real composer handle missing");
+  handle.setDraftText("original draft");
+  const editor = document.querySelector<HTMLElement>('[contenteditable="true"]');
+  check(editor?.firstChild, "Real composer editor missing");
+  const originalNode = editor.firstChild;
+  const range = document.createRange();
+  range.setStart(originalNode, 3);
+  range.collapse(true);
+  const selection = window.getSelection();
+  check(selection, "Selection missing");
+  selection.removeAllRanges();
+  selection.addRange(range);
+  handle.appendVoice("voice-a", "first");
+  handle.appendVoice("voice-a", "second");
+  check(
+    selection.anchorNode === originalNode && selection.anchorOffset === 3,
+    "Voice moved the user's caret",
+  );
+  check(document.activeElement === editor, "Voice moved focus");
+  originalNode.textContent = "edited original draft";
+  handle.appendVoice("voice-a", "third");
+  check(handle.read().text.includes("first second third"), "Segments did not stay together");
+  const later = document.createTextNode(" keyboard addition");
+  editor.append(later);
+  handle.undoVoice("voice-a");
+  check(
+    handle.read().text === "edited original draft keyboard addition",
+    "Voice undo removed manual edits or missed owned text",
+  );
+  handle.appendVoice("voice-b", "spoken text");
+  const spoken = editor.lastChild;
+  check(spoken, "Voice text missing");
+  spoken.textContent += " edited by user";
+  handle.undoVoice("voice-b");
+  check(
+    handle.read().text.includes("spoken text edited by user"),
+    "Undo discarded edited voice text",
+  );
+  handle.appendVoice("voice-c", "new voice");
+  const outside = document.createElement("button");
+  element.append(outside);
+  outside.focus();
+  handle.appendVoice("voice-c", "tail");
+  check(document.activeElement === outside, "Background voice stole focus from another control");
+  outside.remove();
+}
 export async function composer() {
   flushSync(() =>
     root.render(
@@ -425,14 +518,30 @@ export async function composer() {
   const button = () => document.querySelector<HTMLButtonElement>("#composer button");
   button()?.click();
   await waitFor(() => button()?.dataset.recording === "true");
-  await pause(450);
+  await waitFor(() => original.getSnapshot().edits.length > 0, 15_000);
+  check(button()?.dataset.recording === "true", "Live transcription stopped the microphone");
   button()?.click();
-  await waitFor(() => original.getSnapshot().edits.length === 1);
+  await waitFor(() => button()?.dataset.phase === "idle");
   check(
     original.getSnapshot().edits[0].text === "本机转写 hello",
     "Transcript did not reach the original draft",
   );
   check(next.getSnapshot().edits.length === 0, "Transcript reached another draft");
+  const voiceId = original.getSnapshot().edits[0].voiceId;
+  check(voiceId, "Incremental transcript lost its recording identity");
+  const undo = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Undo this voice input"]',
+  );
+  check(undo, "Finished voice input has no undo action");
+  undo.click();
+  const voiceEdits = original.takeEdits();
+  check(
+    voiceEdits.at(-1)?.kind === "undoVoice" && voiceEdits.at(-1)?.voiceId === voiceId,
+    "Voice undo did not reach the original draft queue after its transcript",
+  );
+  check(original.takeEdits().length === 0, "Voice edits were consumed more than once");
+  check(next.getSnapshot().edits.length === 0, "Voice undo reached another draft");
+  await waitFor(() => !document.querySelector('button[aria-label="Undo this voice input"]'));
   await waitFor(() => button()?.disabled === false);
   button()?.click();
   await waitFor(() => button()?.dataset.recording === "true");
@@ -440,9 +549,10 @@ export async function composer() {
   button()?.click();
   await pause(50);
   flushSync(() => changeDraft("next"));
+  const retained = original.getSnapshot().edits.length;
   await pause(400);
   check(
-    original.getSnapshot().edits.length === 1 && next.getSnapshot().edits.length === 0,
+    original.getSnapshot().edits.length === retained && next.getSnapshot().edits.length === 0,
     "Cancelled draft switch accepted a late result",
   );
   button()?.click();
@@ -459,30 +569,35 @@ export async function composer() {
       ),
     );
   renderStable("original");
+  const beforeStable = original.getSnapshot().edits.length;
   button()?.click();
   await waitFor(() => button()?.dataset.recording === "true");
-  await pause(450);
   renderStable("next");
+  await waitFor(() => original.getSnapshot().edits.length > beforeStable, 15_000);
   button()?.click();
-  await waitFor(() => original.getSnapshot().edits.length === 2);
+  await waitFor(() => button()?.dataset.phase === "idle");
   check(
     next.getSnapshot().edits.length === 0,
     "A reused composer key redirected the original recording",
   );
   renderStable("original");
+  const beforeLong = original.getSnapshot().edits.length;
   button()?.click();
   await waitFor(() => button()?.dataset.recording === "true");
-  await waitFor(
-    () => document.body.textContent?.includes("Finishing soon"),
-    VOICE_LIMITS.recordingMs,
+  await waitFor(() => original.getSnapshot().edits.length > beforeLong, 15_000);
+  if (syntheticGain) syntheticGain.gain.value = 0;
+  await pause(VOICE_LIMITS.recordingMs + 1500);
+  check(button()?.dataset.recording === "true", "A long thinking pause closed the microphone");
+  check(!document.body.textContent?.includes("/ 0:30"), "Recording countdown survived");
+  check(!document.body.textContent?.includes("Finishing soon"), "Recording limit warning survived");
+  check(
+    document.body.textContent?.match(/0:3[1-9]|0:[4-5][0-9]/),
+    "Elapsed recording time did not pass 30 seconds",
   );
-  check(button()?.dataset.recording === "true", "Warning arrived after recording ended");
-  check(document.body.textContent?.includes("/ 0:30"), "Final recording countdown missing");
-  await waitFor(() => original.getSnapshot().edits.length === 3);
-  await waitFor(() => button()?.disabled === false);
-  await pause(250);
-  check(original.getSnapshot().edits.length === 3, "Automatic finish duplicated the transcript");
-  check(!button()?.dataset.recording, "Automatic finish left the microphone running");
+  button()?.click();
+  await waitFor(() => button()?.dataset.phase === "idle");
+  check(!button()?.dataset.recording, "Manual finish left the microphone running");
+  await clearSyntheticSpeech();
 }
 function SetupShell() {
   const [open, setOpen] = useState(false);

@@ -164,6 +164,7 @@ import type { WindowCloseDecision, WindowCloseRequest } from "../shared/windowCl
 export interface PideskGlobalApi {
   voice: import("../shared/voice").VoiceApi;
   continuousVoice: import("../shared/continuousVoice").ContinuousVoiceApi;
+  dictation: import("../shared/dictation").DictationApi;
   computer: import("../shared/computer/tasks").ComputerApi;
   remote: import("../shared/remoteDesktop").RemoteApi;
   window: {

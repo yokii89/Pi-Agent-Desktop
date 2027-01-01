@@ -32,6 +32,7 @@ import {
   restoreComposerDraft,
   SLASH_CMD_ATTR,
 } from "../../utils/composerDom";
+import { ComposerVoiceInsertions } from "../../utils/composerVoiceInsertions";
 import type { PositionedFileMention } from "../../utils/fileMentionFormat";
 import { NAV_MOTION } from "../../utils/motionTokens";
 import { formatQuoteBlock } from "../../utils/quoteFormat";
@@ -85,6 +86,8 @@ export interface ComposerHandle {
   appendQuote: (text: string) => void;
   /** 追加纯文本（清空队列 / 停止取回的排队消息）：空草稿直接写入，否则空行分段。 */
   appendText: (text: string) => void;
+  appendVoice: (id: string, text: string) => void;
+  undoVoice: (id: string) => void;
 }
 
 interface ComposerProps {
@@ -197,6 +200,7 @@ export function Composer({
 }: ComposerProps) {
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
+  const voiceInsertions = useRef(new ComposerVoiceInsertions());
   const folderIconRef = useRef<HTMLSpanElement>(null);
   const skillIconRef = useRef<HTMLSpanElement>(null);
   const [isEmpty, setIsEmpty] = useState(true);
@@ -634,6 +638,22 @@ export function Composer({
         selection.addRange(range);
         scrollCaretIntoView(root);
         scheduleLinkify(0);
+      },
+      appendVoice: (id, text) => {
+        const root = rootRef.current;
+        if (!root) return;
+        voiceInsertions.current.append(root, id, text);
+        setIsEmpty(!hasVisibleContent(root));
+        onContentChange?.(hasVisibleContent(root));
+        reportDraft();
+      },
+      undoVoice: (id) => {
+        const root = rootRef.current;
+        if (!root) return;
+        voiceInsertions.current.undo(root, id);
+        setIsEmpty(!hasVisibleContent(root));
+        onContentChange?.(hasVisibleContent(root));
+        reportDraft();
       },
     });
   }, [

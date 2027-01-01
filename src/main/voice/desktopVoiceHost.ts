@@ -10,7 +10,7 @@ import { getSettings, subscribeVoiceSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import { setVoiceTrayStatus } from "../window/tray";
 import { DesktopVoiceController } from "./desktopVoice";
-import { getVoiceHost } from "./voiceHost";
+import { createVoiceDictation } from "./voiceHost";
 
 /** Joins the shared native monitor, OS shortcut reservation and the host-owned voice gesture. */
 export function createDesktopVoiceHost(deps: {
@@ -35,7 +35,7 @@ export function createDesktopVoiceHost(deps: {
     }
   };
   const controller = new DesktopVoiceController({
-    service: getVoiceHost().service,
+    dictation: createVoiceDictation,
     owner: () => {
       const win = getMainWindow();
       return win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
@@ -150,6 +150,11 @@ export function createDesktopVoiceHost(deps: {
     refresh,
     activity(event: SessionActivity) {
       if (
+        controller.snapshot().clip?.sessionId === event.sessionId &&
+        ["reload", "exit", "model", "access"].includes(event.kind)
+      )
+        controller.cancel();
+      if (
         grace?.binding.sessionId === event.sessionId &&
         ["input", "reload", "exit", "model", "access"].includes(event.kind)
       ) {
@@ -157,7 +162,13 @@ export function createDesktopVoiceHost(deps: {
         refresh();
       }
     },
+    viewing(sessionId: string | null) {
+      const clip = controller.snapshot().clip;
+      if (clip && clip.sessionId !== sessionId) controller.cancel();
+      if (grace && grace.binding.sessionId !== sessionId) clearGrace();
+    },
     changed(snapshot: ComputerTaskSnapshot) {
+      controller.taskChanged(snapshot);
       if (
         ["stopped", "disabled", "window_hidden", "suspended", "closed", "helper_exit"].includes(
           snapshot.reason ?? "",
@@ -206,7 +217,7 @@ export function createDesktopVoiceHost(deps: {
       closed = true;
       unsettings();
       unregister();
-      controller.disconnect();
+      controller.dispose();
       clearGrace();
     },
   };

@@ -189,10 +189,14 @@ export function TaskInput({
   const pendingUiSessionIds = usePendingUiSessionIds();
   const awaitingAnswer = activeSessionId !== null && pendingUiSessionIds.has(activeSessionId);
   const sendPreparation = useRef(new ComposerSendPreparation());
+  const [voicePhase, setVoicePhase] = useState<"idle" | "preparing" | "recording" | "transcribing">(
+    "idle",
+  );
+  const voiceBusy = voicePhase !== "idle";
   const sendStateRef = useRef({ record, blocked: false, mounted: true });
   sendStateRef.current.record = record;
   sendStateRef.current.blocked =
-    hasBlockingView || switchingTo !== null || modeTransitioning || compacting;
+    hasBlockingView || switchingTo !== null || modeTransitioning || compacting || voiceBusy;
   useLayoutEffect(() => {
     sendStateRef.current.mounted = true;
     return () => {
@@ -222,6 +226,7 @@ export function TaskInput({
     !modeTransitioning &&
     !compacting &&
     !sending &&
+    !voiceBusy &&
     pendingAttachments === 0;
 
   const placeholder = switching
@@ -356,6 +361,8 @@ export function TaskInput({
     for (const edit of takeEdits()) {
       if (edit.kind === "quote") composer.appendQuote(edit.text);
       else if (edit.kind === "text") composer.appendText(edit.text);
+      else if (edit.kind === "voice" && edit.voiceId) composer.appendVoice(edit.voiceId, edit.text);
+      else if (edit.kind === "undoVoice" && edit.voiceId) composer.undoVoice(edit.voiceId);
       else composer.focus(true);
     }
   }, [edits, takeEdits]);
@@ -528,6 +535,7 @@ export function TaskInput({
       switching ||
       modeTransitioning ||
       compacting ||
+      voiceBusy ||
       draft.sending ||
       draft.pendingAttachments > 0
     ) {
@@ -963,7 +971,13 @@ export function TaskInput({
             voiceControl={
               <SessionVoiceControls
                 key={draftKey}
-                onTranscript={(text) => record.enqueue({ kind: "text", text })}
+                onTranscript={(text, voiceId) =>
+                  record.enqueue({ kind: voiceId ? "voice" : "text", text, voiceId })
+                }
+                onUndoTranscript={(voiceId) =>
+                  record.enqueue({ kind: "undoVoice", text: "", voiceId })
+                }
+                onPhaseChange={setVoicePhase}
                 disabled={sending || switchingTo !== null}
               />
             }

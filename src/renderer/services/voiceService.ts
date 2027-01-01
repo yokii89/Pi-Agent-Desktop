@@ -19,8 +19,9 @@ export const voiceService = {
   cancel: async (id: string) => unwrap(api().cancel(id)),
   desktopReady: async () => unwrap(api().desktopReady()),
   desktopStarted: async (id: string) => unwrap(api().desktopStarted(id)),
-  desktopRelease: async (id: string, audio: VoiceAudio) =>
-    unwrap(api().desktopRelease({ id, audio })),
+  desktopBatch: async (request: import("../../shared/continuousVoice").ContinuousVoiceBatch) =>
+    unwrap(api().desktopBatch(request)),
+  desktopRelease: async (id: string) => unwrap(api().desktopRelease(id)),
   desktopCancel: async (id: string) => unwrap(api().desktopCancel(id)),
   desktopAcknowledge: async (id: string) => unwrap(api().desktopAcknowledge(id)),
   onDesktopChanged: (listener: Parameters<ReturnType<typeof api>["onDesktopChanged"]>[0]) =>
@@ -44,6 +45,7 @@ const ERROR_CODES = new Set([
   "VOICE_DOWNLOAD_BUSY",
   "VOICE_BUSY",
   "VOICE_DISK_SPACE",
+  "VOICE_CACHE",
   "VOICE_DOWNLOAD",
   "VOICE_INTEGRITY",
   "VOICE_ENGINE",

@@ -95,6 +95,7 @@ export function DesktopVoiceInput() {
         </span>
         {clip && <span className={styles.target}>{clip.title}</span>}
         {transcript && <p className={styles.transcript}>{transcript}</p>}
+        {!!clip?.pending && <span>{t("voice.capture.pending", { count: clip.pending })}</span>}
       </div>
       {clip && (
         <button

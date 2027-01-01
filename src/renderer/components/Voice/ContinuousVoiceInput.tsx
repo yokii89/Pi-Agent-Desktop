@@ -55,7 +55,7 @@ export function ContinuousVoiceInput() {
     const cancel = () => {
       capture.dispose();
       const listening = service.getSnapshot().listening;
-      if (listening) void service.stop(listening.id).catch(() => {});
+      if (listening) void service.cancel(listening.id).catch(() => {});
     };
     const hidden = () => {
       if (document.hidden) cancel();
@@ -77,7 +77,7 @@ export function ContinuousVoiceInput() {
   }, [bindVoiceDraft, showToast, t]);
   useEffect(() => {
     if (listeningId && (page !== "session" || activeSessionId !== listeningSessionId))
-      void service.stop(listeningId).catch(() => {});
+      void service.cancel(listeningId).catch(() => {});
   }, [page, activeSessionId, listeningId, listeningSessionId]);
   return null;
 }

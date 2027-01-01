@@ -1,12 +1,26 @@
 import { defineMessages } from "../types";
 
 export const voiceMessages = defineMessages({
+  "voice.error.VOICE_CACHE": {
+    "zh-CN": "本机临时音频缓存无法读写，收音已停止。已识别文字已保留。",
+    "en-US":
+      "The local temporary audio cache could not be accessed. Capture stopped; recognized text is retained.",
+  },
+  "voice.capture.undo": { "zh-CN": "撤销本次语音", "en-US": "Undo this voice input" },
+  "voice.capture.delayed": {
+    "zh-CN": "正在收音 · 识别稍有延迟",
+    "en-US": "Listening · Transcription is catching up",
+  },
+  "voice.capture.pending": {
+    "zh-CN": "正在识别 · 剩余 {count} 段",
+    "en-US": "Transcribing · {count} segments remaining",
+  },
   "voice.mode.title": { "zh-CN": "语音输入方式", "en-US": "Voice input options" },
   "voice.mode.dictation": { "zh-CN": "语音输入", "en-US": "Dictation" },
   "voice.mode.dictation.description": {
-    "zh-CN": "点击麦克风说话，再次点击结束；文字进入草稿，检查后发送。",
+    "zh-CN": "点击开始，边说边显示文字；停顿不关麦，再次点击结束，检查后发送。",
     "en-US":
-      "Click the microphone to speak and again to finish. Review the text in your draft before sending.",
+      "Click to begin and see text as you speak. Pauses keep the microphone on. Click again to finish, review, then send.",
   },
   "voice.setup.title": { "zh-CN": "准备语音输入", "en-US": "Set up voice input" },
   "voice.setup.description": {
@@ -25,15 +39,6 @@ export const voiceMessages = defineMessages({
     "en-US": "Other models and advanced settings",
   },
   "voice.advanced": { "zh-CN": "高级：全局按住说话", "en-US": "Advanced: global hold to talk" },
-  "voice.capture.endingSoon": {
-    "zh-CN": "即将自动结束并转写到草稿",
-    "en-US": "Finishing soon; text will go to your draft",
-  },
-  "voice.capture.finishing": { "zh-CN": "即将转写", "en-US": "Finishing soon" },
-  "voice.capture.limitReached": {
-    "zh-CN": "录音已到时，正在转写到草稿。",
-    "en-US": "Recording limit reached. Transcribing to your draft.",
-  },
   "voice.continuous.title": { "zh-CN": "连续语音输入", "en-US": "Continuous voice input" },
   "voice.continuous.edit": { "zh-CN": "编辑待发送补充", "en-US": "Edit unsent supplement" },
   "voice.continuous.send": { "zh-CN": "发送", "en-US": "Send" },
@@ -51,15 +56,11 @@ export const voiceMessages = defineMessages({
   },
   "voice.continuous.currentSession": { "zh-CN": "当前会话", "en-US": "Current conversation" },
   "voice.continuous.target": { "zh-CN": "发送到：{title}", "en-US": "Send to: {title}" },
-  "voice.continuous.longPhrase": {
-    "zh-CN": "这句话较长，请稍作停顿，等待识别后继续。",
-    "en-US": "This phrase is getting long. Pause briefly to let it transcribe before continuing.",
-  },
   "voice.continuous.consent": {
     "zh-CN":
-      "持续使用麦克风，在本机识别。停顿后，AI 空闲时自动发送；忙碌时保留为待发送补充，由你决定。请避免录入旁人或不想发送的声音。",
+      "持续使用麦克风，在本机识别。短停顿只用于识别，较明显的停顿后，AI 空闲时合并发送；忙碌时保留为待发送补充。请避免录入旁人或不想发送的声音。",
     "en-US":
-      "Keep the microphone on for local transcription. After a pause, text sends automatically while AI is idle; while busy, it stays as an unsent supplement. Avoid capturing other people or unwanted audio.",
+      "Keep the microphone on for local transcription. Short pauses only transcribe; a longer pause sends the combined text while AI is idle. While busy, text stays unsent. Avoid capturing other people or unwanted audio.",
   },
   "voice.continuous.sharing": {
     "zh-CN":
@@ -158,9 +159,9 @@ export const voiceMessages = defineMessages({
       "Voice processing reached its limit. Listening paused; completed text stays in the inbox. Review it before starting again.",
   },
   "voice.error.VOICE_SENTENCE_LIMIT": {
-    "zh-CN": "一句话超过 25 秒，监听已暂停，未定稿录音未发送。请分成较短句子后重新开启。",
+    "zh-CN": "音频分段异常，收音已停止。已识别文字保留在原会话。",
     "en-US":
-      "A phrase exceeded 25 seconds. Listening paused and unfinished audio was not sent. Start again with shorter phrases.",
+      "Audio segmentation failed and capture stopped. Recognized text stays in the original conversation.",
   },
   "voice.error.VOICE_CAPTURE_LOST": {
     "zh-CN": "采集或窗口状态已变化，监听已停止，麦克风已释放。请明确重新开启。",
@@ -183,17 +184,18 @@ export const voiceMessages = defineMessages({
   },
   "voice.title": { "zh-CN": "语音输入", "en-US": "Voice input" },
   "voice.description": {
-    "zh-CN": "在输入栏点击麦克风，再次点击结束录音。识别结果进入可编辑草稿，由你确认发送。",
+    "zh-CN": "点击麦克风开始，边说边显示文字，再次点击结束。可以随时停顿思考，检查草稿后再发送。",
     "en-US":
-      "Click the microphone in the composer, then click again to finish. Review the transcript in your draft before sending.",
+      "Click the microphone to begin and see text as you speak. Pause to think whenever you need. Click again to finish, then review your draft and send.",
   },
   "voice.provider": { "zh-CN": "转写方式", "en-US": "Transcription" },
   "voice.local": { "zh-CN": "内置离线模型", "en-US": "On-device model" },
   "voice.whisper-local": { "zh-CN": "本机 Whisper 服务", "en-US": "Local Whisper server" },
   "voice.privacy": {
-    "zh-CN": "这两种方式都在本机转写。发送草稿后，文字会交给当前会话模型处理。",
+    "zh-CN":
+      "这两种方式都在本机转写。待识别音频临时缓存在本机，识别后删除，取消时清理。发送草稿后，文字会交给当前会话模型处理。",
     "en-US":
-      "Both options transcribe on this computer. Sending your draft passes its text to the current session model.",
+      "Both options transcribe on this computer. Pending audio is cached locally and deleted after recognition or cancellation. Sending your draft passes its text to the current session model.",
   },
   "voice.model": { "zh-CN": "离线模型", "en-US": "Speech model" },
   "voice.language": { "zh-CN": "识别语言", "en-US": "Language" },
@@ -243,8 +245,9 @@ export const voiceMessages = defineMessages({
   "voice.state.error": { "zh-CN": "下载失败", "en-US": "Download failed" },
   "voice.test": { "zh-CN": "录音测试", "en-US": "Try transcription" },
   "voice.test.description": {
-    "zh-CN": "先保存设置，再录制一段语音。单次最多 30 秒；测试文字仅显示在这里。",
-    "en-US": "Save your settings, then record up to 30 seconds. Test transcripts appear only here.",
+    "zh-CN": "先保存设置，再点击开始说话；再次点击结束。测试文字会逐段显示在这里。",
+    "en-US":
+      "Save your settings, then click to start speaking and again to finish. Text appears here as it is recognized.",
   },
   "voice.transcript": { "zh-CN": "转写结果", "en-US": "Transcript" },
   "voice.desktop.enable": { "zh-CN": "全局按住说话", "en-US": "Global hold to talk" },
@@ -272,8 +275,8 @@ export const voiceMessages = defineMessages({
     "en-US": "Preparing microphone; keep holding",
   },
   "voice.desktop.recording": {
-    "zh-CN": "正在录音，松开后转写并提交",
-    "en-US": "Recording; release to transcribe and submit",
+    "zh-CN": "正在收音并识别，松开后完成尾句并提交",
+    "en-US": "Listening and transcribing; release to finish and submit",
   },
   "voice.desktop.encoding": { "zh-CN": "正在处理录音", "en-US": "Processing recording" },
   "voice.desktop.transcribing": {
@@ -296,8 +299,12 @@ export const voiceMessages = defineMessages({
   "voice.empty": { "zh-CN": "没有识别到语音文字", "en-US": "No speech was transcribed" },
   "voice.capture.idle": { "zh-CN": "开始语音输入", "en-US": "Start voice input" },
   "voice.capture.preparing": { "zh-CN": "正在准备麦克风", "en-US": "Preparing microphone" },
-  "voice.capture.recording": { "zh-CN": "结束并转写", "en-US": "Finish and transcribe" },
-  "voice.capture.transcribing": { "zh-CN": "正在转写…", "en-US": "Transcribing…" },
+  "voice.capture.recording": { "zh-CN": "结束收音", "en-US": "Finish recording" },
+  "voice.capture.listening": { "zh-CN": "正在收音", "en-US": "Recording" },
+  "voice.capture.transcribing": {
+    "zh-CN": "正在完成剩余识别…",
+    "en-US": "Finishing transcription…",
+  },
   "voice.capture.cancel": { "zh-CN": "取消语音输入", "en-US": "Cancel voice input" },
   "voice.error.VOICE_SETTINGS": {
     "zh-CN": "语音设置无效，请检查转写方式和语言。",

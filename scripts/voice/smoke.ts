@@ -38,6 +38,9 @@ const { DesktopVoiceController }: typeof import("../../src/main/voice/desktopVoi
   "main/voice/desktopVoice.js",
 );
 const { VOICE_IPC }: typeof import("../../src/shared/voice") = load("shared/voice.js");
+const { DICTATION_IPC }: typeof import("../../src/shared/dictation") = load("shared/dictation.js");
+const { DictationController }: typeof import("../../src/main/voice/dictation") =
+  load("main/voice/dictation.js");
 const { ContinuousVoiceController }: typeof import("../../src/main/voice/continuousVoice") = load(
   "main/voice/continuousVoice.js",
 );
@@ -153,7 +156,18 @@ void app
     let desktopValid = true;
     const desktopPrompts: { sessionId: string; text: string }[] = [];
     const desktop = new DesktopVoiceController({
-      service: getVoiceHost().service,
+      dictation: (changed) =>
+        new DictationController({
+          service: getVoiceHost().service,
+          vad: new VoiceVadRuntime(() =>
+            utilityProcess.fork(path.join(root, "dist/main/voice/vadWorker.js"), [], {
+              stdio: "ignore",
+            }),
+          ),
+          model: () => ensureVoiceVadModel(root),
+          audio: () => getVoiceHost().audio.create(),
+          changed: (_owner, update) => changed(update),
+        }),
       owner: () => win.webContents.id,
       binding: () => ({
         sessionId: "original-desktop",
@@ -174,9 +188,21 @@ void app
       changed: (snapshot) => win.webContents.send(VOICE_IPC.desktopChanged, snapshot),
     });
     desktop.availability("Control+Shift+Space", "ready");
+    const dictation = new DictationController({
+      service: getVoiceHost().service,
+      vad: new VoiceVadRuntime(() =>
+        utilityProcess.fork(path.join(root, "dist/main/voice/vadWorker.js"), [], {
+          stdio: "ignore",
+        }),
+      ),
+      model: () => ensureVoiceVadModel(root),
+      audio: () => getVoiceHost().audio.create(),
+      changed: (_owner, update) => win.webContents.send(DICTATION_IPC.changed, update),
+    });
     registerVoiceIpc(
       () => win,
       () => desktop,
+      () => dictation,
     );
     installVoicePermissions(win);
     let continuousBusy = false;
@@ -187,9 +213,11 @@ void app
     );
     const continuous = new ContinuousVoiceController({
       service: getVoiceHost().service,
+      audio: () => getVoiceHost().audio.create(),
       vad: {
         start: (model, signal) => vad.start(model, signal),
         stop: () => vad.stop(),
+        flush: () => vad.flush(),
         accept: (samples) => {
           continuousBatches++;
           return vad.accept(samples);
@@ -213,15 +241,6 @@ void app
         continuousBusy = false;
       },
       changed: (snapshot) => {
-        if (snapshot.ended)
-          console.log(
-            "Continuous stopped",
-            snapshot.ended.reason,
-            "batches",
-            continuousBatches,
-            "items",
-            snapshot.items.length,
-          );
         win.webContents.send(CONTINUOUS_VOICE_IPC.changed, snapshot);
       },
     });
@@ -239,6 +258,8 @@ void app
     ipcMain.handle("pidesk:browser:setOverlaySuppressed", () => ({ ok: true, data: undefined }));
     try {
       const renderer = async (method: string) => {
+        win.focus();
+        win.webContents.focus();
         const result = await win.webContents.executeJavaScript(
           `VoiceProbe.${method}().then(() => ({ok:true}), error => ({ok:false, message:String(error), stack:error?.stack}))`,
         );
@@ -253,13 +274,20 @@ void app
       assert.equal(uploads, 1);
       assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
       console.log("Checking composer recording and cancellation");
+      await win.webContents.executeJavaScript(
+        `VoiceProbe.setContinuousSpeech(${JSON.stringify((await readFile(path.join(process.env.PIDESK_VOICE_SEGMENTS, "continuous.wav"))).toString("base64"))})`,
+      );
       await renderer("transcriptEditing");
       results.push(
         "Transcript editing: delayed and successive save acknowledgements, reverting before acknowledgement and focused unmount preserve the latest local text: PASS",
       );
       await renderer("composer");
+      await renderer("draftEditing");
       results.push(
-        "Synthetic microphone: actual Opus WebM -> mono PCM16 WAV 16 kHz; production preload/IPC/permission gate; multipart local STT; draft ownership; cancellation/Escape; real 30-second automatic finish with advance warning and exactly one draft: PASS",
+        "Real editable composer: incremental voice preserves caret/focus and keyboard edits; one undo removes owned insertions while retaining modified voice text: PASS",
+      );
+      results.push(
+        "Synthetic microphone: PCM worklet, bundled VAD and multipart local STT; live draft increments; manual finish and tail flush; pauses beyond 30 seconds; cancellation/Escape and original draft isolation: PASS",
       );
       await renderer("settings");
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -272,23 +300,32 @@ void app
         "First-use model preparation: real missing-model entry, explicit download action, progress/completion UI with mocked download snapshots, no microphone permission or automatic recording: PASS (no model downloaded)",
       );
       console.log("Checking bound desktop voice capture using synthetic gesture edges");
+      await win.webContents.executeJavaScript(
+        `VoiceProbe.setContinuousSpeech(${JSON.stringify((await readFile(path.join(process.env.PIDESK_VOICE_SEGMENTS, "short.wav"))).toString("base64"))})`,
+      );
       await renderer("desktopStart");
       desktop.press(1);
       await renderer("desktopRecording");
-      await new Promise((resolve) => setTimeout(resolve, 450));
+      await new Promise((resolve) => setTimeout(resolve, 31_500));
+      assert.equal(desktop.snapshot().clip?.phase, "recording");
+      assert.ok((desktop.snapshot().clip?.transcript?.length ?? 0) > "本机转写 hello".length);
+      assert.equal(desktopPrompts.length, 0);
       desktop.released(1);
       await renderer("desktopIdle");
-      assert.deepEqual(desktopPrompts, [{ sessionId: "original-desktop", text: "本机转写 hello" }]);
+      assert.equal(desktopPrompts.length, 1);
+      assert.equal(desktopPrompts[0].sessionId, "original-desktop");
+      assert.ok(desktopPrompts[0].text.includes("本机转写 hello"));
       desktopValid = false;
       desktop.press(2);
       await renderer("desktopRecording");
-      await new Promise((resolve) => setTimeout(resolve, 450));
+      await new Promise((resolve) => setTimeout(resolve, 1400));
       desktop.released(2);
       await renderer("desktopIdle");
       assert.equal(desktopPrompts.length, 1);
-      assert.deepEqual(await win.webContents.executeJavaScript("VoiceProbe.desktopDrafts"), [
-        { sessionId: "original-desktop", text: "本机转写 hello" },
-      ]);
+      const heldDrafts = await win.webContents.executeJavaScript("VoiceProbe.desktopDrafts");
+      assert.equal(heldDrafts.length, 1);
+      assert.equal(heldDrafts[0].sessionId, "original-desktop");
+      assert.ok(heldDrafts[0].text.includes("本机转写 hello"));
       desktop.press(3);
       desktop.released(3);
       await renderer("desktopIdle");
@@ -300,7 +337,7 @@ void app
       assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
       await renderer("desktopStop");
       results.push(
-        "Bound desktop voice: synthetic edges -> real microphone/Opus/WAV -> production desktop IPC/local STT -> exactly one original-session submission; revoked binding -> original draft; early release and disconnect cancel: PASS (physical keys and model execution are separate checks)",
+        "Bound desktop voice: synthetic gesture held beyond 30 seconds -> shared PCM/VAD/segmented STT -> one original-session submission after release and tail drain; revoked binding -> original draft; early release/disconnect cancel: PASS (physical keys and model execution are separate checks)",
       );
       console.log("Checking continuous AudioWorklet capture, real VAD, bounded STT and inbox");
       const speech = await readFile(path.join(process.env.PIDESK_VOICE_SEGMENTS, "continuous.wav"));

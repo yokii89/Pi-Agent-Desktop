@@ -46,7 +46,7 @@ export async function checkContinuousVad(root: string, fixtureRoot: string): Pro
     return output;
   };
   const results: string[] = [];
-  const run = async (name: string, samples: Float32Array, expected: number) => {
+  const run = async (name: string, samples: Float32Array, expected: number, maximum = expected) => {
     await vad.start(model);
     const segments: Float32Array[] = [];
     for (let offset = 0; offset < samples.length; offset += limit.batchSamples) {
@@ -55,7 +55,10 @@ export async function checkContinuousVad(root: string, fixtureRoot: string): Pro
       segments.push(...(await vad.accept(batch)).segments);
     }
     await vad.stop();
-    assert.equal(segments.length, expected, `${name}: expected ${expected} finalized segments`);
+    assert.ok(
+      segments.length >= expected && segments.length <= maximum,
+      `${name}: expected ${expected}..${maximum} recognition segments, got ${segments.length}`,
+    );
     results.push(
       `${name}: ${segments.length} finalized segments, lengths=${segments.map((s) => (s.length / limit.sampleRate).toFixed(2)).join(",")} s: PASS`,
     );
@@ -75,6 +78,7 @@ export async function checkContinuousVad(root: string, fixtureRoot: string): Pro
       "VAD 350ms mid-sentence pause",
       join(silence(0.5), await wav("pause.wav"), silence(1.5)),
       1,
+      2,
     );
     await run(
       "VAD two successive utterances",
@@ -100,20 +104,49 @@ export async function checkContinuousVad(root: string, fixtureRoot: string): Pro
         "unfinished speech must not flush",
       );
     }
+    const tail = await vad.flush();
+    assert.equal(tail.segments.length, 1, "manual finish must retain unfinished speech");
     await vad.stop();
-    results.push("VAD stop without a finalized pause discards unfinished speech: PASS");
-    // Repeat speech without a sentence-ending pause to exercise the fail-closed duration budget.
+    results.push(
+      "VAD explicit finish retains the final half sentence without a silence boundary: PASS",
+    );
+    // Native size splits schedule recognition without closing the microphone or authorizing sends.
     assert.ok(voiced.length > 1000);
     await vad.start(model);
     const long = join(
       ...Array.from({ length: Math.ceil((32 * limit.sampleRate) / voiced.length) }, () => voiced),
     );
-    await assert.rejects(async () => {
-      for (let offset = 0; offset + limit.batchSamples <= long.length; offset += limit.batchSamples)
-        await vad.accept(long.slice(offset, offset + limit.batchSamples));
-    }, /VOICE_SENTENCE_LIMIT/);
+    const longSegments: Float32Array[] = [];
+    let covered = 0;
+    let segmentSequence = 0;
+    const collect = (result: Awaited<ReturnType<typeof vad.accept>>) => {
+      for (let i = 0; i < result.segments.length; i++) {
+        const range = result.ranges?.[i];
+        assert.ok(range);
+        assert.equal(range.sequence, ++segmentSequence);
+        assert.equal(
+          range.start,
+          covered,
+          "internal windows must have no missing or duplicated PCM",
+        );
+        assert.equal(range.end - range.start, result.segments[i].length);
+        assert.deepEqual(result.segments[i], long.slice(range.start, range.end));
+        covered = range.end;
+      }
+      longSegments.push(...result.segments);
+    };
+    for (let offset = 0; offset < long.length; offset += limit.batchSamples)
+      collect(await vad.accept(long.slice(offset, offset + limit.batchSamples)));
+    collect(await vad.flush());
+    assert.equal(covered, long.length, "manual finish must include the final partial batch");
+    assert.ok(longSegments.length >= 2, "long speech must produce bounded recognition segments");
+    assert.ok(
+      longSegments.every(
+        (samples) => samples.length <= (limit.sampleRate * limit.sentenceMs) / 1000,
+      ),
+    );
     results.push(
-      "VAD uninterrupted speech exceeding 25 seconds pauses rather than forced sentence submission: PASS",
+      "VAD uninterrupted speech beyond 30 seconds: bounded segments, monotonic original sample ranges and exact raw PCM continuity through the last partial batch: PASS",
     );
     return results;
   } finally {

@@ -8,7 +8,8 @@ import {
   CONTINUOUS_VOICE_LIMITS as LIMIT,
 } from "../../shared/continuousVoice";
 import { VOICE_LIMITS } from "../../shared/voice";
-import { encodeVoiceWav } from "../../shared/voiceWav";
+import type { VoiceAudioBuffer } from "./audioSpool";
+import { isVoicePcmBatch } from "./pcmValidation";
 import type { VoiceVadRuntime } from "./vadRuntime";
 import type { VoiceService } from "./voiceService";
 
@@ -23,9 +24,13 @@ export type ContinuousVoiceState =
       inputId: string;
       guideId: string;
     };
-interface Sentence {
-  samples: Float32Array;
+interface Expression {
   context: ContinuousVoiceState;
+  text: string;
+}
+interface Sentence {
+  audio?: string;
+  expression: Expression;
 }
 interface Listening {
   id: string;
@@ -38,9 +43,14 @@ interface Listening {
   tail: Promise<void>;
   queue: Sentence[];
   processing: boolean;
+  work?: Promise<void>;
+  closing?: boolean;
+  flushing?: boolean;
   displayedContext: ContinuousVoiceContext;
-  speechSamples: number;
-  utterance?: ContinuousVoiceState;
+  silenceSamples: number;
+  utterance?: Expression;
+  expressions: Set<Expression>;
+  audio?: VoiceAudioBuffer;
   timer?: ReturnType<typeof setTimeout>;
 }
 interface Item {
@@ -49,8 +59,9 @@ interface Item {
 }
 interface Dependencies {
   service: Pick<VoiceService, "reserveContinuous" | "releaseContinuous" | "begin" | "transcribe">;
-  vad: Pick<VoiceVadRuntime, "start" | "accept" | "stop">;
+  vad: Pick<VoiceVadRuntime, "start" | "accept" | "flush" | "stop">;
   model: () => Promise<string>;
+  audio: () => Promise<VoiceAudioBuffer>;
   bind: (sessionId: string) => ContinuousVoiceBinding;
   current: (binding: ContinuousVoiceBinding) => boolean;
   context: (binding: ContinuousVoiceBinding) => ContinuousVoiceState;
@@ -90,8 +101,10 @@ export class ContinuousVoiceController {
               phase: active.phase,
               context: this.deps.context(active.binding).kind,
               transcribing: active.processing,
-              pending: active.queue.length,
-              longPhrase: this.longPhrase(active),
+              pending: active.queue.filter((part) => part.audio).length,
+              finishing: active.closing,
+              transcript:
+                active.utterance?.text || [...active.expressions].find((entry) => entry.text)?.text,
             },
           }
         : {}),
@@ -127,12 +140,19 @@ export class ContinuousVoiceController {
         queue: [],
         processing: false,
         displayedContext: this.deps.context(binding).kind,
-        speechSamples: 0,
+        silenceSamples: 0,
+        expressions: new Set(),
       };
       this.active = active;
       this.ended = undefined;
       this.watch(active);
       this.emit();
+      const audio = await this.deps.audio();
+      if (!this.live(active)) {
+        await audio.dispose();
+        throw new Error("VOICE_CANCELLED");
+      }
+      active.audio = audio;
       const model = await this.deps.model();
       if (!this.live(active)) throw new Error("VOICE_CANCELLED");
       await this.deps.vad.start(model, active.abort.signal);
@@ -142,7 +162,7 @@ export class ContinuousVoiceController {
       this.emit();
       return this.snapshot();
     } catch (error) {
-      if (active && this.active === active) this.stop("VOICE_VAD");
+      if (active && this.active === active) this.stop(this.code(error));
       throw error;
     } finally {
       this.starting = undefined;
@@ -151,14 +171,18 @@ export class ContinuousVoiceController {
   /** Duplicated acknowledged batches never create a second segment. Gaps fail closed. */
   async batch(owner: number, request: ContinuousVoiceBatch): Promise<void> {
     const active = this.active;
-    if (!active || active.id !== request.id || active.owner !== owner || !this.live(active))
+    if (
+      !active ||
+      active.id !== request.id ||
+      active.owner !== owner ||
+      active.flushing ||
+      !this.live(active)
+    )
       throw new Error("VOICE_CANCELLED");
     if (
       !Number.isSafeInteger(request.sequence) ||
       request.sequence < 1 ||
-      !(request.samples instanceof Float32Array) ||
-      request.samples.length !== LIMIT.batchSamples ||
-      request.samples.some((value) => !Number.isFinite(value) || Math.abs(value) > 1)
+      !isVoicePcmBatch(request.samples)
     ) {
       this.stop("VOICE_AUDIO");
       throw new Error("VOICE_AUDIO");
@@ -175,38 +199,38 @@ export class ContinuousVoiceController {
       if (!this.live(active)) return;
       const result = await this.deps.vad.accept(request.samples);
       if (!this.live(active)) return;
-      if (result.speech && !active.utterance) active.utterance = this.deps.context(active.binding);
+      if ((result.speech || result.segments.length) && !active.utterance) {
+        active.utterance = { context: this.deps.context(active.binding), text: "" };
+        active.expressions.add(active.utterance);
+      }
       const before = active.phase;
-      const wasLong = this.longPhrase(active);
       active.phase = result.speech ? "speaking" : "listening";
-      active.speechSamples = result.speech ? active.speechSamples + request.samples.length : 0;
+      active.silenceSamples = result.speech ? 0 : active.silenceSamples + request.samples.length;
       for (const samples of result.segments) {
-        if (active.queue.length >= LIMIT.waitingSegments || !this.room()) {
-          this.stop("VOICE_BACKPRESSURE");
-          return;
-        }
-        if (
-          samples.length < LIMIT.sampleRate * LIMIT.minSpeechSeconds ||
-          samples.length > (LIMIT.sampleRate * LIMIT.sentenceMs) / 1000
-        ) {
+        if (!samples.length || samples.length > (LIMIT.sampleRate * LIMIT.sentenceMs) / 1000) {
           this.stop("VOICE_SENTENCE_LIMIT");
           return;
         }
-        active.queue.push({
-          samples,
-          context: active.utterance ?? this.deps.context(active.binding),
-        });
+        if (!active.audio || !active.utterance) throw new Error("VOICE_AUDIO");
+        const audio = await active.audio.write(samples);
+        if (!this.live(active)) return;
+        active.queue.push({ audio, expression: active.utterance });
+      }
+      // A short pause or native size split only schedules recognition. A longer pause closes input.
+      if (
+        active.utterance &&
+        active.silenceSamples >= LIMIT.sampleRate * LIMIT.utteranceSilenceSeconds
+      ) {
+        active.queue.push({ expression: active.utterance });
         active.utterance = undefined;
-        active.speechSamples = 0;
       }
       if (
         before !== active.phase ||
-        wasLong !== this.longPhrase(active) ||
         result.segments.length ||
         active.displayedContext !== this.deps.context(active.binding).kind
       )
         this.emit();
-      void this.pump(active);
+      if (active.queue.length) void this.pump(active);
     });
     active.tail = done.catch(() => {});
     try {
@@ -221,6 +245,50 @@ export class ContinuousVoiceController {
   stopFor(owner: number, id: string, reason?: string): void {
     if (this.active?.owner === owner && this.active.id === id) this.stop(reason);
   }
+  closeFor(owner: number, id: string): void {
+    if (this.active?.owner === owner && this.active.id === id) this.close();
+  }
+  close(): void {
+    const active = this.active;
+    if (!active || active.closing) return;
+    if (active.phase === "preparing") {
+      this.stop();
+      return;
+    }
+    active.closing = true;
+    this.emit();
+  }
+  async finishFor(owner: number, id: string): Promise<void> {
+    const active = this.active;
+    if (!active || active.owner !== owner || active.id !== id || !active.closing || active.flushing)
+      return;
+    active.flushing = true;
+    clearTimeout(active.timer);
+    try {
+      await active.tail;
+      if (!this.live(active)) return;
+      const result = await this.deps.vad.flush();
+      if (!this.live(active) || !active.audio) return;
+      if (result.segments.length && !active.utterance) {
+        active.utterance = { context: this.deps.context(active.binding), text: "" };
+        active.expressions.add(active.utterance);
+      }
+      for (const samples of result.segments) {
+        const audio = await active.audio.write(samples);
+        if (!this.live(active)) return;
+        if (active.utterance) active.queue.push({ audio, expression: active.utterance });
+      }
+      if (active.utterance) {
+        active.queue.push({ expression: active.utterance });
+        active.utterance = undefined;
+      }
+      while (this.live(active) && (active.queue.length || active.work)) await this.pump(active);
+      if (this.live(active)) this.stop();
+    } catch (error) {
+      if (this.active === active) this.stop(this.code(error));
+      throw error;
+    }
+  }
   stop(reason = "stopped"): void {
     this.startEpoch++;
     this.actionEpoch++;
@@ -229,15 +297,37 @@ export class ContinuousVoiceController {
     this.active = undefined;
     clearTimeout(active.timer);
     active.abort.abort();
+    for (const expression of active.expressions) {
+      if (!expression.text) continue;
+      this.room();
+      this.items.push({
+        binding: active.binding,
+        snapshot: {
+          id: randomUUID(),
+          sessionId: active.binding.sessionId,
+          text: expression.text,
+          destination: "waiting",
+        },
+      });
+    }
+    active.expressions.clear();
     active.queue.length = 0;
     this.ended = { sessionId: active.binding.sessionId, reason };
     // Revocation is synchronous; resource retirement must complete before another listener starts.
     this.retiring = Promise.all([
       this.deps.service.releaseContinuous(active.owner, active.id),
       this.deps.vad.stop(),
-    ]).then(() => undefined);
+      active.tail,
+      active.work,
+    ])
+      .then(() => undefined)
+      .finally(() => active.audio?.dispose());
     void this.retiring.catch(() => {});
     this.emit();
+  }
+  dispose(): Promise<void> {
+    this.stop();
+    return this.retiring;
   }
   /** Session/OS lifecycle callers never resume a previous listener, even after switching back. */
   reconcile(reason = "VOICE_IDENTITY"): void {
@@ -278,7 +368,9 @@ export class ContinuousVoiceController {
     const value = item.snapshot;
     if (
       text !== undefined &&
-      (typeof text !== "string" || text.length > VOICE_LIMITS.textCharacters)
+      (typeof text !== "string" ||
+        text.length >
+          Math.max(VOICE_LIMITS.textCharacters, value.text.length + VOICE_LIMITS.textCharacters))
     )
       throw new Error("VOICE_RESPONSE");
     if (action === "discard") {
@@ -341,14 +433,22 @@ export class ContinuousVoiceController {
     const complete = this.items.findIndex((item) =>
       ["sent", "feedback", "saved"].includes(item.snapshot.destination),
     );
-    if (complete < 0) return false;
+    if (complete < 0) return true;
     this.items.splice(complete, 1);
     return true;
   }
   private sending(): boolean {
     return !!this.delivery || this.items.some((item) => item.snapshot.destination === "sending");
   }
-  private async pump(active: Listening): Promise<void> {
+  private pump(active: Listening): Promise<void> {
+    if (active.work) return active.work;
+    active.work = this.process(active).finally(() => {
+      active.work = undefined;
+      if (this.live(active) && active.queue.length) void this.pump(active);
+    });
+    return active.work;
+  }
+  private async process(active: Listening): Promise<void> {
     if (active.processing || !active.queue.length || !this.live(active)) return;
     active.processing = true;
     this.emit();
@@ -357,17 +457,24 @@ export class ContinuousVoiceController {
         const sentence = active.queue.shift();
         if (!sentence) break;
         this.emit();
-        const { id } = this.deps.service.begin(active.owner, active.id);
-        const text = (
-          await this.deps.service.transcribe(
-            active.owner,
-            id,
-            encodeVoiceWav(sentence.samples, LIMIT.sampleRate),
-          )
-        ).trim();
+        if (sentence.audio && active.audio) {
+          try {
+            const audio = await active.audio.read(sentence.audio);
+            if (!this.live(active)) return;
+            const { id } = this.deps.service.begin(active.owner, active.id);
+            const part = (await this.deps.service.transcribe(active.owner, id, audio)).trim();
+            if (!this.live(active)) return;
+            if (part.length > VOICE_LIMITS.textCharacters) throw new Error("VOICE_RESPONSE");
+            if (part) sentence.expression.text += `${sentence.expression.text ? " " : ""}${part}`;
+          } finally {
+            await active.audio.remove(sentence.audio);
+          }
+          continue;
+        }
+        const text = sentence.expression.text;
         if (!this.live(active)) return;
+        active.expressions.delete(sentence.expression);
         if (!text) continue;
-        if (text.length > VOICE_LIMITS.textCharacters) throw new Error("VOICE_RESPONSE");
         if (!this.room()) throw new Error("VOICE_BACKPRESSURE");
         const item: Item = {
           binding: active.binding,
@@ -381,13 +488,13 @@ export class ContinuousVoiceController {
         this.items.push(item);
         const current = this.deps.context(active.binding);
         const guide =
-          sentence.context.kind === "guide" &&
+          sentence.expression.context.kind === "guide" &&
           current.kind === "guide" &&
-          sentence.context.guideId === current.guideId &&
-          sentence.context.inputId === current.inputId;
-        const idle = sentence.context.kind === "idle" && current.kind === "idle";
+          sentence.expression.context.guideId === current.guideId &&
+          sentence.expression.context.inputId === current.inputId;
+        const idle = sentence.expression.context.kind === "idle" && current.kind === "idle";
         this.emit();
-        if (this.sending() || (!guide && !idle)) continue;
+        if (active.closing || this.sending() || (!guide && !idle)) continue;
         this.delivery = active.binding;
         item.snapshot.destination = "sending";
         this.emit();
@@ -413,17 +520,14 @@ export class ContinuousVoiceController {
     }
   }
   private watch(active: Listening): void {
-    clearTimeout(active.timer);
+    if (active.timer) {
+      active.timer.refresh();
+      return;
+    }
     active.timer = setTimeout(() => {
       if (this.active === active) this.stop("VOICE_CAPTURE_LOST");
     }, LIMIT.captureTimeoutMs);
     active.timer.unref?.();
-  }
-  private longPhrase(active: Listening): boolean {
-    return (
-      active.speechSamples >=
-      (LIMIT.sampleRate * (LIMIT.sentenceMs - LIMIT.sentenceWarningMs)) / 1000
-    );
   }
   private code(error: unknown): string {
     return error instanceof Error && /^VOICE_[A-Z_]+$/.test(error.message)
