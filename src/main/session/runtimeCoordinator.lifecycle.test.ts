@@ -30,9 +30,11 @@ import {
   listLiveSessionSnapshots,
   listRuntimeSnapshots,
   markRuntimeActivity,
+  markRuntimeExit,
+  noteRuntimeTouched,
   noteSessionSpawned,
+  noteWatchedSession,
   onRuntimeActivity,
-  reclaimSpeculativeSessions,
   waitRuntimeReady,
   withActivationLock,
 } from "./runtimeCoordinator";
@@ -48,13 +50,14 @@ beforeEach(() => {
     async (req: {
       sessionId: string;
       cwd?: string;
-      reason?: "send" | "view-action" | "speculative-prefetch";
+      sessionFile?: string;
+      reason?: "send" | "view-action";
     }) => {
       fake.alive.add(req.sessionId);
       noteSessionSpawned({
         sessionId: req.sessionId,
         cwd: req.cwd ?? "project",
-        sessionFile: null,
+        sessionFile: req.sessionFile ?? null,
         reason: req.reason,
       });
       return req.sessionId;
@@ -65,38 +68,46 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("runtime lifecycle", () => {
-  it("完整存活清单包含隐藏预热，但不将其泄漏到常规会话对账", () => {
+  it("reading empty snapshots, viewing and dwelling never creates a Runtime", () => {
+    noteWatchedSession("cold-history");
+    noteRuntimeTouched("cold-history");
+    expect(listRuntimeSnapshots()).toEqual([]);
+    vi.advanceTimersByTime(60_000);
+    expect(listLiveSessionSnapshots()).toEqual([]);
+    expect(fake.start).not.toHaveBeenCalled();
+    expect(fake.probe).not.toHaveBeenCalled();
+  });
+  it("存活清单只读内存，浏览和心跳不会启动 Runtime", () => {
     for (const [sessionId, reason] of [
       ["normal", "manual"],
-      ["prewarm", "new-chat-prefetch"],
+      ["second", "send"],
       ["ended", "manual"],
     ] as const) {
       noteSessionSpawned({ sessionId, reason, cwd: "project", sessionFile: null });
     }
     fake.alive.add("normal");
-    fake.alive.add("prewarm");
+    fake.alive.add("second");
     const initial = listLiveSessionSnapshots();
-    expect(initial.map((row) => row.sessionId)).toEqual(["normal", "prewarm"]);
+    expect(initial.map((row) => row.sessionId)).toEqual(["normal", "second"]);
     expect(initial.every((row) => row.pid === 1234)).toBe(true);
-    expect(listRuntimeSnapshots().some((row) => row.sessionId === "prewarm")).toBe(false);
+    expect(listRuntimeSnapshots().some((row) => row.sessionId === "second")).toBe(true);
 
     vi.advanceTimersByTime(60_000);
     expect(listLiveSessionSnapshots()).toEqual(initial);
     expect(fake.probe).not.toHaveBeenCalled();
     expect(fake.start).not.toHaveBeenCalled();
     fake.alive.delete("normal");
-    expect(listLiveSessionSnapshots().map((row) => row.sessionId)).toEqual(["prewarm"]);
+    expect(listLiveSessionSnapshots().map((row) => row.sessionId)).toEqual(["second"]);
   });
   it("reuses the same id without restarting, preserves actual cwd and ownership", async () => {
-    await ensureSessionReady({ sessionId: "a", cwd: "project", reason: "speculative-prefetch" });
+    await ensureSessionReady({ sessionId: "a", cwd: "project", reason: "send" });
     await ensureSessionReady({ sessionId: "a", reason: "view-action" });
     expect(fake.start).toHaveBeenCalledTimes(1);
     expect(listRuntimeSnapshots()[0]).toMatchObject({
       cwd: "project",
-      createdBy: "view-action",
+      createdBy: "send",
       staleExtension: false,
     });
-    expect(reclaimSpeculativeSessions()).toEqual([]);
     expect(fake.dispose).not.toHaveBeenCalled();
   });
 
@@ -117,6 +128,58 @@ describe("runtime lifecycle", () => {
     resolve({ isStreaming: true });
     await Promise.all([first, second]);
     expect(listRuntimeSnapshots()[0]?.state).toBe("busy");
+  });
+
+  it("reuses a live historical file under its authoritative id", async () => {
+    await ensureSessionReady({
+      sessionId: "a",
+      sessionFile: "saved.jsonl",
+      cwd: "A",
+      reason: "send",
+    });
+    expect(
+      await ensureSessionReady({ sessionId: "other", sessionFile: "saved.jsonl", reason: "send" }),
+    ).toEqual({ sessionId: "a", reused: true });
+    expect(fake.start).toHaveBeenCalledTimes(1);
+    expect(fake.probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles all startup waiters when the child exits", async () => {
+    let fail!: (error: Error) => void;
+    fake.probe.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const first = ensureSessionReady({ sessionId: "a", reason: "send" });
+    await vi.advanceTimersByTimeAsync(0);
+    const second = ensureSessionReady({ sessionId: "a", reason: "view-action" });
+    const checks = Promise.all([
+      expect(first).rejects.toMatchObject({ code: "runtime-ready-timeout" }),
+      expect(second).rejects.toMatchObject({ code: "runtime-ready-timeout" }),
+    ]);
+    fake.alive.delete("a");
+    markRuntimeExit("a");
+    fail(new Error("process exited"));
+    await vi.advanceTimersByTimeAsync(200);
+    await checks;
+    expect(fake.start).toHaveBeenCalledTimes(1);
+    expect(fake.alive.size).toBe(0);
+  });
+
+  it("failed explicit startup can retry without retaining its rejected Promise", async () => {
+    fake.start.mockRejectedValueOnce(new Error("spawn failed"));
+    await expect(ensureSessionReady({ sessionId: "a", reason: "send" })).rejects.toMatchObject({
+      code: "spawn-failed",
+    });
+    expect(getRuntimeState("a")).toBe("failed");
+    expect(await ensureSessionReady({ sessionId: "a", reason: "send" })).toEqual({
+      sessionId: "a",
+      reused: false,
+    });
+    expect(getRuntimeState("a")).toBe("idle");
+    expect(fake.start).toHaveBeenCalledTimes(2);
   });
 
   it("idle 只由会话级收口点发出：监听器收到 busy→idle，退订后不再回调", () => {

@@ -347,9 +347,10 @@ describe("desktop observation and demo authority", () => {
         "COMPUTER_STALE_OBSERVATION",
       );
       await expect(f.broker.run("s", f.token(), request)).rejects.toThrow(
-        "COMPUTER_STALE_OBSERVATION",
+        windows.length ? "COMPUTER_STALE_OBSERVATION" : "COMPUTER_AUTHORITY",
       );
-      expect(f.broker.snapshot("s")?.steps).toEqual([]);
+      if (windows.length) expect(f.broker.snapshot("s")?.steps).toEqual([]);
+      else expect(f.broker.snapshot("s")).toBeNull();
     }
   });
 

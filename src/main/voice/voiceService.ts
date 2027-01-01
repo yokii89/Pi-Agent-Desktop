@@ -32,12 +32,12 @@ interface VoiceServiceOptions {
 /** App-level transcription only. Results are editable text, never prompts or computer authority. */
 export class VoiceService {
   private active?: Capture;
+  private continuous?: { id: string; owner: number };
   private mutatingModels = false;
   private disposed = false;
   constructor(private readonly options: VoiceServiceOptions) {}
 
-  begin(owner: number): { id: string } {
-    if (this.disposed || this.active || this.mutatingModels) throw new Error("VOICE_BUSY");
+  private readySettings(): VoiceSettings {
     const settings = parseVoiceSettings(this.options.settings());
     if (!settings) throw new Error("VOICE_SETTINGS");
     if (
@@ -46,6 +46,41 @@ export class VoiceService {
         "ready"
     )
       throw new Error("VOICE_MODEL_MISSING");
+    return settings;
+  }
+
+  /** Reserve all three capture entrances while continuous audio and serial STT share this service. */
+  reserveContinuous(owner: number): { id: string } {
+    if (this.disposed || this.active || this.continuous || this.mutatingModels)
+      throw new Error("VOICE_BUSY");
+    this.readySettings();
+    const id = randomUUID();
+    this.continuous = { owner, id };
+    return { id };
+  }
+
+  async releaseContinuous(owner: number, id: string): Promise<void> {
+    if (this.continuous?.owner !== owner || this.continuous.id !== id) return;
+    const reservation = this.continuous;
+    try {
+      const capture = this.active;
+      if (capture?.owner === owner) await this.cancel(owner, capture.id);
+    } finally {
+      if (this.continuous === reservation) this.continuous = undefined;
+    }
+  }
+
+  begin(owner: number, continuousId?: string): { id: string } {
+    if (
+      this.disposed ||
+      this.active ||
+      this.mutatingModels ||
+      (this.continuous &&
+        (this.continuous.owner !== owner || this.continuous.id !== continuousId)) ||
+      (continuousId !== undefined && this.continuous?.id !== continuousId)
+    )
+      throw new Error("VOICE_BUSY");
+    const settings = this.readySettings();
     const id = randomUUID();
     this.active = {
       id,
@@ -61,7 +96,10 @@ export class VoiceService {
   }
 
   recordingFor(owner: number): boolean {
-    return this.active?.owner === owner && this.active.phase === "recording";
+    return (
+      this.continuous?.owner === owner ||
+      (this.active?.owner === owner && this.active.phase === "recording")
+    );
   }
 
   async transcribe(owner: number, id: string, audio: VoiceAudio): Promise<string> {
@@ -122,7 +160,8 @@ export class VoiceService {
   }
 
   async install(id: VoiceModelId) {
-    if (this.active || this.mutatingModels || this.disposed) throw new Error("VOICE_BUSY");
+    if (this.active || this.continuous || this.mutatingModels || this.disposed)
+      throw new Error("VOICE_BUSY");
     this.mutatingModels = true;
     try {
       await this.options.runtime.reset();
@@ -133,7 +172,8 @@ export class VoiceService {
   }
 
   async remove(id: VoiceModelId) {
-    if (this.active || this.mutatingModels || this.disposed) throw new Error("VOICE_BUSY");
+    if (this.active || this.continuous || this.mutatingModels || this.disposed)
+      throw new Error("VOICE_BUSY");
     this.mutatingModels = true;
     try {
       await this.options.runtime.reset();
@@ -145,6 +185,7 @@ export class VoiceService {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.continuous = undefined;
     if (this.active) await this.cancel(this.active.owner);
     await Promise.all([this.options.models.cancelDownload(), this.options.runtime.reset()]);
   }

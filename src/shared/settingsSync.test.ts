@@ -48,7 +48,6 @@ function fakeSettings(): PideskSettings {
     maxParallelSessions: 4,
     nativeFeatures: { ...DEFAULT_NATIVE_FEATURES },
     voice: { ...DEFAULT_VOICE_SETTINGS },
-    sessionPrefetchEnabled: false,
     sessionIdleReclaimMinutes: 60,
     welcomeRecentsEnabled: true,
     notification: {

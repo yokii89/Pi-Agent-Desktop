@@ -15,6 +15,7 @@ import { getSessionComputerWait, subscribeSessionActivity } from "../session/ses
 import { getSessionCwd } from "../session/sessionCwdRegistry";
 import { getSettings, subscribeNativeFeatureSettings } from "../settings/settings";
 import { areSessionAccessModesConfirmed } from "../view/viewHost";
+import { noteContinuousVoiceContext } from "../voice/continuousLifecycle";
 import { createDesktopVoiceHost } from "../voice/desktopVoiceHost";
 import { getMainWindow } from "../window/createMainWindow";
 import { setComputerTrayStatus } from "../window/tray";
@@ -186,6 +187,7 @@ export function getComputerHost() {
     },
     changed: (snapshot) => {
       voiceHost?.changed(snapshot);
+      noteContinuousVoiceContext(snapshot.sessionId);
       setComputerTrayStatus(
         snapshot.state === "armed" || snapshot.state === "active"
           ? { title: snapshot.title, stop: () => broker.stop(snapshot.sessionId) }

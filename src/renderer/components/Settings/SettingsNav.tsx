@@ -189,7 +189,7 @@ const NAV_GROUPS: NavGroup[] = [
         id: "liveSessions",
         labelKey: "settings.section.liveSessions",
         icon: <Cpu size={20} weight="regular" />,
-        keywords: ["存活", "会话", "进程", "空闲", "预热", "session", "process", "idle", "live"],
+        keywords: ["存活", "会话", "进程", "空闲", "session", "process", "idle", "live"],
       },
       {
         id: "scheduled",

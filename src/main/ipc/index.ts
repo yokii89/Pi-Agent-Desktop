@@ -17,7 +17,6 @@ import { registerProcIpc } from "../proc/processIpc";
 import { registerProjectIpc } from "../project/projectIpc";
 import { registerRemoteIpc } from "../remote/remoteIpc";
 import { registerSchedulerIpc } from "../scheduler/schedulerIpc";
-import { registerPrefetchIpc } from "../session/prefetchIpc";
 import { registerRuntimeIpc } from "../session/runtimeIpc";
 import { registerSessionIpc } from "../session/sessionIpc";
 import { registerSessionUiIpc } from "../session/sessionUiIpc";
@@ -27,6 +26,7 @@ import { registerUpdaterIpc } from "../updater/updaterIpc";
 import { registerUsageIpc } from "../usage/usageIpc";
 import { registerViewActivateIpc } from "../view/viewActivateIpc";
 import { registerViewIpc } from "../view/viewIpc";
+import { registerContinuousVoiceIpc } from "../voice/continuousVoiceIpc";
 import { registerVoiceIpc } from "../voice/voiceIpc";
 import { registerWallpaperIpc } from "../wallpaper/wallpaperIpc";
 import { registerInspectorFloatIpc } from "../window/inspectorFloatIpc";
@@ -47,11 +47,11 @@ export function registerIpc(): void {
     registerSessionUiIpc,
     registerProcIpc,
     registerRuntimeIpc,
-    registerPrefetchIpc,
     registerSchedulerIpc,
     registerTerminalIpc,
     registerUsageIpc,
     registerVoiceIpc,
+    registerContinuousVoiceIpc,
     registerComputerIpc,
     registerFsIpc,
     registerGitIpc,

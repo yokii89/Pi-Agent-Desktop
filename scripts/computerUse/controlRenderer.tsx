@@ -16,6 +16,7 @@ import {
   useUiStore,
 } from "./controlFixture";
 
+export { runContinuous } from "./continuousRenderer";
 export { runGuide } from "./guideRequestRenderer";
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 20));

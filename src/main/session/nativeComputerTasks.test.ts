@@ -6,10 +6,12 @@ import {
   subscribeComputerAccess,
 } from "../../runtime/computerAccess";
 import { setPlanBridge } from "../../runtime/native/plan/bridge";
+import { runCommand } from "../../runtime/sessionCommands";
 import { ComputerTaskService } from "../../runtime/taskServices/computer";
 import { SessionTaskScope } from "../../runtime/taskServices/scope";
 import { COMPUTER_GUIDE_REQUEST_LIMITS } from "../../shared/computer/guideRequest";
 import type { NativeServiceCall } from "../../shared/nativeServices";
+import { nativeServiceError } from "./nativeServiceError";
 
 function serviceWithReadAccess() {
   const service = new ComputerTaskService();
@@ -38,6 +40,107 @@ it("missing and non-local Runtime input cannot call the host desktop service", a
   }
   expect(f.call).not.toHaveBeenCalled();
 });
+it("a trusted Guide steer preserves only its original read turn and never grants a general busy-input exemption", async () => {
+  const scope = new SessionTaskScope();
+  const service = scope.get("computer", () => serviceWithReadAccess());
+  service.acceptInput({ id: "original", source: "local" });
+  await service.acceptSdkInput("rpc");
+  let finish!: (value: unknown) => void;
+  f.call.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const demo = service.run({
+    action: "demo",
+    callId: "live-call",
+    step: {
+      observationId: "observation",
+      description: "Wait",
+      annotations: [{ kind: "box", elementId: "element", label: "Click" }],
+    },
+  });
+  const deliver = vi.fn(async () => {
+    await service.acceptSdkInput("rpc");
+    return "queued";
+  });
+  for (const [inputId, callId, source] of [
+    ["old", "live-call", "local"],
+    ["original", "old", "local"],
+    ["original", "live-call", "remote"],
+    ["original", "live-call", "unknown"],
+  ] as const) {
+    await expect(
+      service.feedback(inputId, callId, { id: "voice", source }, deliver),
+    ).rejects.toThrow("VOICE_GUIDE_CHANGED");
+  }
+  expect(deliver).not.toHaveBeenCalled();
+  const session = {
+    isStreaming: true,
+    isCompacting: false,
+    pendingMessageCount: 0,
+    steer: deliver,
+  };
+  const command = {
+    op: "guideFeedback" as const,
+    message: "I need help",
+    inputId: "original",
+    callId: "live-call",
+    origin: { id: "voice", source: "local" as const },
+  };
+  await expect(
+    runCommand(session as unknown as AgentSession, command, vi.fn(), scope),
+  ).resolves.toEqual({ disposition: "queued" });
+  expect(deliver).toHaveBeenCalledWith("I need help", undefined, { source: "rpc" });
+  await expect(
+    service.run({
+      action: "act",
+      callId: "write",
+      step: {
+        observationId: "observation",
+        description: "No upgrade",
+        action: { kind: "click", elementId: "element" },
+      },
+    }),
+  ).rejects.toThrow("COMPUTER_PLAN");
+  finish({ value: { kind: "demo", injected: false } });
+  await demo;
+  await expect(
+    runCommand(session as unknown as AgentSession, command, vi.fn(), scope),
+  ).rejects.toThrow("VOICE_GUIDE_CHANGED");
+  await service.run({ action: "observe" });
+  await service.acceptSdkInput("extension");
+  await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
+  await scope.close();
+});
+it.each([{ isStreaming: false }, { isCompacting: true }, { pendingMessageCount: 1 }])(
+  "Guide feedback refuses non-waiting SDK state: %o",
+  async (change) => {
+    const scope = new SessionTaskScope();
+    const feedback = vi.spyOn(
+      scope.get("computer", () => serviceWithReadAccess()),
+      "feedback",
+    );
+    const session = { isStreaming: true, isCompacting: false, pendingMessageCount: 0, ...change };
+    await expect(
+      runCommand(
+        session as AgentSession,
+        {
+          op: "guideFeedback",
+          message: "feedback",
+          inputId: "local",
+          callId: "call",
+          origin: { id: "voice", source: "local" },
+        },
+        vi.fn(),
+        scope,
+      ),
+    ).rejects.toThrow("VOICE_GUIDE_CHANGED");
+    expect(feedback).not.toHaveBeenCalled();
+    await scope.close();
+  },
+);
 it("reserves the Guide transport budget only for the original waiting tool", async () => {
   const service = serviceWithReadAccess();
   service.acceptInput({ id: "original-local", source: "local" });
@@ -62,6 +165,27 @@ it("reserves the Guide transport budget only for the original waiting tool", asy
   await expect(service.run({ action: "requestGuide", callId: "followup", query })).rejects.toThrow(
     "COMPUTER_AUTHORITY",
   );
+});
+it("can reobserve after a stale Guide result crosses the host bridge without cancelling its original share", async () => {
+  const service = serviceWithReadAccess();
+  service.acceptInput({ id: "local", source: "local" });
+  await service.acceptSdkInput("rpc");
+  f.call.mockImplementationOnce((call: NativeServiceCall) =>
+    Promise.reject(new Error(nativeServiceError(call, new Error("COMPUTER_STALE_OBSERVATION")))),
+  );
+  await expect(
+    service.run({
+      action: "demo",
+      step: {
+        observationId: "old",
+        description: "Guide",
+        annotations: [{ kind: "box", elementId: "old-control", label: "Next" }],
+      },
+    }),
+  ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+  expect(f.call).toHaveBeenCalledOnce();
+  f.call.mockResolvedValueOnce({ service: "computer", value: { kind: "observation" } });
+  await expect(service.run({ action: "observe" })).resolves.toMatchObject({ kind: "observation" });
 });
 it("propagates cancellation to the host independently of the local aborted wait", async () => {
   const service = serviceWithReadAccess();

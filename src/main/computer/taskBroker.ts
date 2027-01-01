@@ -8,6 +8,13 @@ import {
   isComputerFinish,
 } from "../../shared/computer/actions";
 import {
+  COMPUTER_COMPLETION_LIMITS,
+  type ComputerCompletionDecision,
+  type ComputerCompletionReport,
+  type ComputerCompletionReview,
+  isComputerCompletionDecision,
+} from "../../shared/computer/completion";
+import {
   isComputerLocator,
   locateComputerElement,
   supportsBackgroundAction,
@@ -40,6 +47,7 @@ import {
   COMPUTER_TASK_LIMITS as LIMIT,
 } from "../../shared/computer/tasks";
 import type { SessionActivity, SessionComputerWait } from "../session/sessionActivity";
+import { checkComputerCompletion, computerCompletionContent } from "./completion";
 import { type ComputerGuideBinding, ComputerGuideRequests } from "./guideRequests";
 import { type ComputerGuideBackend, ComputerGuideStep, settleComputerGuide } from "./guideStep";
 import { computerApplicationLabel, matchComputerGuideWindows } from "./windowMatch";
@@ -93,8 +101,15 @@ interface Task {
   >;
   confirm?: (approve: boolean) => void;
   lastActionAt?: number;
-  baseline?: ComputerObservation["elements"];
+  baseline?: ComputerObservation;
+  completion?: {
+    review: ComputerCompletionReview;
+    previous: ComputerObservation;
+    checks: ComputerFinish["checks"];
+    expiresAt: number;
+  };
   guide?: ComputerGuideStep;
+  guideCallId?: string;
 }
 const sameTarget = (a: ComputerTarget, b: ComputerTarget) =>
   a.pid === b.pid && a.created === b.created && a.hwnd === b.hwnd;
@@ -419,6 +434,45 @@ export class ComputerTaskBroker {
     this.emit(task);
   }
 
+  /** Snapshot only this active Guide wait; it is never a general busy-input exemption. */
+  hasExecutingAction(sessionId: string, token: object): boolean {
+    const task = this.task;
+    return (
+      !!task &&
+      task.snapshot.sessionId === sessionId &&
+      task.token === token &&
+      this.deps.currentToken(sessionId) === token &&
+      [...task.actions.values()].some((action) => !!action.pending)
+    );
+  }
+  guideVoiceState(
+    sessionId: string,
+    token: object,
+  ): { inputId: string; guideId: string; callId: string } | undefined {
+    const task = this.task;
+    if (
+      !task ||
+      task.token !== token ||
+      task.snapshot.sessionId !== sessionId ||
+      task.snapshot.state !== "active" ||
+      task.snapshot.guide?.state !== "waiting" ||
+      !task.guide ||
+      !task.inputId ||
+      !task.guideCallId ||
+      this.deps.currentToken(sessionId) !== token ||
+      !this.deps.visible(sessionId)
+    )
+      return undefined;
+    return { inputId: task.inputId, guideId: task.guide.request.guideId, callId: task.guideCallId };
+  }
+  /** Called after SDK steer accepted. Identity prevents a late response waking a newer wait. */
+  releaseGuideVoice(sessionId: string, token: object, guideId: string): void {
+    const state = this.guideVoiceState(sessionId, token);
+    if (!state || state.guideId !== guideId) return;
+    const request = this.task?.guide?.request;
+    if (request) this.guideInvalidated({ ...request, reason: "cleared" });
+  }
+
   activity(event: SessionActivity): void {
     this.guideRequests.activity(event);
     if (event.kind === "access") {
@@ -475,6 +529,7 @@ export class ComputerTaskBroker {
     }
     const task = this.current(sessionId, token, request.inputId);
     await this.authorized(task, sessionId, token, request.inputId);
+    if (request.action !== "completeReview") task.completion = undefined;
     if (request.action === "act") {
       if (!computerId(request.callId, 128) || !isComputerActionStep(request.step))
         throw new Error("COMPUTER_STEP");
@@ -541,29 +596,41 @@ export class ComputerTaskBroker {
       }
       if (request.action === "finish") {
         if (!isComputerFinish(request.evidence)) throw new Error("COMPUTER_EVIDENCE");
-        return await this.finish(task, sessionId, token, request.inputId, request.evidence);
+        return await this.finish(
+          task,
+          sessionId,
+          token,
+          request.inputId,
+          structuredClone(request.evidence),
+        );
+      }
+      if (request.action === "completeReview") {
+        if (!computerId(request.reviewId) || !isComputerCompletionDecision(request.decision))
+          throw new Error("COMPUTER_EVIDENCE");
+        return await this.completeReview(
+          task,
+          sessionId,
+          token,
+          request.inputId,
+          request.reviewId,
+          structuredClone(request.decision),
+        );
       }
       if (request.action !== "demo" || !isComputerDemoStep(request.step))
         throw new Error("COMPUTER_STEP");
       if (task.snapshot.steps.length >= LIMIT.steps) throw new Error("COMPUTER_BUDGET");
       this.validateStep(task, request.step);
-      // Re-read identity and geometry; a demonstration must not bless stale coordinates.
-      const fresh = await this.deps.backend.windows(task.abort.signal);
+      await this.geometry(task, request.step);
       await this.authorized(task, sessionId, token, request.inputId);
-      const window = fresh.find((w) => sameTarget(w.target, task.target));
-      this.validateStep(task, request.step);
-      const previous = task.observation;
-      if (!previous) throw new Error("COMPUTER_STALE_OBSERVATION");
-      if (
-        !window ||
-        window.dpi !== previous.geometry.dpi ||
-        window.bounds.some((n, i) => n !== previous.geometry.bounds[i])
-      ) {
-        task.observation = undefined;
-        throw new Error("COMPUTER_STALE_OBSERVATION");
-      }
       if (request.step.annotations)
-        return await this.guide(task, sessionId, token, request.inputId, request.step);
+        return await this.guide(
+          task,
+          sessionId,
+          token,
+          request.inputId,
+          request.step,
+          request.callId,
+        );
       task.snapshot.steps.push({
         id: randomUUID(),
         description: request.step.description.trim(),
@@ -594,6 +661,7 @@ export class ComputerTaskBroker {
     token: object,
     inputId: string,
     step: ComputerDemoStep,
+    callId?: string,
   ): Promise<ComputerServiceResult> {
     const observation = task.observation;
     if (!observation) throw new Error("COMPUTER_STALE_OBSERVATION");
@@ -612,6 +680,7 @@ export class ComputerTaskBroker {
       expiresAtMs: this.now() + COMPUTER_GUIDE_LIMITS.waitMs,
     });
     task.guide = guide;
+    task.guideCallId = callId;
     const description = step.description.trim();
     try {
       const reason = await guide.run(
@@ -635,6 +704,10 @@ export class ComputerTaskBroker {
         injected: false as const,
         guide: { id: guide.request.guideId, state, reason },
       };
+      if (reason === "target" || reason === "unavailable") {
+        this.revoke("target_unavailable");
+        return result;
+      }
       if (!["input", "content", "geometry"].includes(reason)) return result;
       await settleComputerGuide(task.abort.signal);
       const fresh = await this.observe(task, sessionId, token, inputId);
@@ -645,7 +718,10 @@ export class ComputerTaskBroker {
         throw new Error("COMPUTER_STALE_OBSERVATION");
       throw error;
     } finally {
-      if (task.guide === guide) task.guide = undefined;
+      if (task.guide === guide) {
+        task.guide = undefined;
+        task.guideCallId = undefined;
+      }
     }
   }
 
@@ -673,7 +749,7 @@ export class ComputerTaskBroker {
     if (task.lastActionAt !== undefined && observation.captureStartedAtMs <= task.lastActionAt)
       throw new Error("COMPUTER_STALE_OBSERVATION");
     task.observation = observation;
-    task.baseline ??= structuredClone(observation.elements);
+    task.baseline ??= structuredClone(observation);
     task.observationAt = this.now();
     task.snapshot.observations++;
     this.emit(task);
@@ -738,6 +814,8 @@ export class ComputerTaskBroker {
       throw new Error("COMPUTER_STALE_OBSERVATION");
     }
     this.validateStep(task, step);
+    task.window = structuredClone(w);
+    task.snapshot.title = w.title;
   }
 
   private async act(
@@ -925,33 +1003,113 @@ export class ComputerTaskBroker {
     });
     const previous = task.observation;
     if (!previous) throw new Error("COMPUTER_EVIDENCE");
-    const checks = evidence.checks.map((check) => ({
-      check,
-      element: previous.elements.find((e) => e.id === check.elementId),
-    }));
     const observation = await this.observe(task, sessionId, token, inputId);
-    const verified =
+    const method = evidence.criteria?.length ? "model" : "exact";
+    if (!this.completionExecutable(task))
+      return this.finishResult(task, observation, { method, reason: "execution_required" });
+    if (!checkComputerCompletion(previous, observation, task.baseline, evidence.checks))
+      return this.finishResult(task, observation, { method, reason: "checks_failed" });
+    if (!evidence.criteria?.length)
+      return this.finishResult(task, observation, { method, reason: "conditions_met" });
+    const visual = evidence.criteria.some((c) => c.kind === "visual");
+    if (visual && (!observation.image || !task.baseline?.image))
+      return this.finishResult(task, observation, { method, reason: "visual_unavailable" });
+    if (
+      !task.baseline ||
+      computerCompletionContent(task.baseline, visual) ===
+        computerCompletionContent(observation, visual)
+    )
+      return this.finishResult(task, observation, { method, reason: "no_progress" });
+    const review: ComputerCompletionReview = {
+      id: randomUUID(),
+      summary: evidence.summary,
+      criteria: evidence.criteria,
+      baseline: structuredClone(task.baseline),
+      observation: structuredClone(observation),
+    };
+    task.completion = {
+      review,
+      previous,
+      checks: evidence.checks,
+      expiresAt: this.now() + COMPUTER_COMPLETION_LIMITS.reviewMs,
+    };
+    return { kind: "finishReview", ...this.context(task), review: structuredClone(review) };
+  }
+
+  private completionExecutable(task: Task): boolean {
+    return (
       task.snapshot.permission === "write" &&
       task.sequence > 0 &&
-      task.snapshot.lastReceipt?.status === "executed" &&
-      checks.every(({ check, element }) => {
-        if (!element || element[check.property] !== check.equals) return false;
-        const before = task.baseline?.filter(
-          (e) =>
-            e.role === element.role &&
-            e.automationId === element.automationId &&
-            e.bounds.every((n, i) => n === element.bounds[i]),
-        );
-        if (before?.some((e) => e[check.property] === check.equals)) return false;
-        const matches = observation.elements.filter(
-          (e) =>
-            e.role === element.role &&
-            e.automationId === element.automationId &&
-            e.bounds.every((n, i) => n === element.bounds[i]) &&
-            (element.automationId !== "" || e.name === element.name),
-        );
-        return matches.length === 1 && matches[0][check.property] === check.equals;
-      });
+      task.snapshot.lastReceipt?.status === "executed"
+    );
+  }
+
+  private async completeReview(
+    task: Task,
+    sessionId: string,
+    token: object,
+    inputId: string,
+    reviewId: string,
+    decision: ComputerCompletionDecision,
+  ): Promise<ComputerServiceResult> {
+    const pending = task.completion;
+    const current = task.observation;
+    // Consume before any asynchronous work. Re-observation/action invalidates the review.
+    task.completion = undefined;
+    if (
+      !pending ||
+      pending.review.id !== reviewId ||
+      current?.observationId !== pending.review.observation.observationId
+    )
+      throw new Error("COMPUTER_STALE_OBSERVATION");
+    const report: ComputerCompletionReport = { method: "model", reason: "review_expired" };
+    if (this.now() >= pending.expiresAt) return this.finishResult(task, current, report);
+    if (decision.status !== "reviewed") {
+      report.reason =
+        decision.status === "timeout"
+          ? "review_timeout"
+          : decision.status === "invalid"
+            ? "review_invalid"
+            : "review_unavailable";
+      return this.finishResult(task, current, report);
+    }
+    const { criteria } = decision.verdict;
+    if (criteria.length !== pending.review.criteria.length) {
+      report.reason = "review_invalid";
+      return this.finishResult(task, current, report);
+    }
+    report.criteria = criteria;
+    report.goal = decision.verdict.goal;
+    if (decision.verdict.goal !== "met" || criteria.some((c) => c.after !== "met")) {
+      report.reason = "conditions_unmet";
+      return this.finishResult(task, current, report);
+    }
+    if (!criteria.some((c) => c.before === "not_met")) {
+      report.reason = "no_progress";
+      return this.finishResult(task, current, report);
+    }
+    const observation = await this.observe(task, sessionId, token, inputId);
+    const visual = pending.review.criteria.some((c) => c.kind === "visual");
+    report.reason =
+      this.now() >= pending.expiresAt
+        ? "review_expired"
+        : !this.completionExecutable(task)
+          ? "execution_required"
+          : !checkComputerCompletion(pending.previous, observation, task.baseline, pending.checks)
+            ? "checks_failed"
+            : computerCompletionContent(current, visual) !==
+                computerCompletionContent(observation, visual)
+              ? "evidence_changed"
+              : "conditions_met";
+    return this.finishResult(task, observation, report);
+  }
+
+  private finishResult(
+    task: Task,
+    observation: ComputerObservation,
+    verification: ComputerCompletionReport,
+  ): ComputerServiceResult {
+    const verified = verification.reason === "conditions_met";
     if (verified) {
       task.snapshot.verified = true;
       this.revoke("verified");
@@ -961,6 +1119,7 @@ export class ComputerTaskBroker {
       ...this.context(task),
       status: verified ? "verified" : "unverified",
       observation,
+      verification,
     };
   }
 
@@ -1023,6 +1182,8 @@ export class ComputerTaskBroker {
     clearTimeout(task.timer);
     task.abort.abort();
     task.observation = undefined;
+    task.baseline = undefined;
+    task.completion = undefined;
     task.snapshot.state = reason === "verified" ? "finished" : "stopped";
     task.snapshot.verified ??= false;
     task.snapshot.reason = reason;

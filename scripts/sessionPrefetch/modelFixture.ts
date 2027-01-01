@@ -4,13 +4,15 @@ import http from "node:http";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
-import type { TrialConfig } from "./types";
+import type { ServerObservation, TrialConfig, Turn } from "./types";
 
 /** Fixed local transport removes provider/network variance while retaining the real SDK. */
 export async function prepareFixture(config: TrialConfig) {
-  const observation = {
+  const observation: ServerObservation = {
     requests: 0,
     historyVerified: false,
+    modes: [],
+    turns: [],
     timings: {} as Record<string, number>,
   };
   const server = http.createServer(async (req, res) => {
@@ -19,14 +21,33 @@ export async function prepareFixture(config: TrialConfig) {
       assert.equal(req.url, "/v1/chat/completions");
       let body = "";
       for await (const chunk of req) body += chunk;
-      const payload = JSON.parse(body) as { messages: { role: string; content: unknown }[] };
-      const users = payload.messages.filter((message) => message.role === "user");
-      assert.ok(JSON.stringify(users.at(-1)?.content).includes(config.id));
+      const payload = JSON.parse(body) as {
+        messages: { role: string; content: unknown }[];
+        tools?: { function: { name: string } }[];
+      };
+      // The plan extension appends hidden instructions after the actual user input.
+      const users = payload.messages.filter(
+        (message) =>
+          message.role === "user" && JSON.stringify(message.content).includes("SESSION_STARTUP:"),
+      );
+      const turn: Turn = observation.requests === 0 ? "cold" : "reuse";
+      assert.ok(
+        JSON.stringify(users.at(-1)?.content).includes(`SESSION_STARTUP:${config.id}:${turn}`),
+      );
+      const plan = body.includes("[PLAN MODE ACTIVE]");
+      assert.equal(plan, config.mode === "plan", "Wrong model context mode");
+      const writeTools =
+        payload.tools?.some((tool) => ["write", "edit"].includes(tool.function.name)) ?? false;
+      assert.equal(writeTools, !plan, "Plan tool permissions did not match the selected mode");
+      if (turn === "reuse")
+        assert.ok(body.includes(`ANSWER_${config.id}_cold`), "Reuse lost the current conversation");
+      observation.modes.push(plan);
+      observation.turns.push(turn);
       observation.historyVerified = body.includes("HISTORICAL_ANSWER_7");
       assert.equal(observation.historyVerified, config.scenario === "history");
       observation.requests++;
-      assert.equal(observation.requests, 1, "Unexpected retry, tool loop, or duplicate submission");
-      observation.timings.request = performance.now();
+      assert.ok(observation.requests <= 2, "Unexpected retry, tool loop, or duplicate submission");
+      observation.timings[`${turn}:request`] = performance.now();
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       const emit = (delta: object, finish_reason: string | null = null) => {
         res.write(
@@ -34,7 +55,7 @@ export async function prepareFixture(config: TrialConfig) {
             JSON.stringify({
               id: config.id,
               object: "chat.completion.chunk",
-              model: "prefetch-fixture",
+              model: "startup-fixture",
               choices: [{ index: 0, delta, finish_reason }],
             }) +
             "\n\n",
@@ -42,20 +63,21 @@ export async function prepareFixture(config: TrialConfig) {
       };
       emit({ role: "assistant" });
       await delay(80);
-      observation.timings.thinking = performance.now();
-      emit({ reasoning_content: `THINK_${config.id}` });
+      observation.timings[`${turn}:thinking`] = performance.now();
+      emit({ reasoning_content: `THINK_${config.id}_${turn}` });
       await delay(80);
       emit({ reasoning_content: " Checking the fixed fixture." });
       await delay(80);
-      observation.timings.answer = performance.now();
-      emit({ content: `ANSWER_${config.id}` });
+      observation.timings[`${turn}:answer`] = performance.now();
+      emit({ content: `ANSWER_${config.id}_${turn}` });
       await delay(80);
-      emit({ content: " — fixed benchmark reply." });
+      emit({ content: " — fixed regression reply." });
       await delay(80);
-      observation.timings.complete = performance.now();
+      observation.timings[`${turn}:complete`] = performance.now();
       emit({}, "stop");
       res.end("data: [DONE]\n\n");
     } catch (error) {
+      observation.error = error instanceof Error ? error.message : String(error);
       observation.timings.failed = performance.now();
       res.writeHead(500).end(error instanceof Error ? error.message : "Fixture failed");
     }
@@ -69,22 +91,22 @@ export async function prepareFixture(config: TrialConfig) {
   const write = (name: string, value: object) =>
     fs.writeFile(path.join(agent, name), JSON.stringify(value));
   await write("settings.json", {
-    defaultProvider: "prefetch-fixture",
-    defaultModel: "prefetch-fixture",
+    defaultProvider: "startup-fixture",
+    defaultModel: "startup-fixture",
     defaultProjectTrust: "never",
     defaultThinkingLevel: "medium",
     retry: { enabled: false },
   });
   await write("models.json", {
     providers: {
-      "prefetch-fixture": {
+      "startup-fixture": {
         api: "openai-completions",
         baseUrl: `http://127.0.0.1:${address.port}/v1`,
         apiKey: "fixture-only",
         models: [
           {
-            id: "prefetch-fixture",
-            name: "Prefetch fixture",
+            id: "startup-fixture",
+            name: "Session startup fixture",
             reasoning: true,
             input: ["text"],
             contextWindow: 128000,
@@ -99,7 +121,7 @@ export async function prepareFixture(config: TrialConfig) {
     {
       type: "session",
       version: 3,
-      id: "prefetch-history",
+      id: "startup-history",
       timestamp: "2026-12-01T00:00:00.000Z",
       cwd: config.workspace,
     },
@@ -128,8 +150,8 @@ export async function prepareFixture(config: TrialConfig) {
           ...(role === "assistant"
             ? {
                 api: "openai-completions",
-                provider: "prefetch-fixture",
-                model: "prefetch-fixture",
+                provider: "startup-fixture",
+                model: "startup-fixture",
                 stopReason: "stop",
                 usage: {
                   input: 10,
@@ -146,6 +168,14 @@ export async function prepareFixture(config: TrialConfig) {
       parentId = id;
     }
   }
+  lines.push({
+    type: "custom",
+    id: "saved-mode",
+    parentId,
+    timestamp: "2026-12-01T00:09:00.000Z",
+    customType: "yoki-plan",
+    data: { mode: config.mode === "full" ? "plan" : "edit" },
+  });
   await fs.writeFile(
     config.historyFile,
     `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,

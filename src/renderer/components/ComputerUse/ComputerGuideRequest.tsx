@@ -180,13 +180,8 @@ export function ComputerGuideRequest({ sessionId }: { sessionId: string | null }
             <Button disabled={pendingAction === "cancel"} onClick={() => void decide("cancel")}>
               {t("common.cancel")}
             </Button>
-            {(snapshot.state === "notFound" ||
-              snapshot.reason === "target_changed" ||
-              (showSelection && !snapshot.complete)) && (
-              <Button
-                disabled={busy || snapshot.state === "starting"}
-                onClick={() => void decide("refresh")}
-              >
+            {(snapshot.state === "notFound" || snapshot.state === "choosing") && (
+              <Button disabled={busy} onClick={() => void decide("refresh")}>
                 {t("computer.guideRequest.retry")}
               </Button>
             )}

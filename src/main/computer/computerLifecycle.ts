@@ -1,3 +1,5 @@
+import { continuousVoiceHolds, noteContinuousVoiceViewing } from "../voice/continuousLifecycle";
+
 interface ComputerLifecycle {
   holds(sessionId: string): boolean;
   viewing(sessionId: string | null): void;
@@ -13,9 +15,10 @@ export function registerComputerLifecycle(lifecycle: ComputerLifecycle): () => v
   };
 }
 export function computerTaskHolds(sessionId: string): boolean {
-  return active?.holds(sessionId) ?? false;
+  return (active?.holds(sessionId) ?? false) || continuousVoiceHolds(sessionId);
 }
 export function noteComputerViewing(sessionId: string | null): void {
+  noteContinuousVoiceViewing(sessionId);
   active?.viewing(sessionId);
 }
 export function disposeComputerHost(): void {

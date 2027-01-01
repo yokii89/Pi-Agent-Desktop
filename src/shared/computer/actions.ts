@@ -1,3 +1,9 @@
+import {
+  COMPUTER_COMPLETION_LIMITS,
+  type ComputerCompletionCriterion,
+  isComputerCompletionCriterion,
+} from "./completion";
+
 /** Private single-window actions. No held keys, clipboard access or arbitrary key chords. */
 export const COMPUTER_SHORTCUTS = [
   "Enter",
@@ -54,7 +60,8 @@ export interface ComputerReceipt {
 export interface ComputerFinish {
   observationId: string;
   summary: string;
-  checks: { elementId: string; property: "name" | "value"; equals: string }[];
+  checks?: { elementId: string; property: "name" | "value"; equals: string }[];
+  criteria?: ComputerCompletionCriterion[];
 }
 const record = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
@@ -126,18 +133,26 @@ export function isComputerFinish(value: unknown): value is ComputerFinish {
     record(value) &&
     computerId(value.observationId, 64) &&
     computerId(value.summary, 500) &&
-    Array.isArray(value.checks) &&
-    value.checks.length >= 1 &&
-    value.checks.length <= 4 &&
-    value.checks.every(
-      (c) =>
-        record(c) &&
-        computerId(c.elementId) &&
-        (c.property === "name" || c.property === "value") &&
-        typeof c.equals === "string" &&
-        c.equals.length <= 1024 &&
-        only(c, ["elementId", "property", "equals"]),
-    ) &&
-    only(value, ["observationId", "summary", "checks"])
+    value.summary.trim().length > 0 &&
+    (value.checks === undefined ||
+      (Array.isArray(value.checks) &&
+        value.checks.length <= 4 &&
+        value.checks.every(
+          (c) =>
+            record(c) &&
+            computerId(c.elementId) &&
+            (c.property === "name" || c.property === "value") &&
+            typeof c.equals === "string" &&
+            c.equals.length <= 1024 &&
+            only(c, ["elementId", "property", "equals"]),
+        ))) &&
+    (value.criteria === undefined ||
+      (Array.isArray(value.criteria) &&
+        value.criteria.length > 0 &&
+        value.criteria.length <= COMPUTER_COMPLETION_LIMITS.criteria &&
+        value.criteria.every(isComputerCompletionCriterion))) &&
+    ((Array.isArray(value.checks) && value.checks.length > 0) ||
+      (Array.isArray(value.criteria) && value.criteria.length > 0)) &&
+    only(value, ["observationId", "summary", "checks", "criteria"])
   );
 }

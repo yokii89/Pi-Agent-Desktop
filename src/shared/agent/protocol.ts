@@ -35,6 +35,7 @@ export type AgentCommand =
       requireIdle?: boolean;
     }
   | { op: "abort" | "clearQueue" | "compact" }
+  | { op: "guideFeedback"; message: string; inputId: string; callId: string; origin: PromptOrigin }
   | { op: "setModel"; provider: string; modelId: string }
   | { op: "setThinking"; level: string }
   | { op: "rename"; name: string }

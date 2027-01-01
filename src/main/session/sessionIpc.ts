@@ -79,12 +79,7 @@ import {
   updatePiCacheSettings,
 } from "./piSettings";
 import { getCachedPiShellProbe, setPiShellPath } from "./piShell";
-import {
-  assertNoModeTransition,
-  ensureSessionReady,
-  isRuntimeReady,
-  noteWarmPrompt,
-} from "./runtimeCoordinator";
+import { assertNoModeTransition, ensureSessionReady } from "./runtimeCoordinator";
 import { listAllSessions, listSessions, removeSession, resolveSessionFile } from "./sessionHistory";
 import { normalizeSessionName } from "./sessionMeta";
 import { appendSessionName } from "./sessionName";
@@ -274,9 +269,6 @@ export function registerSessionIpc(): void {
           throw new Error("输入不能为空");
         }
         // 只等待 pi 接受 prompt 请求；执行中的失败以事件形式推送
-        // 直通路径（实例已 ready，未经 ensureSessionReady）单独记命中与延迟（docs/design/44 A4）
-        const startedAtMs = Date.now();
-        const warm = isRuntimeReady(sessionId);
         const disposition = await promptSession(sessionId, text, {
           source:
             event.senderFrame &&
@@ -287,7 +279,6 @@ export function registerSessionIpc(): void {
           ...(images.length > 0 ? { images } : {}),
           ...(streamingBehavior ? { streamingBehavior } : {}),
         });
-        if (warm) noteWarmPrompt(startedAtMs);
         return disposition;
       }),
   );

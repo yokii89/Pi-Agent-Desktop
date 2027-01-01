@@ -51,7 +51,7 @@ describe("createSessionNotificationTriggers 提示音兼容", () => {
 
   it("未运行实例的 stderr 推送不响，且不吞掉后续真实失败音", () => {
     const { plays, push } = harness();
-    // 预热/空闲实例的 stderr 噪音
+    // 空闲实例的 stderr 噪音
     push({ type: "error", payload: "some warning" });
     expect(plays).toEqual([]);
     // 同一会话随后真实 run 失败，仍要响

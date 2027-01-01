@@ -20,7 +20,6 @@ vi.mock("./settings/profileFile", () => ({
   writeProfileObject: fixtures.write,
 }));
 vi.mock("./settings/remoteStore", () => ({ revokeRemoteForProjectChanges: vi.fn() }));
-vi.mock("./session/speculativePrefetch", () => ({ onPrefetchSettingChanged: vi.fn() }));
 vi.mock("./window/appIconApply", () => ({ applyAppIcon: vi.fn() }));
 vi.mock("./window/tray", () => ({ applyTrayEnabled: vi.fn() }));
 

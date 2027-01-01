@@ -8,8 +8,6 @@ const f = vi.hoisted(() => ({
   settings: { projects: [] as { id: string; name: string; dir: string }[] },
   sessionFileInUse: vi.fn(() => false),
   startRecoveredSession: vi.fn(),
-  waitForSessionDisposal: vi.fn(async () => {}),
-  reclaimSpeculativeSessions: vi.fn(() => []),
 }));
 
 vi.mock("../settings/settings", () => ({ getSettings: () => f.settings }));
@@ -17,10 +15,6 @@ vi.mock("./piInfo", () => ({ getPiAgentDir: () => f.agentDir }));
 vi.mock("./piSession", () => ({
   sessionFileInUse: f.sessionFileInUse,
   startRecoveredSession: f.startRecoveredSession,
-  waitForSessionDisposal: f.waitForSessionDisposal,
-}));
-vi.mock("./runtimeCoordinator", () => ({
-  reclaimSpeculativeSessions: f.reclaimSpeculativeSessions,
 }));
 
 import { encodeCwdToSessionDir } from "./sessionHistory";
@@ -60,8 +54,6 @@ async function createHarness() {
     projects: [targetProject, { id: "other-id", name: "Same name", dir: path.join(root, "other") }],
   };
   f.sessionFileInUse.mockReset().mockReturnValue(false);
-  f.waitForSessionDisposal.mockReset().mockResolvedValue(undefined);
-  f.reclaimSpeculativeSessions.mockReset().mockReturnValue([]);
   f.startRecoveredSession.mockReset().mockImplementation(async (fork, verify) => {
     await fork.beforeSpawn();
     const branchDirectory = path.join(agentDir, "sessions", encodeCwdToSessionDir(fork.cwd));
@@ -112,7 +104,6 @@ describe("session recovery", () => {
     });
     expect(branch.file).toContain(encodeCwdToSessionDir(targetDir));
     expect(await fs.readFile(sourceFile, "utf8")).toBe(savedBefore);
-    expect(f.reclaimSpeculativeSessions).toHaveBeenCalledTimes(1);
   });
 
   it("不启动用户选择之外的项目，也不接受同名项目的其他路径", async () => {

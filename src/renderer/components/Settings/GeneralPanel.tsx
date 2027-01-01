@@ -50,7 +50,6 @@ export function GeneralPanel() {
   const [sessionIdleReclaimMinutes, setSessionIdleReclaimMinutes] = useState(
     DEFAULT_SESSION_IDLE_RECLAIM_MINUTES,
   );
-  const [sessionPrefetchEnabled, setSessionPrefetchEnabled] = useState(false);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
@@ -64,7 +63,6 @@ export function GeneralPanel() {
       setSessionIdleReclaimMinutes(
         settings?.sessionIdleReclaimMinutes ?? DEFAULT_SESSION_IDLE_RECLAIM_MINUTES,
       );
-      setSessionPrefetchEnabled(settings?.sessionPrefetchEnabled === true);
       setReady(true);
     });
     // 从设置浮窗关窗后，隐藏动作可能同时启用托盘或记住偏好。
@@ -134,11 +132,6 @@ export function GeneralPanel() {
     setSessionIdleReclaimMinutes(minutes);
     // 生效时机：下一次扫描（最长 60s）即按新阈值判定，不需要重启应用
     await settingsService.set({ sessionIdleReclaimMinutes: minutes });
-  };
-
-  const changeSessionPrefetch = async (next: boolean): Promise<void> => {
-    setSessionPrefetchEnabled(next);
-    await settingsService.set({ sessionPrefetchEnabled: next });
   };
 
   const defaultDirDescription = defaultProjectDir
@@ -258,18 +251,6 @@ export function GeneralPanel() {
                     : t("settings.general.sessionIdleReclaim.minutes", { count: minutes }),
               }))}
               onChange={(next) => void changeSessionIdleReclaim(next)}
-            />
-          }
-        />
-        <SettingRow
-          label={t("settings.general.sessionPrefetch")}
-          description={t("settings.general.sessionPrefetch.description")}
-          control={
-            <Toggle
-              checked={sessionPrefetchEnabled}
-              disabled={!ready}
-              onChange={changeSessionPrefetch}
-              aria-label={t("settings.general.sessionPrefetch")}
             />
           }
         />

@@ -2,7 +2,7 @@ export interface TrialConfig {
   id: string;
   round: number;
   scenario: "new" | "history";
-  enabled: boolean;
+  mode: "full" | "plan";
   dwellMs: number;
   thinking: "collapsed" | "expand";
   root: string;
@@ -12,13 +12,14 @@ export interface TrialConfig {
   historyFile: string;
 }
 
+export type Turn = "cold" | "reuse";
 export interface ClockSync {
   rendererMs: number;
   offsetMs: number;
   uncertaintyMs: number;
 }
-
 export interface RendererResult {
+  turn: Turn;
   marks: Record<string, number>;
   clocks: ClockSync[];
   assistantId: string;
@@ -28,7 +29,6 @@ export interface RendererResult {
   frames: { count: number; maxGapMs: number };
   hiddenDuringTrial: boolean;
 }
-
 export interface TraceEvent {
   trialId: string;
   stage: string;
@@ -36,15 +36,11 @@ export interface TraceEvent {
   rendererMs?: number;
   sessionId?: string;
   inputId?: string;
-  hintId?: number;
-  intent?: "open" | "idle";
-  reason?: string;
   createdBy?: string | null;
   state?: string;
-  delayMs?: number;
   disposition?: string;
+  planActive?: boolean;
 }
-
 export interface ResourceSample {
   mainMs: number;
   collectionMs?: number;
@@ -54,44 +50,28 @@ export interface ResourceSample {
   privateMiB: number;
   runtimes: { sessionId: string; pid: number; workingSetMiB: number; privateMiB: number }[];
 }
-
+export interface ServerObservation {
+  requests: number;
+  historyVerified: boolean;
+  modes: boolean[];
+  turns: Turn[];
+  timings: Record<string, number>;
+  error?: string;
+}
 export interface TrialResult {
   config: Omit<TrialConfig, "root" | "directory" | "profile" | "workspace" | "historyFile">;
   status: "passed" | "failed";
   error?: string;
   environment: { electron: string; chromium: string; node: string };
-  renderer?: RendererResult;
+  renderer: RendererResult[];
   trace: TraceEvent[];
   resources: ResourceSample[];
   metrics?: {
-    inputUsableMs: number;
-    actualDwellMs: number;
-    sendToRuntimeReadyMs: number;
+    turn: Turn;
     sendToAcceptedMs: number;
-    sendToThinkingIndicatorMs: number | null;
-    sendToVisibleThinkingMs: number | null;
     sendToVisibleAnswerMs: number;
     sendToCompleteMs: number;
-    openToCompleteMs: number;
-    clockUncertaintyMs: number;
-    clockDriftMs: number;
-  };
-  prefetch?: {
-    outcome: "hit-ready" | "waited-inflight" | "cold";
-    reason: string;
-    attempted: boolean;
-    skipped: boolean;
-    skipReasons: string[];
-    runtimeAtClick: "ready" | "starting" | "absent";
-    startupMs: number | null;
-    prefetchStartupMs: number | null;
-    runtimeCountBeforeSend: number;
-    runtimeWorkingSetBeforeSendMiB: number;
-    runtimePrivateBeforeSendMiB: number;
-    peakRuntimeWorkingSetMiB: number;
-    peakRuntimePrivateMiB: number;
-    idleRuntimePrivateMiBSeconds: number;
-    extraProcessSecondsBeforeSend: number;
-  };
-  server: { requests: number; historyVerified: boolean; timings: Record<string, number> };
+  }[];
+  server: ServerObservation;
+  cleanup?: { runtimePids: number[]; remainingSessions: number; completed: boolean };
 }

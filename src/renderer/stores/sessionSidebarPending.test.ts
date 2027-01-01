@@ -115,13 +115,51 @@ describe("mergeSessionLists optimistic pending rows", () => {
     );
   });
 
-  it("ignores the registered row once the real JSONL is claimed", () => {
+  it("keeps the registered row when Runtime knows a path not yet in the disk list", () => {
     const buckets = new Map([
       ["s1", bucketPatch("s1", { sessionFile: "/tmp/real.jsonl", firstUser: "hello" })],
     ]);
     const rows = new Map<SessionId, SessionSummary>([["s1", seedRow("s1", "hello", 1000)]]);
     const merged = mergeSessionLists([], buckets, undefined, rows);
-    expect(merged.every((s) => !s.file.startsWith("pending:"))).toBe(true);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      file: "pending:s1",
+      firstUserMessage: "hello",
+      startedAt: 1000,
+    });
+  });
+
+  it("replaces the pending row only after its exact file appears on disk", () => {
+    const buckets = new Map([
+      ["s1", bucketPatch("s1", { sessionFile: "/tmp/real.jsonl", firstUser: "hello" })],
+    ]);
+    const rows = new Map<SessionId, SessionSummary>([["s1", seedRow("s1", "hello", 1000)]]);
+    const disk: SessionSummary = { ...seedRow("saved", "hello", 2000), file: "/tmp/real.jsonl" };
+    const unrelated = { ...disk, file: "/tmp/other.jsonl", id: "other" };
+    expect(mergeSessionLists([unrelated], buckets, undefined, rows).map((row) => row.file)).toEqual(
+      ["/tmp/other.jsonl", "pending:s1"],
+    );
+    expect(mergeSessionLists([disk], buckets, undefined, rows)).toEqual([disk]);
+  });
+
+  it("does not recreate a missing history row without a pending submission", () => {
+    const buckets = new Map([
+      ["s1", bucketPatch("s1", { sessionFile: "/tmp/old.jsonl", firstUser: "old history" })],
+    ]);
+    expect(mergeSessionLists([], buckets)).toEqual([]);
+  });
+
+  it("preserves a new session's title, project and rename during the path handoff", () => {
+    const buckets = new Map([
+      ["s1", bucketPatch("s1", { sessionFile: "/tmp/real.jsonl", cwd: "C:/project" })],
+    ]);
+    const rows = new Map<SessionId, SessionSummary>([
+      ["s1", { ...seedRow("s1", "[图片] screenshot.png", 1000), cwd: "C:/project" }],
+    ]);
+    const names = new Map<string, string | null>([["pending:s1", "图片分析"]]);
+    expect(mergeSessionLists([], buckets, names, rows)).toEqual([
+      { ...rows.get("s1"), sessionName: "图片分析" },
+    ]);
   });
 
   it("pending row uses the name recorded before the JSONL is claimed", () => {

@@ -56,8 +56,12 @@ export function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export function createBusyRetryStreamFn(deps: BusyRetryStreamDeps): ProviderStreamSimple {
-  return (model, context, options) =>
-    ai.lazyStream(model, async () => replayAttempts(deps, model, context, options));
+  return (model, context, options) => {
+    // Isolated requests can explicitly opt out of both client and busy retries.
+    if (options?.disableContinuation === true && options.maxRetries === 0)
+      return deps.delegate(model, context, options);
+    return ai.lazyStream(model, async () => replayAttempts(deps, model, context, options));
+  };
 }
 
 /** Exceptions and cancellations can occur before the provider creates a message. */

@@ -22,7 +22,6 @@ vi.mock("./disposeIdleSession", () => ({}));
 vi.mock("./piSession", () => ({ promptSession: fixture.prompt }));
 vi.mock("./runtimeCoordinator", () => ({
   assertNoModeTransition: vi.fn(),
-  isRuntimeReady: () => false,
 }));
 vi.mock("./staticSlashCommands", () => ({ listStaticSlashCommands: fixture.staticCommands }));
 

@@ -144,11 +144,29 @@ node scripts/computerUse/backgroundFaultCheck.ts
 - 点击、双击、滚动、受限快捷键和中英文输入已接通。UIA Invoke/Value/Scroll 优先；指针、Unicode 插入与快捷键使用受限 SendInput。`replace` 要求可写 UIA ValuePattern，替换整个值；`insert` 在明确的可编辑控件当前选区插入，不使用剪贴板。无任意组合键、持续按住、拖拽、后台或跨窗口操作。
 - UIA 观察包含有界非密码 `value`。控件归属通过所选窗口的祖先关系约束，允许同一窗口内的其他进程提供控件，如计算器与 ApplicationFrameHost；不扩大到其他顶层窗口。管理员或更高完整性、受保护/隐藏/最小化窗口被拒绝。
 - 每个动作携带工具调用 ID、任务、执行代次和序号。同一调用只返回已有回执；动作后返回晚于动作的新截图和元素表。不确定结果废止旧观察，先重新观察，不自动重放输入。发送成功、像素变化均不能直接证明完成。
-- `computer_finish` 暂只接受最新控件 `name` / `value` 的精确条件，宿主再独立捕获核对，并要求相对初始观察有变化。视觉判断不能单独产生 `verified`，证据不足保持未验证。
+- `computer_finish` 保留最新控件 `name` / `value` 的精确检查，并支持最多四条 `criteria: [{ kind: 'visual' | 'semantic', condition }]`，两者也可同时提交。精确检查继续核对同一控件、唯一匹配及初始值变化；语义条件只依据 UIA，视觉条件须有前台截图，后台不截屏。所有条件共同通过才可完成。
+- 复杂条件复核绑定本次本机原始输入、Runtime、任务与一次性 reviewId：宿主先独立取证，Runtime 通过当前会话的认证模型注册表发起一次无工具、隔离上下文的请求，比较初始与新证据，并核对完整用户目标。每条条件返回初始／当前状态及简短可观察事实；完整目标必须满足，且至少一条任务条件从不满足变为满足。模型结果只是复核意见；宿主在接受前再次取证，视觉检查要求画面、几何及控件内容一致，语义检查要求控件内容一致，观察 ID 和时间戳不作为进度。界面仍在变化时返回未验证，不自动重放动作。
+- 推理最多 20 秒，复核凭据最多 30 秒；停止、切换输入／Runtime／权限及重新观察／继续操作使旧凭据失效。仍仅允许具有已执行动作的可写任务产生 `verified`；只读 Guide 保持建议语义。证据不足、目标未完成、模型不可用、输出不合法、超时或画面变化均返回 `unverified` 与 `verification.reason`，保留既有授权下重新观察的机会。原始输入超过 8000 字符或不可得时不截断后猜测目标。复核使用当前模型，会额外产生一次推理用量，不改供应商、不加载其他模型、不自动重试。
+- 中间复核包经私有宿主／Runtime 链路传递；模型提示词仅收到本次任务文字与授权窗口的初始／新证据，不收到 reviewId 或原生身份。中间 `finishReview` 不进入工具结果、JSONL 或手机；最终结果仍返回 `kind: finish`、状态和当前观察，附带可观察事实报告。宿主不加载 SDK，helper v2 无变更，无新增依赖或公开 SDK API。
 - 顶栏、托盘与双 Esc 提供停止。确认期间暂停接管监测以允许本机核对；执行与动作后等待期间，外部键鼠或前台离开所选窗口会撤销授权。停止、接管与输入释放不依赖模型或 UIA 工作队列。
 - 独立的仅释放守护进程接收本轮注入键/按钮的释放记录，在 helper 强退后的管道 EOF 继续释放，不能按下按键、不持有凭据、不监听网络，复用同一个 EXE。每个 helper 使用自己的输入标记。
 
 私有原生协议为 v2 / p2，握手要求 foregroundInput、takeover、inputGuardian 和后续加入的 configurableVoice；不兼容的 helper 明确拒绝。预算集中在 `shared/computer/tasks.ts`：任务 10 分钟、32 次动作、40 次观察，观察 30 秒有效、单次确认最多 60 秒。超过观察有效期的批准会要求重新观察。无新增依赖。来源与改写见 [NOTICE.md](../../native/computer-windows/NOTICE.md)。
+
+### 完成验证补充（2027-01-01）
+
+完成验证专项复用真实 Pi SDK、生产宿主与专用 Windows fixture，用本机固定响应核对前台视觉和后台语义两条路径。`--sdk-only` 执行 SDK 工作流并保存结果到 `artifacts/computer-completion/`，跳过独立原生矩阵及 Chromium 界面检查；默认完整入口不变。此入口不请求付费供应商，也不代表任意模型或普通应用的识别准确率。
+
+```powershell
+pnpm run build:computer
+pnpm run build:view-sdk
+pnpm exec tsc -p tsconfig.main.json
+node scripts/computerUse/check.ts --sdk-only
+```
+
+本轮 `pnpm typecheck`、196 项 Computer Use／共享协议／Runtime 相关 Vitest 及开发态 SDK 专项通过；最后变更后另通过主进程编译和渲染层类型检查。专项核对原始本机目标、初始／新证据、无工具独立请求、二次捕获、最终 verified，以及中间复核包不进入 JSONL／手机；主进程测试另覆盖超时、失效凭据、重复提交、权限变化、证据变化与未满足目标。独立复核显式禁用供应商及共享繁忙重试，避免消耗父会话的重试预算；这一分支亦有纯测覆盖。结果见 `artifacts/computer-completion/development-mzvrjV/result.txt`。
+
+`pnpm check:computer` 本轮已通过原生、后台异常、Guide 与 SDK 阶段，随后在连续语音 Chromium 界面测试报 `Continuous controls timed out`，整套入口记为失败，未将专项通过当作完整通过。本轮未重跑 Windows 归档、真实供应商视觉准确率或实体设备矩阵。视觉复核要求复核期间画面稳定，动画、闪烁或内容变化会保持未验证，需重新观察或本机复核。
 
 ### P2 验证入口
 

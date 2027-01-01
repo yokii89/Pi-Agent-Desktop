@@ -382,7 +382,7 @@ function ThinkingChip({
   level: ThinkingLevelId;
   levels: ThinkingLevelId[];
   onChange: (level: ThinkingLevelId) => void;
-  /** 打开浮层时拉一次真值：预热会话 / 扩展改档后芯片不必等下一次切会话才更新。 */
+  /** 打开浮层时拉一次真值：显式启动或扩展改档后芯片不必等下一次切会话才更新。 */
   onOpen: () => void;
   alive: boolean;
 }) {

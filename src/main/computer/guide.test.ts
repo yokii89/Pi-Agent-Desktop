@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { computerDemoStepForHost } from "../../runtime/native/computer/demoStep";
 import {
   COMPUTER_GUIDE_LIMITS,
   type ComputerGuideAnnotation,
@@ -31,6 +32,21 @@ const annotations: ComputerGuideAnnotation[] = [
   { kind: "arrow", x: 200, y: 100, toX: 100, toY: 50, label: "下一步" },
 ];
 const step = { observationId: "obs-1", description: "Click Apply yourself", annotations };
+it("accepts real-model annotations with redundant legacy hints only after the Runtime makes the mode explicit", () => {
+  const modelStep = { ...step, elementId: "button", x: 470, y: 463 };
+  expect(isComputerDemoStep(modelStep)).toBe(false);
+  const request = computerDemoStepForHost(modelStep);
+  expect(isComputerDemoStep(request)).toBe(true);
+  expect(resolveComputerGuide(frame(), request.annotations ?? [])).toEqual(
+    resolveComputerGuide(frame(), annotations),
+  );
+  expect(isComputerDemoStep(computerDemoStepForHost({ ...modelStep, annotations: [] }))).toBe(
+    false,
+  );
+  expect(
+    isComputerDemoStep(computerDemoStepForHost({ ...modelStep, annotations: undefined })),
+  ).toBe(false);
+});
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -94,7 +110,8 @@ async function fixture(background = false) {
     disposition: "started",
   });
   await broker.run("s", token, { action: "observe", inputId: "local" });
-  const demo = () => broker.run("s", token, { action: "demo", inputId: "local", step });
+  const demo = (callId?: string) =>
+    broker.run("s", token, { action: "demo", inputId: "local", step, callId });
   return { broker, backend, token, sent: sent.promise, demo };
 }
 
@@ -167,6 +184,97 @@ describe("Guide screenshot contract", () => {
 });
 
 describe("Guide step lifecycle", () => {
+  it("only accepted feedback for the same live Guide clears the wait without extending sharing or inventing evidence", async () => {
+    const f = await fixture();
+    const result = f.demo("sdk-call");
+    const request = await f.sent;
+    await vi.waitFor(() =>
+      expect(f.broker.guideVoiceState("s", f.token)).toEqual({
+        inputId: "local",
+        callId: "sdk-call",
+        guideId: request.guideId,
+      }),
+    );
+    expect(f.broker.guideVoiceState("s", {})).toBeUndefined();
+    f.broker.releaseGuideVoice("s", f.token, "old-guide");
+    expect(f.broker.guideVoiceState("s", f.token)).toBeDefined();
+    f.broker.releaseGuideVoice("s", f.token, request.guideId);
+    await expect(result).resolves.toMatchObject({
+      kind: "demo",
+      injected: false,
+      guide: { reason: "cleared" },
+    });
+    expect(f.backend.observe).toHaveBeenCalledTimes(1);
+    expect(f.backend.clearGuide).toHaveBeenCalledWith(request.guideId);
+    expect(f.broker.snapshot("s")).toMatchObject({ permission: "read", state: "active" });
+    expect(f.broker.guideVoiceState("s", f.token)).toBeUndefined();
+    f.broker.activity({ sessionId: "s", token: f.token, kind: "settled" });
+    expect(f.broker.holds("s")).toBe(false);
+    f.broker.releaseGuideVoice("s", f.token, request.guideId);
+    expect(f.broker.holds("s")).toBe(false);
+  });
+  it("releases sharing if the target closes between observation and annotation", async () => {
+    const f = await fixture();
+    f.backend.windows.mockResolvedValueOnce([]);
+    await expect(f.demo()).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    expect(f.broker.holds("s")).toBe(false);
+    expect(f.backend.guide).not.toHaveBeenCalled();
+    expect(f.backend.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each(["target", "unavailable"] as const)(
+    "%s invalidation releases sharing without observing a replacement",
+    async (reason) => {
+      const f = await fixture();
+      const result = f.demo();
+      const request = await f.sent;
+      f.broker.guideInvalidated({ ...request, reason });
+      await expect(result).resolves.toMatchObject({
+        kind: "demo",
+        injected: false,
+        guide: { reason },
+      });
+      expect(f.broker.holds("s")).toBe(false);
+      expect(f.backend.observe).toHaveBeenCalledTimes(1);
+      expect(f.backend.stop).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the same target through a title change and refreshes the visible sharing title", async () => {
+    vi.useFakeTimers();
+    const f = await fixture();
+    f.backend.windows.mockResolvedValueOnce([
+      { target, title: "Updated document", bounds, dpi: 144 },
+    ]);
+    const result = f.demo();
+    const request = await f.sent;
+    f.broker.guideInvalidated({ ...request, reason: "content" });
+    await vi.advanceTimersByTimeAsync(COMPUTER_GUIDE_LIMITS.settleMs);
+    await expect(result).resolves.toMatchObject({ observation: { observationId: "obs-2" } });
+    expect(f.broker.snapshot("s")?.title).toBe("Updated document");
+    expect(f.broker.holds("s")).toBe(true);
+  });
+
+  it("stop during post-input settling prevents a late observation and cannot affect a new task", async () => {
+    vi.useFakeTimers();
+    const f = await fixture();
+    const result = f.demo();
+    const rejected = expect(result).rejects.toThrow();
+    const request = await f.sent;
+    f.broker.guideInvalidated({ ...request, reason: "input" });
+    await vi.advanceTimersByTimeAsync(0);
+    f.broker.stop("s");
+    const { choices } = await f.broker.choices("s");
+    const replacement = await f.broker.begin("s", choices[0].id, "foreground", "read");
+    const stops = f.backend.stop.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(COMPUTER_GUIDE_LIMITS.settleMs);
+    await rejected;
+    f.broker.guideInvalidated({ ...request, reason: "target" });
+    expect(f.broker.snapshot("s")?.id).toBe(replacement.id);
+    expect(f.backend.stop).toHaveBeenCalledTimes(stops);
+    expect(f.backend.observe).toHaveBeenCalledTimes(1);
+  });
+
   it("waits for the user, ignores stale/duplicate events, clears and independently observes before the next step", async () => {
     vi.useFakeTimers();
     const f = await fixture();

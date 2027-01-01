@@ -7,19 +7,22 @@ import {
   type ComputerApi,
   type ComputerTaskSnapshot,
 } from "../shared/computer/tasks";
+import {
+  CONTINUOUS_VOICE_IPC,
+  type ContinuousVoiceApi,
+  type ContinuousVoiceSnapshot,
+} from "../shared/continuousVoice";
 import type {
   ActivateContributionRequest,
   ActivateContributionResult,
   ContributionCatalogSnapshot,
   ExtensionWorkerStatus,
   LiveSessionSnapshot,
-  PrefetchMetrics,
-  PrefetchNotifyRequest,
   RuntimeViewingRequest,
   SessionRuntimeSnapshot,
   WorkerAcquireResult,
 } from "../shared/contribution";
-import { CATALOG_IPC, PREFETCH_IPC, RUNTIME_IPC, WORKER_IPC } from "../shared/contribution";
+import { CATALOG_IPC, RUNTIME_IPC, WORKER_IPC } from "../shared/contribution";
 import type {
   GitHubAuthState,
   GitHubDeviceStart,
@@ -347,6 +350,15 @@ contextBridge.exposeInMainWorld("pidesk", {
     onDesktopChanged: (listener) =>
       subscribe<DesktopVoiceSnapshot>(VOICE_IPC.desktopChanged, listener),
   } satisfies VoiceApi,
+  continuousVoice: {
+    snapshot: () => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.snapshot),
+    start: (sessionId) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.start, sessionId),
+    stop: (id, error) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.stop, error ? { id, error } : id),
+    batch: (request) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.batch, request),
+    action: (request) => ipcRenderer.invoke(CONTINUOUS_VOICE_IPC.action, request),
+    onChanged: (listener) =>
+      subscribe<ContinuousVoiceSnapshot>(CONTINUOUS_VOICE_IPC.changed, listener),
+  } satisfies ContinuousVoiceApi,
 
   settings: {
     get: (): Promise<IpcResult<PideskSettings>> => ipcRenderer.invoke(SETTINGS_IPC.get),
@@ -857,7 +869,7 @@ contextBridge.exposeInMainWorld("pidesk", {
   },
 
   runtime: {
-    /** 设置页完整存活清单，包含未晋升的预热实例。 */
+    /** 设置页完整存活清单。 */
     liveSessions: (): Promise<IpcResult<LiveSessionSnapshot[]>> =>
       ipcRenderer.invoke(RUNTIME_IPC.liveSessions),
     /** 读取主进程权威 runtime 快照（Renderer reload 对账）。 */
@@ -901,12 +913,6 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 订阅快照变化推送（任务增删改、触发、补跑、台账更新）。 */
     onChanged: (callback: (snapshot: SchedulerSnapshot) => void): (() => void) =>
       subscribe<SchedulerSnapshot>(SCHEDULER_IPC.changed, callback),
-  },
-
-  prefetch: {
-    metrics: (): Promise<IpcResult<PrefetchMetrics>> => ipcRenderer.invoke(PREFETCH_IPC.metrics),
-    notifyActive: (req: PrefetchNotifyRequest): Promise<IpcResult<null>> =>
-      ipcRenderer.invoke(PREFETCH_IPC.notifyActive, req),
   },
 
   usage: {

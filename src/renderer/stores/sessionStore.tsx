@@ -35,7 +35,6 @@ import { settingsService } from "../services/settingsService";
 import { normalizeCwdKey } from "../services/slashCommandCache";
 import { readSlashCommandMenu } from "../services/slashCommandMenu";
 import { turnFileChangesService } from "../services/turnFileChangesService";
-import { prefetchService } from "../services/workerService";
 import { buildUserHistory } from "../utils/composerHistory";
 import type { UserMessageImage } from "../utils/imageAttach";
 import { buildPageContext } from "../utils/pageContext";
@@ -88,6 +87,7 @@ import {
   setAttention,
 } from "./sessionBuckets";
 import { notifySessionRuntimeContext } from "./sessionContextBridge";
+import { createSessionListRefresh } from "./sessionListRefresh";
 import { type PendingSend, SessionPendingSends } from "./sessionPendingSends";
 import {
   type QueuedMessage,
@@ -125,6 +125,8 @@ interface SessionMetaValue {
   navigationRevision: number;
   /** Read the synchronous revision before accepting an asynchronous navigation result. */
   readNavigationRevision: () => number;
+  /** Synchronous guard for local input after an asynchronous Runtime start. */
+  isSessionInputTarget: (sessionId: string) => boolean;
   /**
    * 会话文件 → 待读标记（侧栏状态图标；docs/design/82）。
    * done / error 由 run 收口写入，unread 由行菜单写入；获得焦点即清。
@@ -174,7 +176,7 @@ interface SessionMetaValue {
    * 走 ref 直读，订阅者（toast 标题解析）不会因流式 delta 每帧重算。
    */
   readLastUserText: (sessionId: SessionId | null) => string | null;
-  /** 按需启动会话（不改 phase），供模型等操作预热。 */
+  /** 按需启动会话（不改 phase），供显式模型等操作使用。 */
   ensureSession: (reason?: SessionStartReason) => Promise<SessionId | null>;
   /**
    * 拉取 pi 斜杠命令（docs/会话进程懒加载方案 §5.2）：active 存活走自身实例；
@@ -306,16 +308,6 @@ function newLocalSessionId(): SessionId {
   return `sess_ui_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 }
 
-/** 待用新会话 id（docs/design/44 A2）：带 cwd 绑定，跨项目即作废。 */
-type PendingNewChatRef = { current: { cwd: string | null; id: SessionId } | null };
-
-/** 消费待用新会话 id：cwd 不匹配则丢弃（预热实例由主进程 hint 清理）。 */
-function takePendingNewChat(ref: PendingNewChatRef, cwd: string | null): SessionId | null {
-  const pending = ref.current;
-  ref.current = null;
-  return pending && pending.cwd === cwd ? pending.id : null;
-}
-
 /** 尚未落盘 JSONL 的会话在侧栏用的占位 file key。 */
 const PENDING_FILE_PREFIX = "pending:";
 
@@ -354,7 +346,7 @@ function lastUserTextOf(entries: SessionEntry[]): string | null {
 /**
  * 磁盘历史 + 未落盘会话的乐观侧栏条目。
  * 新会话在 pi 写出 JSONL 前也要能立刻出现在左侧列表。
- * 注意：sessionFile 为 pending: 占位时仍视为「未落盘」。
+ * Runtime 可先返回尚未写出的 JSONL 路径；磁盘列表接上前仍保留 pending 行。
  * `pendingRows` 是发送瞬间登记的乐观行（按 sessionId）：冷启动期间桶还没有
  * 用户消息、也还没 running，只有它能撑住这一行，否则侧栏的乐观行会被
  * 桶变更后的重算冲掉，要等进程起完才出现。
@@ -376,11 +368,12 @@ export function mergeSessionLists(
   pendingRows?: ReadonlyMap<SessionId, SessionSummary>,
 ): SessionSummary[] {
   const pending: SessionSummary[] = [];
+  const diskFiles = new Set(disk.map((session) => session.file));
   for (const bucket of buckets.values()) {
     const realFile =
       bucket.sessionFile && !isPendingFile(bucket.sessionFile) ? bucket.sessionFile : null;
-    if (realFile) continue;
     const seed = pendingRows?.get(bucket.sessionId) ?? null;
+    if (realFile && (diskFiles.has(realFile) || !seed)) continue;
     const firstUser = firstUserTextOf(bucket.entries) ?? seed?.firstUserMessage ?? null;
     const interesting =
       Boolean(firstUser) ||
@@ -476,8 +469,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [navigationRevision, setNavigationRevision] = useState(0);
   const [recoverySource, setRecoverySource] = useState<SessionRecoverySource | null>(null);
   const readNavigationRevision = useCallback(() => activeIntentRef.current, []);
-  /** 待用新会话 id（docs/design/44 A2）：点击"新建会话"即对它预热，发送时消费。 */
-  const pendingNewChatRef = useRef<{ cwd: string | null; id: SessionId } | null>(null);
+  const isSessionInputTarget = useCallback(
+    (sessionId: string) => activeKeyRef.current === sessionId && pageRef.current === "session",
+    [],
+  );
   /** 在途的单条队列动作：stop 等它落定再 abort，避免重排的消息在停止后开新一轮。 */
   const queueActionInFlightRef = useRef<Promise<boolean> | null>(null);
   /**
@@ -493,16 +488,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const processAlive = activeBucket?.processAlive ?? false;
   const transcriptReady = activeBucket?.transcriptReady ?? false;
   const startPending = activeBucket?.startPending ?? false;
-  /** 侧栏选中态：未落盘时用 pending key，保证乐观历史行能高亮。 */
+  /** 侧栏选中态跟随实际展示的行，Runtime 提前返回文件路径时仍高亮 pending。 */
+  const activePendingFile = activeBucket ? pendingFileKey(activeBucket.sessionId) : null;
   const activeSessionFile =
-    activeBucket?.sessionFile && !isPendingFile(activeBucket.sessionFile)
-      ? activeBucket.sessionFile
-      : activeBucket &&
-          (activeBucket.processAlive ||
-            activeBucket.phase === "running" ||
-            activeBucket.entries.some((e) => e.kind === "user"))
-        ? (activeBucket.sessionFile ?? pendingFileKey(activeBucket.sessionId))
-        : null;
+    activePendingFile && allSessions.some((session) => session.file === activePendingFile)
+      ? activePendingFile
+      : activeBucket?.sessionFile && !isPendingFile(activeBucket.sessionFile)
+        ? activeBucket.sessionFile
+        : activeBucket &&
+            (activeBucket.processAlive ||
+              activeBucket.phase === "running" ||
+              activeBucket.entries.some((e) => e.kind === "user"))
+          ? (activeBucket.sessionFile ?? pendingFileKey(activeBucket.sessionId))
+          : null;
   const sessionWorkingDir = activeBucket?.cwd ?? currentProject?.dir ?? null;
 
   /**
@@ -544,7 +542,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     activeKeyRef.current = id;
   }, []);
 
-  // 首页换项目后，旧项目预启动的空实例不能承接新项目的提示词。
+  // 首页换项目后，显式操作启动的旧项目空实例不能承接新项目的提示词。
   useEffect(() => {
     const id = activeKeyRef.current;
     const bucket = id ? bucketsStateRef.current.buckets.get(id) : undefined;
@@ -568,8 +566,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    */
   const buildSidebarRows = useCallback((disk: SessionSummary[]): SessionSummary[] => {
     const buckets = bucketsStateRef.current.buckets;
+    const diskFiles = new Set(disk.map((session) => session.file));
     for (const sessionId of pendingRowsRef.current.keys()) {
-      if (!buckets.has(sessionId)) pendingRowsRef.current.delete(sessionId);
+      const bucket = buckets.get(sessionId);
+      if (!bucket || (bucket.sessionFile && diskFiles.has(bucket.sessionFile))) {
+        pendingRowsRef.current.delete(sessionId);
+      }
     }
     return mergeSessionLists(disk, buckets, pendingNamesRef.current, pendingRowsRef.current);
   }, []);
@@ -659,10 +661,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setAllSessions((prev) => prev.filter((s) => s.file !== file));
   }, []);
 
-  const loadSessions = useCallback(async (): Promise<SessionSummary[]> => {
-    const disk = await sessionService.listAll();
-    return applyDiskSessions(disk);
-  }, [applyDiskSessions]);
+  const loadSessions = useMemo(
+    () => createSessionListRefresh(sessionService.listAll, applyDiskSessions),
+    [applyDiskSessions],
+  );
 
   /** 侧栏刷新：短防抖，避免高频 agent 事件打爆 listAll。 */
   const refreshSessions = useCallback(async (): Promise<void> => {
@@ -682,14 +684,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     async (sessionId: SessionId): Promise<string | null> => {
       const run = async (): Promise<string | null> => {
         const current = bucketsStateRef.current.buckets.get(sessionId);
-        if (current?.sessionFile) {
-          sessionService.bindFileChanges(sessionId, current.sessionFile);
-          return current.sessionFile;
-        }
+        if (!current) return null;
         const before = diskSessionsRef.current;
         const sessions = await loadSessions();
-        const now = bucketsStateRef.current.buckets.get(sessionId);
-        if (now?.sessionFile) return now.sessionFile;
+        const bucket = bucketsStateRef.current.buckets.get(sessionId);
+        if (!bucket) return null;
         const known = new Set(before.map((s) => s.file));
         const created = sessions
           .filter((s) => !known.has(s.file))
@@ -701,35 +700,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
               .filter((f): f is string => f != null),
           ),
         );
-        const bucket = bucketsStateRef.current.buckets.get(sessionId);
-        const claimed = pickClaimedFile(created, taken, firstUserTextOf(bucket?.entries ?? []));
+        const announcedFile =
+          bucket.sessionFile && !isPendingFile(bucket.sessionFile) ? bucket.sessionFile : null;
+        // 知道路径不代表磁盘列表已读到它；收口仍须刷新，未出现时继续有限重试。
+        const claimed = announcedFile
+          ? sessions.some((session) => session.file === announcedFile)
+            ? announcedFile
+            : null
+          : pickClaimedFile(created, taken, firstUserTextOf(bucket.entries));
         if (claimed) {
           sessionService.bindFileChanges(sessionId, claimed);
           setState((prev) => {
+            if (!prev.buckets.has(sessionId)) return prev;
             let next = claimFile(prev, sessionId, claimed);
             next = dropFileIndex(next, pendingFileKey(sessionId));
             return next;
           });
-          // 磁盘列表乐观合并，侧栏立刻从 pending 换成真实文件
           const pendingKey = pendingFileKey(sessionId);
-          const pendingName = pendingNamesRef.current.get(pendingKey) ?? null;
-          const diskMatch = sessions.find((s) => s.file === claimed);
           pendingNamesRef.current.delete(pendingKey);
           pendingRowsRef.current.delete(sessionId);
-          const optimistic: SessionSummary = {
-            file: claimed,
-            id: sessionId,
-            startedAt: Date.now(),
-            updatedAt: Date.now(),
-            firstUserMessage: firstUserTextOf(bucket?.entries ?? []),
-            sessionName: diskMatch?.sessionName ?? pendingName,
-            cwd: bucket?.cwd ?? null,
-          };
-          diskSessionsRef.current = [
-            optimistic,
-            ...diskSessionsRef.current.filter((s) => s.file !== claimed),
-          ];
-          allSessionsRef.current = diskSessionsRef.current;
           rematerializeSidebar();
         } else {
           rematerializeSidebar();
@@ -946,15 +935,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           sessionFile: opts.sessionFile ?? null,
           processAlive: true,
         });
-        if (shouldActivate) {
-          void prefetchService
-            .notifyActive({
-              sessionId: id,
-              sessionFile: opts.sessionFile ?? null,
-              cwd: opts.cwd ?? null,
-            })
-            .catch(() => {});
-        }
         void refreshModelState();
         return id;
       } catch (err) {
@@ -1099,6 +1079,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // 尚未认领 JSONL 的会话用 pending key：改名要立刻反映到侧栏，不能等磁盘列表
         const file = bucket.sessionFile ?? pendingFileKey(sessionId);
         const known = allSessionsRef.current.some((s) => s.file === file);
+        if (pendingRowsRef.current.has(sessionId)) {
+          applySessionName(pendingFileKey(sessionId), name);
+        }
         applySessionName(file, name);
         if (!known) void refreshSessions();
         return;
@@ -1230,7 +1213,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void refreshModelState();
   }, [refreshModelState]);
 
-  // 冷会话可能在首次打开后才由预热进程就绪。
+  // 显式操作启动会话后，补齐存活实例的上下文用量。
   useEffect(() => {
     if (processAlive && bucketsState.activeKey) void refreshContextUsage(bucketsState.activeKey);
   }, [refreshContextUsage, bucketsState.activeKey, processAlive]);
@@ -1249,7 +1232,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  /** 预热：active 已有进程直接 true；否则冷启动 active（无 file 的新桶）。 */
+  /** 显式操作按需启动：复用 active 存活进程，否则启动对应会话。 */
   const ensureSession = useCallback(
     async (reason: SessionStartReason = "slash-command"): Promise<SessionId | null> => {
       const id = activeKeyRef.current;
@@ -1266,8 +1249,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         });
         return started;
       }
-      const newId =
-        takePendingNewChat(pendingNewChatRef, cwdRef.current ?? null) ?? newLocalSessionId();
+      const newId = newLocalSessionId();
       const started = await startBucket(newId, { cwd: cwdRef.current, makeActive: true, reason });
       return started;
     },
@@ -1302,15 +1284,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     bindActive(null);
     navigate("session");
     void refreshSessions();
-    // docs/design/44 A2：生成/复用待用 id 并立即预热（无 sessionFile = 待用新会话）；
-    // 不建桶、不切 active，UX 与现状一致，发送时消费该实例。
-    const cwd = cwdRef.current ?? null;
-    const existing = pendingNewChatRef.current;
-    const id = existing && existing.cwd === cwd ? existing.id : newLocalSessionId();
-    pendingNewChatRef.current = { cwd, id };
-    void prefetchService
-      .notifyActive({ sessionId: id, sessionFile: null, cwd, intent: "open" })
-      .catch(() => {});
   }, [bindActive, navigate, refreshSessions, setState]);
 
   const commitPinned = useCallback((next: string[]): void => {
@@ -1686,9 +1659,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const fromHome = targetId === null || sourceBucket?.phase === "empty";
       if (isModeTransitioning(targetId)) return null;
       if (!targetId) {
-        // docs/design/44 A2：优先消费"新建会话"预热的待用 id（命中则主进程直接复用实例）
-        targetId =
-          takePendingNewChat(pendingNewChatRef, cwdRef.current ?? null) ?? newLocalSessionId();
+        targetId = newLocalSessionId();
         setState((prev) =>
           patchBucket(prev, targetId as SessionId, {
             phase: "empty",
@@ -1697,6 +1668,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         );
       }
       const bucket = bucketsStateRef.current.buckets.get(targetId) ?? null;
+      const hasDiskSummary =
+        bucket?.sessionFile != null &&
+        diskSessionsRef.current.some((session) => session.file === bucket.sessionFile);
       /**
        * 运行中发送：不插乐观用户气泡（排队气泡由 queue_update 产生），
        * 由 streamingBehavior 交 pi 自己判断「开新一轮」还是「排队」，避免 agent_end 竞态。
@@ -1733,17 +1707,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             });
             next = patchBucket(next, sid, { phase: "running" });
             const current = next.buckets.get(sid);
-            if (current && !current.sessionFile) {
+            if (current && !hasDiskSummary) {
               next = indexFileOnly(next, sid, pendingFileKey(sid));
             }
             return next;
           });
         }
-        // 同步乐观行（发送瞬间上侧栏，不等 setState 提交）：无 file 桶的 start 恒返回
-        // bucketId（无 file 不可能 reuse），先于 start 插入才不会被主进程 start 内的
-        // 模型对齐请求 拖延；已有真实 JSONL 的会话磁盘行已覆盖，不插 pending。
+        // Runtime 可能已分配 JSONL 路径；磁盘摘要接上前仍登记乐观行和 pending 索引。
         // 排队不参与：侧栏标题已由首条消息决定。
-        if (!queueing && !bucket?.sessionFile) {
+        if (!queueing && !hasDiskSummary) {
           // 仅图无文时侧栏标题不能空白（docs/design/21）
           const pendingTitle =
             trimmed ||
@@ -2236,7 +2208,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   /**
    * 打开 / 切换历史会话（docs/会话进程懒加载方案 Phase 1）：
    * - 目标已有存活进程 → 瞬时 setActive，兜底 transcript 加载
-   * - 目标无进程 → 只读盘展示（零 spawn）；发送、/ 命令预热才拉起进程
+   * - 目标无进程 → 只读盘展示（零 spawn）；发送或显式需要 Runtime 的操作才启动进程
    * - skeleton 只覆盖毫秒级磁盘读，switchingToFile 随读盘完成清除
    */
   /**
@@ -2247,25 +2219,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    */
   const openBucketByFileRef = useRef(new Map<string, { bucketId: SessionId; switchId: number }>());
 
-  const checkColdHistory = useCallback((sessionId: SessionId, file: string, cwd: string | null) => {
+  const checkColdHistory = useCallback((sessionId: SessionId, file: string) => {
     const revision = activeIntentRef.current;
     void sessionService
       .checkRecovery(file)
       .then((source) => {
         if (revision !== activeIntentRef.current || activeKeyRef.current !== sessionId) return;
         if (source) setRecoverySource(source);
-        // 无目标的 hint 仍会撤销上个项目的预热，不能让失效目录回退到家目录启动。
-        return prefetchService.notifyActive(
-          source ? { intent: "open" } : { sessionId, sessionFile: file, cwd, intent: "open" },
-        );
       })
       .catch(() => {});
   }, []);
 
   const openSessionFile = useCallback(
     async (file: string, cwd?: string, recoveredId?: SessionId): Promise<void> => {
-      // 用户转向历史会话：待用新会话 id 作废（预热实例由主进程随 hint 变化清理，A3）
-      pendingNewChatRef.current = null;
       // 乐观 pending 条目：只切 active，不 start/读盘（进程可能已在跑）
       const pendingId = sessionIdFromPendingFile(file);
       if (pendingId) {
@@ -2312,14 +2278,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           sessionFile: file,
           processAlive: true,
         });
-        void prefetchService
-          .notifyActive({
-            sessionId: existingId,
-            sessionFile: file,
-            cwd: cwd ?? existing?.cwd ?? null,
-            intent: "open",
-          })
-          .catch(() => {});
         setSwitchingToFile(null);
         navigate("session");
         void refreshModelState();
@@ -2371,7 +2329,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           sessionFile: file,
           processAlive: false,
         });
-        checkColdHistory(openId, file, cwd ?? existing?.cwd ?? null);
+        checkColdHistory(openId, file);
         setSwitchingToFile(null);
         navigate("session");
         void refreshModelState();
@@ -2404,7 +2362,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // 冷打开不再 spawn：modelLabel 刷新显式补上（现状挂在 startPromise 里，§3.1），
       // 冷目标走 getModelState 的 A5 回退展示 pi 配置默认模型
       void refreshModelState();
-      checkColdHistory(openId, file, cwd ?? null);
+      checkColdHistory(openId, file);
 
       const startedAt = allSessionsRef.current.find((s) => s.file === file)?.startedAt;
 
@@ -2527,6 +2485,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       activeSessionFile,
       navigationRevision,
       readNavigationRevision,
+      isSessionInputTarget,
       attentionFiles: bucketsState.attentionFiles,
       runningFiles,
       pinnedFiles,
@@ -2583,6 +2542,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       activeSessionFile,
       navigationRevision,
       readNavigationRevision,
+      isSessionInputTarget,
       bucketsState.attentionFiles,
       runningFiles,
       pinnedFiles,

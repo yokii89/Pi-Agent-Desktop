@@ -41,7 +41,6 @@ import { normalizeTurnFileChangesHistory } from "../../shared/turnFileChanges";
 import { parseVoiceSettings } from "../../shared/voice";
 import { clampWallpaperDim, normalizeWallpaperPath } from "../../shared/wallpaper";
 import { envelope } from "../ipc/envelope";
-import { onPrefetchSettingChanged } from "../session/speculativePrefetch";
 import { applyAppIcon } from "../window/appIconApply";
 import { applyTrayEnabled } from "../window/tray";
 import {
@@ -216,7 +215,6 @@ function sanitizePatch(patch: unknown): Partial<PideskSettings> {
         break;
       case "showInTray":
       case "browserEnabled":
-      case "sessionPrefetchEnabled":
       case "welcomeRecentsEnabled":
         if (typeof value === "boolean") clean[key] = value;
         break;
@@ -342,10 +340,6 @@ export function registerSettingsIpc(): void {
         applyTrayEnabled(next.showInTray);
         // 任何写入方（含设置页以外的调用）改了图标都要就地换图，否则界面与设置不一致
         if (next.appIcon !== previousIcon) applyAppIcon(next.appIcon);
-        // speculative 预热开关：关闭时回收无用 speculative 实例
-        if ("sessionPrefetchEnabled" in (patch as object)) {
-          onPrefetchSettingChanged(next.sessionPrefetchEnabled === true);
-        }
         return next;
       }),
   );

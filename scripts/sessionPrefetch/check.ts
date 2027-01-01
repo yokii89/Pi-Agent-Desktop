@@ -15,11 +15,11 @@ const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const { values } = parseArgs({
   options: {
-    runs: { type: "string", default: "5" },
+    runs: { type: "string", default: "1" },
     thinking: { type: "string", default: "collapsed" },
     scenario: { type: "string" },
     dwell: { type: "string" },
-    prefetch: { type: "string", default: "both" },
+    mode: { type: "string" },
     output: { type: "string" },
     "reuse-build": { type: "boolean", default: false },
   },
@@ -28,20 +28,19 @@ const runs = Number(values.runs);
 assert.ok(Number.isInteger(runs) && runs >= 1 && runs <= 30);
 assert.ok(values.thinking === "collapsed" || values.thinking === "expand");
 assert.ok(!values.scenario || values.scenario === "new" || values.scenario === "history");
-assert.ok(["on", "off", "both"].includes(values.prefetch));
-const dwells = values.dwell ? values.dwell.split(",").map(Number) : [0, 500, 1000, 3000, 5000];
+assert.ok(!values.mode || values.mode === "full" || values.mode === "plan");
+const dwells = values.dwell ? values.dwell.split(",").map(Number) : [5000];
 assert.ok(dwells.every((dwell) => [0, 500, 1000, 3000, 5000].includes(dwell)));
 const directory = path.resolve(
   root,
-  values.output ??
-    `artifacts/session-prefetch/${new Date().toISOString().replaceAll(/[:.]/g, "-")}`,
+  values.output ?? `artifacts/session-startup/${new Date().toISOString().replaceAll(/[:.]/g, "-")}`,
 );
 await mkdir(directory, { recursive: true });
 assert.ok(
   !(await readdir(directory)).includes("results.json"),
   "Output already contains a run; choose another --output",
 );
-console.log(`Prefetch benchmark: ${directory}`);
+console.log(`Session startup regression: ${directory}`);
 const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 async function treeFingerprints(relative: string): Promise<{ file: string; sha256: string }[]> {
   const files = await readdir(path.join(root, relative), { recursive: true, withFileTypes: true });
@@ -73,7 +72,7 @@ const configs = await Promise.all(
   ].map(async (file) => ({ file, sha256: digest(await readFile(path.join(root, file))) })),
 );
 const sourceFingerprint = digest(JSON.stringify([...sources, ...configs]));
-const stampFile = path.join(root, "dist/prefetch-benchmark-build.json");
+const stampFile = path.join(root, "dist/session-startup-check-build.json");
 if (!values["reuse-build"]) {
   for (const project of ["packages/view-sdk/tsconfig.build.json", "tsconfig.main.json"]) {
     await new Promise<void>((resolve, reject) => {
@@ -95,7 +94,7 @@ if (!values["reuse-build"]) {
   assert.equal(
     JSON.parse(await readFile(stampFile, "utf8")).sourceFingerprint,
     sourceFingerprint,
-    "Sources changed since benchmark build; remove --reuse-build",
+    "Sources changed since regression build; remove --reuse-build",
   );
 }
 const bundles = (
@@ -125,7 +124,7 @@ const metadata = {
   scripts,
   resourceSamplingMs: 100,
   methodology:
-    "Full production application, fresh Electron/profile per trial, native mouse/text input, real prefetch and SDK, loopback fixed SSE. No user credentials or extensions. Renderer DOM/viewport + frame + post-frame task for visible metrics; 9-ping minimum-RTT clock alignment before/after.",
+    "Full production application, fresh Electron/profile per trial, native mouse/text input, normal cold startup and SDK, loopback fixed SSE. No user credentials or extensions. Renderer DOM/viewport + frame + post-frame task for visible metrics; 9-ping minimum-RTT clock alignment before/after.",
 };
 const host = path.join(directory, "host");
 await mkdir(host);
@@ -144,15 +143,20 @@ for (const name of ["host", "preload", "renderer", "modelFixture", "analyze"]) {
 }
 await writeFile(
   path.join(host, "package.json"),
-  JSON.stringify({ name: "pidesk-prefetch-benchmark", main: "host.mjs" }),
+  JSON.stringify({ name: "pidesk-session-startup-regression", main: "host.mjs" }),
 );
-const variants: { scenario: TrialConfig["scenario"]; enabled: boolean; dwellMs: number }[] = [];
+const variants: {
+  scenario: TrialConfig["scenario"];
+  mode: TrialConfig["mode"];
+  dwellMs: number;
+}[] = [];
 for (const scenario of values.scenario
   ? ([values.scenario] as TrialConfig["scenario"][])
   : (["new", "history"] as const)) {
-  if (values.prefetch !== "on") variants.push({ scenario, enabled: false, dwellMs: 0 });
-  if (values.prefetch !== "off")
-    for (const dwellMs of dwells) variants.push({ scenario, enabled: true, dwellMs });
+  for (const mode of values.mode
+    ? [values.mode as TrialConfig["mode"]]
+    : (["full", "plan"] as const))
+    for (const dwellMs of dwells) variants.push({ scenario, mode, dwellMs });
 }
 let random = metadata.seed;
 function shuffle<T>(input: T[]): T[] {
@@ -169,16 +173,10 @@ function shuffle<T>(input: T[]): T[] {
 const trials: TrialResult[] = [];
 for (let round = 1; round <= runs; round++) {
   for (const variant of shuffle(variants)) {
-    const id =
-      "r" +
-      round +
-      "-" +
-      variant.scenario +
-      "-" +
-      (variant.enabled ? `on-${variant.dwellMs}` : "off-0");
+    const id = `r${round}-${variant.scenario}-${variant.mode}-${variant.dwellMs}`;
     const trialDirectory = path.join(directory, id);
     await mkdir(trialDirectory);
-    const temp = await mkdtemp(path.join(os.tmpdir(), "PiDesk prefetch "));
+    const temp = await mkdtemp(path.join(os.tmpdir(), "PiDesk startup "));
     const profile = path.join(temp, "userData");
     const workspace = path.join(temp, "workspace");
     const agent = path.join(temp, "agent");
@@ -197,7 +195,7 @@ for (let round = 1; round <= runs; round++) {
         agent,
         "sessions",
         encoded,
-        "2026-12-01T00-00-00-000Z_prefetch-history.jsonl",
+        "2026-12-01T00-00-00-000Z_startup-history.jsonl",
       ),
     };
     const configFile = path.join(temp, "trial.json");
@@ -205,7 +203,8 @@ for (let round = 1; round <= runs; round++) {
     await writeFile(
       path.join(profile, "settings.json"),
       JSON.stringify({
-        sessionPrefetchEnabled: variant.enabled,
+        // Deliberately retain an old enabled preference: it must have no effect.
+        sessionPrefetchEnabled: true,
         defaultProjectDir: workspace,
         locale: "en-US",
         splashEnabled: false,
@@ -241,7 +240,7 @@ for (let round = 1; round <= runs; round++) {
               APPDATA: temp,
               LOCALAPPDATA: temp,
               PI_CODING_AGENT_DIR: agent,
-              PIDESK_PREFETCH_CONFIG: configFile,
+              PIDESK_STARTUP_CONFIG: configFile,
             },
           },
         );
@@ -252,7 +251,7 @@ for (let round = 1; round <= runs; round++) {
         child.stderr.on("data", (chunk) => {
           log += chunk;
         });
-        const timeout = setTimeout(() => child.kill(), 60000);
+        const timeout = setTimeout(() => child.kill(), 90000);
         child.once("error", reject);
         child.once("exit", (code) => {
           clearTimeout(timeout);
@@ -263,15 +262,18 @@ for (let round = 1; round <= runs; round++) {
       const result = JSON.parse(
         await readFile(path.join(trialDirectory, "result.json"), "utf8"),
       ) as TrialResult;
-      assert.equal(code === 0, result.status === "passed", "Host exit/result mismatch");
+      if ((code === 0) !== (result.status === "passed")) {
+        result.status = "failed";
+        result.error = `${result.error ? `${result.error}\n` : ""}Host exit/result mismatch (${code})`;
+      }
       trials.push(result);
       console.log(
         id +
           ": " +
           result.status +
           " " +
-          (result.prefetch?.outcome ?? result.error?.split("\n")[0]) +
-          (result.metrics ? ` answer=${result.metrics.sendToVisibleAnswerMs.toFixed(1)}ms` : ""),
+          (result.error?.split("\n")[0] ?? "cold + reused") +
+          (result.metrics ? ` answer=${result.metrics[0].sendToVisibleAnswerMs.toFixed(1)}ms` : ""),
       );
     } finally {
       const relative = path.relative(os.tmpdir(), temp);

@@ -7,6 +7,7 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserWindow } from "electron";
+import type { ComputerTaskSnapshot } from "../../src/shared/computer/tasks";
 import type { PiAgentEvent } from "../../src/shared/ipc";
 
 /** Real SDK + production host and helper, using only the dedicated native fixture. */
@@ -48,22 +49,88 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
   let executionVerified = false;
   let backgroundVerified = false;
   let backgroundRead = false;
+  let completionReviews = 0;
   let guideFollowed = false;
   let automaticShares = 0;
   let automaticGuides = 0;
+  let voiceFeedbacks = 0;
+  let voiceAcceptedAt = 0;
   const server = createServer(async (req, res) => {
     try {
       assert.equal(req.url, "/v1/chat/completions");
       let text = "";
       for await (const chunk of req) text += chunk;
       const body = JSON.parse(text) as {
-        tools: { function: { name: string } }[];
+        tools?: { function: { name: string } }[];
         messages: { role: string; content: unknown }[];
       };
-      const registered = body.tools.map((tool) => tool.function.name);
+      if (
+        body.messages.some(
+          (m) =>
+            m.role === "system" &&
+            typeof m.content === "string" &&
+            m.content.startsWith("Independently verify completion of a local desktop task"),
+        )
+      ) {
+        assert.ok(round === 3 || round === 4);
+        assert.equal(body.tools?.length ?? 0, 0, "completion review has no executable tools");
+        const users = body.messages.filter((m) => m.role === "user");
+        assert.equal(users.length, 1, "review uses only isolated task evidence");
+        const content = users[0].content as { type: string; text?: string }[];
+        assert.ok(Array.isArray(content));
+        const data = content.filter((c) => c.type === "text").map((c) => JSON.parse(c.text ?? ""));
+        const goal = data.find((d) => d.originalGoal);
+        assert.equal(
+          goal?.originalGoal,
+          round === 3
+            ? "Enter bilingual fixture text and verify the result"
+            : "Enter background bilingual fixture text and verify the result",
+        );
+        assert.equal(goal.criteria[0].kind, round === 3 ? "visual" : "semantic");
+        assert.equal(content.filter((c) => c.type === "image_url").length, round === 3 ? 2 : 0);
+        const before = data.find((d) => d.stage === "baseline");
+        const after = data.find((d) => d.stage === "fresh");
+        const expected = round === 3 ? "SDK 前台 English" : "SDK 后台 English";
+        assert.notEqual(
+          before.controls.find((c: { automationId: string }) => c.automationId === "1")?.value,
+          expected,
+        );
+        assert.equal(
+          after.controls.find((c: { automationId: string }) => c.automationId === "1")?.value,
+          expected,
+        );
+        assert.ok(data.every((d) => !JSON.stringify(d).includes("hwnd")));
+        completionReviews++;
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        for (const [delta, finish_reason] of [
+          [
+            {
+              role: "assistant",
+              content: JSON.stringify({
+                goal: "met",
+                criteria: [
+                  {
+                    before: "not_met",
+                    after: "met",
+                    evidence: `The requested result is visible: ${expected}`,
+                  },
+                ],
+              }),
+            },
+            null,
+          ],
+          [{}, "stop"],
+        ])
+          res.write(
+            `data: ${JSON.stringify({ id: `review-${round}`, object: "chat.completion.chunk", model: "fixture-vision", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+          );
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      const registered = (body.tools ?? []).map((tool) => tool.function.name);
       assert.ok(registered.includes("computer_observe"));
       assert.ok(registered.includes("computer_demo_step"));
-      assert.equal(registered.includes("computer_act"), [3, 4, 8].includes(round));
+      assert.equal(registered.includes("computer_act"), [3, 4, 8, 13].includes(round));
       assert.ok(registered.includes("computer_request_guide"));
       assert.ok(registered.includes("computer_finish"));
       assert.ok(registered.includes("computer_locate"));
@@ -93,6 +160,51 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
           titleHint: "PiDesk Computer Fixture",
           purpose: "Teach me to press the fixture button in two steps",
         });
+      } else if (round === 12 || round === 13) {
+        const tool = body.messages.filter((m) => m.role === "tool").at(-1);
+        assert.ok(tool && typeof tool.content === "string");
+        const value = JSON.parse(tool.content);
+        if (request === 2) {
+          assert.equal(value.status, "shared");
+          assert.equal(value.permission, "read");
+          assert.equal(value.technique, "foreground");
+          automaticShares++;
+          call("computer_observe", {});
+        } else if (request === 4 || request === 6) {
+          assert.equal(value.kind, "demo");
+          assert.equal(value.injected, false);
+          assert.equal(value.guide.reason, "cleared");
+          assert.equal(value.observation, undefined);
+          assert.ok(
+            Date.now() - voiceAcceptedAt < 5000,
+            "voice feedback must not wait for the 60s Guide timeout",
+          );
+          const feedback = `Continuous voice feedback ${round}/${request === 4 ? 1 : 2}`;
+          assert.ok(
+            body.messages.some(
+              (m) => m.role === "user" && JSON.stringify(m.content).includes(feedback),
+            ),
+            "SDK steering must reach the same conversation",
+          );
+          voiceFeedbacks++;
+          call("computer_observe", {});
+        } else {
+          assert.equal(value.permission, "read");
+          assert.equal(value.technique, "foreground");
+          assert.ok(value.observationId);
+          assert.notEqual(value.observationId, observationId);
+          observationId = value.observationId;
+          if (request === 7) {
+            emit({ content: "Voice feedback continued the same read-only Guide twice." });
+            emit({}, "stop");
+          } else {
+            call("computer_demo_step", {
+              observationId,
+              description: "Tell me when you need help",
+              annotations: [{ kind: "box", x: 10, y: 10, width: 100, height: 60, label: "Guide" }],
+            });
+          }
+        }
       } else if (round >= 9) {
         const tool = body.messages.filter((m) => m.role === "tool").at(-1);
         assert.ok(tool && typeof tool.content === "string");
@@ -156,6 +268,10 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
             observationId: observation.observationId,
             description: "请自己点击 Press me，标注不会挡住点击",
             annotations: [{ kind: "box", elementId: button.id, label: "点击 Press me" }],
+            // A live provider also supplied these legacy hints alongside annotations.
+            elementId: button.id,
+            x: 1,
+            y: 1,
           });
         } else {
           guideFollowed = true;
@@ -244,11 +360,17 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
             call("computer_finish", {
               observationId: o.observationId,
               summary: "Background text survived independent readback",
-              checks: [{ elementId: input.id, property: "value", equals: "SDK 后台 English" }],
+              criteria: [
+                {
+                  kind: "semantic",
+                  condition: "The Name field contains the requested bilingual text",
+                },
+              ],
             });
           }
         } else {
           assert.equal(value.status, "verified");
+          assert.equal(value.verification.method, "model");
           backgroundVerified = true;
           emit({ content: "Verified background controls" });
           emit({}, "stop");
@@ -298,9 +420,16 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
             observationId: o.observationId,
             summary: "Bilingual input is visible in the fixture",
             checks: [{ elementId: input.id, property: "value", equals: "SDK 前台 English" }],
+            criteria: [
+              {
+                kind: "visual",
+                condition: "The Name field visibly displays the requested bilingual text",
+              },
+            ],
           });
         } else {
           assert.equal(value.status, "verified");
+          assert.equal(value.verification.method, "model");
           executionVerified = true;
           emit({ content: "Verified bilingual fixture result" });
           emit({}, "stop");
@@ -459,11 +588,11 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       .entries.filter((entry) => entry.placement === "access-mode")
       .map((entry) => entry.key);
     for (round of guideRequestsOnly
-      ? [7, 8, 9, 10, 11]
+      ? [7, 8, 9, 10, 11, 12, 13]
       : observeOnly
         ? [0, 1, 2, 5]
-        : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
-      const writable = [3, 4, 8].includes(round);
+        : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
+      const writable = [3, 4, 8, 13].includes(round);
       await api.promptSession(sessionId, writable ? "/plan off" : "/plan on", { source: "local" });
       const modeDeadline = Date.now() + 10000;
       while (!views.areSessionAccessModesConfirmed(sessionId, modeKeys)) {
@@ -509,7 +638,9 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
             ? "Teach me to use the already open PiDesk Computer Fixture in two steps"
             : round === 3
               ? "Enter bilingual fixture text and verify the result"
-              : "Observe and demonstrate only",
+              : round === 4
+                ? "Enter background bilingual fixture text and verify the result"
+                : "Observe and demonstrate only",
           options,
         ),
         "started",
@@ -521,11 +652,11 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
         if (modelError) throw modelError;
         assert.ok(Date.now() < until, "SDK desktop round must settle");
         const confirmation = broker.snapshot(sessionId)?.confirmation;
-        const guide = broker.snapshot(sessionId)?.guide;
+        const guide: ComputerTaskSnapshot["guide"] = broker.snapshot(sessionId)?.guide;
         const sharing = broker.guideRequests.snapshot(sessionId);
         if (
           round >= 7 &&
-          round <= 9 &&
+          (round <= 9 || round === 12 || round === 13) &&
           sharing?.state === "choosing" &&
           decidedRequest !== sharing.requestId
         ) {
@@ -551,6 +682,33 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
               "read",
               "full access is only the upper bound",
             );
+        }
+        if (
+          (round === 12 || round === 13) &&
+          guide?.state === "waiting" &&
+          !followedGuides.has(guide.id)
+        ) {
+          followedGuides.add(guide.id);
+          const token = api.getSessionProcessToken(sessionId);
+          assert.ok(token);
+          const liveGuide = broker.guideVoiceState(sessionId, token);
+          assert.ok(liveGuide);
+          assert.equal(liveGuide.guideId, guide.id);
+          await assert.rejects(
+            api.guideFeedbackSession(sessionId, {}, liveGuide.inputId, liveGuide.callId, "forged"),
+            /VOICE_GUIDE_CHANGED/,
+          );
+          broker.releaseGuideVoice(sessionId, token, "stale-guide");
+          assert.equal(broker.guideVoiceState(sessionId, token)?.guideId, guide.id);
+          voiceAcceptedAt = Date.now();
+          await api.guideFeedbackSession(
+            sessionId,
+            token,
+            liveGuide.inputId,
+            liveGuide.callId,
+            `Continuous voice feedback ${round}/${followedGuides.size}`,
+          );
+          broker.releaseGuideVoice(sessionId, token, guide.id);
         }
         if (
           [6, 7, 8].includes(round) &&
@@ -609,17 +767,19 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       const tools = stream.filter((event) => event.type === "tool_execution_end");
       assert.equal(
         tools.length,
-        round === 7 || round === 8
-          ? 4
-          : round === 0 || round === 9
-            ? 2
-            : round === 5 || round === 6
-              ? 3
-              : round === 4
-                ? 6
-                : round === 3
-                  ? 4
-                  : 1,
+        round === 12 || round === 13
+          ? 6
+          : round === 7 || round === 8
+            ? 4
+            : round === 0 || round === 9
+              ? 2
+              : round === 5 || round === 6
+                ? 3
+                : round === 4
+                  ? 6
+                  : round === 3
+                    ? 4
+                    : 1,
       );
       if (round === 4 || round === 5)
         assert.ok(
@@ -634,8 +794,10 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       );
     }
     if (!guideRequestsOnly) assert.ok(imageSent && demonstration);
+    assert.equal(completionReviews, observeOnly || guideRequestsOnly ? 0 : 2);
     assert.equal(guideFollowed, !observeOnly);
-    assert.equal(automaticShares, observeOnly ? 0 : 2);
+    assert.equal(automaticShares, observeOnly ? 0 : 4);
+    assert.equal(voiceFeedbacks, observeOnly ? 0 : 4);
     assert.equal(automaticGuides, observeOnly ? 0 : 2);
     if (!guideRequestsOnly)
       assert.ok(
@@ -657,6 +819,7 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       );
     const messages = await api.fetchSessionMessages(sessionId);
     const jsonl = await readFile(state.sessionFile, "utf8");
+    assert.ok(!jsonl.includes("finishReview") && !jsonl.includes("reviewId"));
     assert.ok(jsonl.includes('"type":"image"') && jsonl.includes(observationId));
     assert.ok(!jsonl.includes("fixture-secret"));
     const projected = remote.projectRemoteMessages(messages);
@@ -669,7 +832,23 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       ),
     );
     assert.ok(!JSON.stringify(projected).includes("base64"));
+    if (!observeOnly) {
+      assert.ok(
+        jsonl.includes("Continuous voice feedback 12/1") &&
+          jsonl.includes("Continuous voice feedback 13/2"),
+      );
+      assert.ok(!jsonl.includes("canInterrupt") && !jsonl.includes("continuousVoice:snapshot"));
+    }
     // A host visibility change revokes a prepared task before another input can use it.
+    await api.promptSession(sessionId, "/plan on", { source: "local" });
+    const finalModeDeadline = Date.now() + 10000;
+    while (!views.areSessionAccessModesConfirmed(sessionId, modeKeys)) {
+      assert.ok(
+        Date.now() < finalModeDeadline,
+        "Final read-only share requires confirmed plan mode",
+      );
+      await delay(20);
+    }
     const {
       choices: [choice],
     } = await broker.choices(sessionId);
@@ -683,6 +862,14 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
           ? "Computer P1: production host, real SDK read-only observation/demo/JSONL, zero input, remote/unknown denial, hidden-window revocation: OK"
           : "Computer P1/P2/background: production host, real SDK observe/locate/act/finish, foreground and background bilingual input, one button each, focus preserved, fresh evidence/JSONL, remote/unknown denial and hidden-window revocation: OK",
     );
+    if (!observeOnly)
+      console.log(
+        "Continuous Guide feedback: four real SDK steers across plan/full access, immediate wait settlement, fresh observations, original conversation/JSONL, no read-to-write upgrade or stale Runtime acceptance: OK",
+      );
+    if (!observeOnly && !guideRequestsOnly)
+      console.log(
+        "Computer completion review: real SDK foreground visual and background semantic review, original local goal, isolated tool-free model requests, independent host recapture and final verified results: OK",
+      );
   } finally {
     if (sessionId) {
       api.disposeSession(sessionId);

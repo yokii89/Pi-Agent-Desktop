@@ -27,7 +27,7 @@ function home() {
 
 describe("runtime reconciliation preserves unsubmitted home drafts", () => {
   it.each<SessionRuntimeState>(["ready", "idle", "failed", "cold"])(
-    "%s does not turn a prewarmed empty bucket into a conversation",
+    "%s does not turn an explicitly started empty bucket into a conversation",
     (state) => {
       const next = reconcileSessionRuntime(home(), snapshot(state));
       expect(getActiveBucket(next)?.phase).toBe("empty");

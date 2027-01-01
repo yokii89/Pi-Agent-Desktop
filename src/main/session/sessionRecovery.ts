@@ -8,8 +8,7 @@ import type {
 } from "../../shared/ipc";
 import { getSettings } from "../settings/settings";
 import { getPiAgentDir } from "./piInfo";
-import { sessionFileInUse, startRecoveredSession, waitForSessionDisposal } from "./piSession";
-import { reclaimSpeculativeSessions } from "./runtimeCoordinator";
+import { sessionFileInUse, startRecoveredSession } from "./piSession";
 import { encodeCwdToSessionDir, getSessionMeta, resolveSessionFile } from "./sessionHistory";
 
 const recovering = new Set<string>();
@@ -137,7 +136,6 @@ export async function recoverSession(request: unknown): Promise<RecoveredSession
     ) {
       throw new Error("RECOVERY_INVALID_SOURCE");
     }
-    await Promise.all(reclaimSpeculativeSessions().map(waitForSessionDisposal));
     const id = randomUUID();
     const targetDir = path.join(sessionRoot(), encodeCwdToSessionDir(cwd));
     const started = await startRecoveredSession(

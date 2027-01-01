@@ -25,7 +25,7 @@
     "gen:file-icons": "node scripts/generate-file-icons.mjs",
     "fixtures:office": "node scripts/officePreview/generateFixtures.ts",
     "bench:office": "node scripts/officePreview/benchmark.ts",
-    "bench:prefetch": "node scripts/sessionPrefetch/benchmark.ts",
+    "check:session-startup": "node scripts/sessionPrefetch/check.ts",
     "check:agent-runtime": "pnpm run build:view-sdk && tsc -p tsconfig.main.json && node scripts/agentRuntime/check.ts",
     "check:pdf-preview": "node scripts/pdfPreview/regression.ts",
     "gen:app-icon": "node scripts/generate-app-icon.mjs",

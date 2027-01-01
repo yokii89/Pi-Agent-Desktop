@@ -5,7 +5,7 @@ import { turnFileChangesService } from "../services/turnFileChangesService";
 import { claimFile, patchBucket, type SessionBucketsState } from "./sessionBuckets";
 import { notifySessionRuntimeContext } from "./sessionContextBridge";
 
-/** 运行时就绪不等于已提交任务：预启动的空桶继续使用首页和首页草稿。 */
+/** 运行时就绪不等于已提交任务：显式操作启动的空桶继续使用首页和首页草稿。 */
 export function reconcileSessionRuntime(
   state: SessionBucketsState,
   runtime: SessionRuntimeSnapshot,

@@ -17,18 +17,23 @@ const task = taskFlag ? args.splice(0, 2)[1] : undefined;
 if (taskFlag && task !== "reconciliation") throw new Error("Expected live task reconciliation");
 const observeOnly = args[0] === "--observe-only" && args.length === 1;
 const guideRequestsOnly = args[0] === "--guide-requests" && args.length === 1;
+const sdkOnly = args[0] === "--sdk-only" && args.length === 1;
 const live = args[0] === "--live-newapi" && args.length === 3;
-if ((args.length && !observeOnly && !guideRequestsOnly && !live) || (task && !live))
+if ((args.length && !observeOnly && !guideRequestsOnly && !sdkOnly && !live) || (task && !live))
   throw new Error(
-    "Expected [--packaged directory] [--live-task reconciliation] [--observe-only | --guide-requests | --live-newapi credential model]",
+    "Expected [--packaged directory] [--live-task reconciliation] [--observe-only | --guide-requests | --sdk-only | --live-newapi credential model]",
   );
-const report = task
-  ? await (async () => {
-      const parent = path.join(root, "artifacts/computer-reconciliation");
-      await mkdir(parent, { recursive: true });
-      return mkdtemp(path.join(parent, packaged ? "win-unpacked-" : "development-"));
-    })()
-  : undefined;
+const report =
+  task || sdkOnly
+    ? await (async () => {
+        const parent = path.join(
+          root,
+          sdkOnly ? "artifacts/computer-completion" : "artifacts/computer-reconciliation",
+        );
+        await mkdir(parent, { recursive: true });
+        return mkdtemp(path.join(parent, packaged ? "win-unpacked-" : "development-"));
+      })()
+    : undefined;
 const temp = await mkdtemp(
   path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), "PiDesk computer P0 "),
 );
@@ -59,22 +64,22 @@ const run = (exe: string, args: string[], env = process.env, windowsHide = true)
   });
 try {
   // Paid-model runs exercise the SDK path; native input has its own independent gate.
-  if (!observeOnly && !guideRequestsOnly && !live)
+  if (!observeOnly && !guideRequestsOnly && !sdkOnly && !live)
     await run(process.execPath, [
       "scripts/computerUse/nativeCheck.ts",
       ...(packaged ? ["--packaged", packaged] : []),
     ]);
-  if (!observeOnly && !guideRequestsOnly && !live)
+  if (!observeOnly && !guideRequestsOnly && !sdkOnly && !live)
     await run(process.execPath, [
       "scripts/computerUse/backgroundCheck.ts",
       ...(packaged ? ["--packaged", packaged] : []),
     ]);
-  if (!observeOnly && !guideRequestsOnly && !live)
+  if (!observeOnly && !guideRequestsOnly && !sdkOnly && !live)
     await run(process.execPath, [
       "scripts/computerUse/backgroundFaultCheck.ts",
       ...(packaged ? ["--packaged", packaged] : []),
     ]);
-  if (!observeOnly && !guideRequestsOnly && !live)
+  if (!observeOnly && !guideRequestsOnly && !sdkOnly && !live)
     await run(process.execPath, [
       "scripts/computerUse/guideCheck.ts",
       ...(packaged ? ["--packaged", packaged] : []),
@@ -139,42 +144,43 @@ try {
     path.join(host, "renderer.html"),
     '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'"><script src="renderer.js"></script>',
   );
-  await build({
-    configFile: false,
-    logLevel: live ? "error" : "warn",
-    define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [
-      {
-        name: "computer-control-contexts",
-        enforce: "pre",
-        resolveId(source, importer) {
-          if (
-            importer &&
-            /\/(?:DesktopVoiceInput|ComputerControl|ComputerGuideRequest|TitleBar|SessionHeader|TaskInputToolbar|ContextUsageChip|NavHistory|useT)\.tsx?$/.test(
-              importer.replace(/\\/g, "/"),
-            ) &&
-            /^(?:\.\.\/)+stores\/(?:sessionStore|uiStore|composerStore|extensionViewStore)$/.test(
-              source,
+  if (!sdkOnly)
+    await build({
+      configFile: false,
+      logLevel: live ? "error" : "warn",
+      define: { "process.env.NODE_ENV": '"production"' },
+      plugins: [
+        {
+          name: "computer-control-contexts",
+          enforce: "pre",
+          resolveId(source, importer) {
+            if (
+              importer &&
+              /\/(?:DesktopVoiceInput|ContinuousVoiceInput|SessionVoiceControls|ComputerControl|ComputerGuideRequest|TitleBar|SessionHeader|TaskInputToolbar|ContextUsageChip|NavHistory|useT)\.tsx?$/.test(
+                importer.replace(/\\/g, "/"),
+              ) &&
+              /^(?:\.\.\/)+stores\/(?:sessionStore|uiStore|composerStore|extensionViewStore)$/.test(
+                source,
+              )
             )
-          )
-            return path.join(root, "scripts/computerUse/controlFixture.ts").replace(/\\/g, "/");
+              return path.join(root, "scripts/computerUse/controlFixture.ts").replace(/\\/g, "/");
+          },
+        },
+      ],
+      esbuild: { jsx: "automatic" },
+      build: {
+        emptyOutDir: false,
+        outDir: host,
+        minify: false,
+        lib: {
+          entry: path.join(root, "scripts/computerUse/controlRenderer.tsx"),
+          name: "ComputerControlProbe",
+          formats: ["iife"],
+          fileName: () => "controlRenderer.js",
+          cssFileName: "controlRenderer",
         },
       },
-    ],
-    esbuild: { jsx: "automatic" },
-    build: {
-      emptyOutDir: false,
-      outDir: host,
-      minify: false,
-      lib: {
-        entry: path.join(root, "scripts/computerUse/controlRenderer.tsx"),
-        name: "ComputerControlProbe",
-        formats: ["iife"],
-        fileName: () => "controlRenderer.js",
-        cssFileName: "controlRenderer",
-      },
-    },
-  });
+    });
   await writeFile(
     path.join(host, "control.html"),
     '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\'; font-src \'self\' data:"><link rel="stylesheet" href="controlRenderer.css"><script src="controlRenderer.js"></script>',
@@ -213,6 +219,7 @@ try {
       PIDESK_COMPUTER_LIVE_REPORT: report,
       PIDESK_COMPUTER_OBSERVE_ONLY: observeOnly ? "1" : undefined,
       PIDESK_COMPUTER_GUIDE_REQUEST_ONLY: guideRequestsOnly ? "1" : undefined,
+      PIDESK_COMPUTER_SDK_ONLY: sdkOnly ? "1" : undefined,
       ELECTRON_RUN_AS_NODE: undefined,
     },
     false,
@@ -232,7 +239,10 @@ try {
       "): " +
       (await readFile(result, "utf8")),
   );
-  if (report) console.log(`Task report: ${report}`);
+  if (report) {
+    if (sdkOnly) await cp(result, path.join(report, "result.txt"));
+    console.log(`Task report: ${report}`);
+  }
 } finally {
   // temp is the exact directory created above; no project or user profile is removed.
   await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

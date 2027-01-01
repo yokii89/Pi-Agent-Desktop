@@ -117,7 +117,7 @@ describe("createSessionRunSignalTracker 收口", () => {
 
   it("没有终态 agent_end 时 settled(aborted) 兜底；未见 agent_start 的 settled 静默", () => {
     const { events, push } = harness();
-    // 预热 / 空闲实例也会推 settled，不能凭空发终态
+    // 空闲实例也会推 settled，不能凭空发终态
     push({ type: "event", payload: { type: "agent_settled", aborted: true } });
     expect(events).toEqual([]);
     push({ type: "event", payload: { type: "agent_start" } });

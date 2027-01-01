@@ -21,7 +21,6 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("./settings/remoteStore", () => ({ revokeRemoteForProjectChanges: fixtures.revoke }));
-vi.mock("./session/speculativePrefetch", () => ({ onPrefetchSettingChanged: vi.fn() }));
 vi.mock("./window/appIconApply", () => ({ applyAppIcon: vi.fn() }));
 vi.mock("./window/tray", () => ({ applyTrayEnabled: vi.fn() }));
 

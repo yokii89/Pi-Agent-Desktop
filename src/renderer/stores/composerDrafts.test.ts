@@ -327,7 +327,7 @@ function contextItem(id: string): BrowserContextItem {
 }
 
 describe("draft ownership across startup and asynchronous work", () => {
-  it("keeps prewarming on the home draft and migrates the same object only on submission", () => {
+  it("keeps explicit startup on the home draft and migrates the same object only on submission", () => {
     const store = new ComposerDraftStore();
     save(store, "home:", "draft before opening / or changing model");
     const original = store.bind("home:");

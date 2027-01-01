@@ -229,11 +229,6 @@ export interface PideskSettings {
    * 超限时 start 失败并提示，不自动杀最旧会话。
    */
   maxParallelSessions: number;
-  /**
-   * 是否启用 speculative 会话预热（docs/design/16 Phase G，默认关闭）。
-   * 仅在 active 会话稳定、有空余额度时预热；显式启动永远优先。
-   */
-  sessionPrefetchEnabled: boolean;
   nativeFeatures: NativeFeatures;
   /** Device-local speech configuration; never part of account settings sync. */
   voice: VoiceSettings;
@@ -1140,7 +1135,7 @@ export interface SessionStartRequest {
   sessionFile?: string;
   /**
    * 启动原因（docs/design/16 §8.1）；缺省 manual。
-   * 供 runtime coordinator 日志、调度与 speculative 回收策略使用。
+   * 供 runtime coordinator 日志、调度与启动失败反馈使用。
    */
   reason?: SessionStartReason;
 }

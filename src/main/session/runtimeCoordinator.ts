@@ -23,14 +23,7 @@ import {
   getSessionPid,
   hasSession,
   startSession,
-  waitForSessionDisposal,
 } from "./piSession";
-import { emitPrefetchDiagnostic } from "./prefetchDiagnostics";
-import {
-  canReclaimSpeculative,
-  canSupersedeSpeculative,
-  isSpeculativeCreatedBy,
-} from "./speculativeReclaim";
 
 export interface CoordinatorStartRequest extends SessionStartRequest {
   reason?: SessionStartReason;
@@ -46,8 +39,6 @@ export interface RuntimeRecord {
   startedAt: number | null;
   lastActivityAt: number | null;
   extensionFingerprint: string | null;
-  /** 显式用户使用过（send/view-action/manual）；speculative 只有 false 时可回收。 */
-  usedByUser: boolean;
   errorCode?: SessionRuntimeErrorCode;
   errorMessage?: string;
   /** ready barrier 的 inflight Promise（同 id 合流）。 */
@@ -58,71 +49,11 @@ const records = new Map<SessionId, RuntimeRecord>();
 /** 激活/启动互斥：sessionId + contributionKey，同 key 合并重复点击。 */
 const activationLocks = new Map<string, Promise<unknown>>();
 
-/** Phase G：预热与 ready 延迟统计（内存，不落盘）。 */
-export const prefetchStats = {
-  attempts: 0,
-  skippedLimit: 0,
-  reclaimed: 0,
-  /** view-action → ready 延迟样本（ms）。 */
-  readySamples: [] as number[],
-  /** send → ready 延迟样本（ms，docs/design/44 A4）。 */
-  sendSamples: [] as number[],
-  /** 显式启动时实例已 ready（命中）/ 未 ready（含在途预热）的次数。 */
-  hits: 0,
-  misses: 0,
-};
-
-const MAX_READY_SAMPLES = 50;
-
-function pushSample(samples: number[], ms: number): void {
-  samples.push(ms);
-  if (samples.length > MAX_READY_SAMPLES) {
-    samples.splice(0, samples.length - MAX_READY_SAMPLES);
-  }
-}
-
-export function recordReadyLatency(ms: number): void {
-  pushSample(prefetchStats.readySamples, ms);
-}
-
-/** 发送路径 ready 延迟：发送时未 ready 的真实等待（docs/design/44 A4）。 */
-export function recordSendLatency(ms: number): void {
-  pushSample(prefetchStats.sendSamples, ms);
-}
-
-function isReadyState(state: SessionRuntimeState): boolean {
-  return state === "ready" || state === "idle" || state === "busy";
-}
-
-/** 实例当前是否可用（ready/idle/busy）——渲染层直通 prompt 的命中判定用。 */
-export function isRuntimeReady(sessionId: SessionId): boolean {
-  return isReadyState(getRuntimeState(sessionId));
-}
-
-/**
- * 渲染层直通 prompt 的命中记账：热实例路径不经 ensureSessionReady，
- * 由 prompt IPC 入口判定后调用（docs/design/44 A4：send 延迟样本 + 命中计数）。
- */
-export function noteWarmPrompt(startedAtMs: number): void {
-  prefetchStats.hits += 1;
-  recordSendLatency(Math.max(0, Date.now() - startedAtMs));
-}
-
 function lockKey(sessionId: SessionId, contributionKey: string): string {
   return `${sessionId}::${contributionKey}`;
 }
 
-/**
- * 未晋升的新会话预热实例对渲染层不可见（docs/design/44 A2）：
- * 渲染层没有对应桶，推送只会经 ensureBucket 造出幽灵桶并回流"计划 sessionFile"；
- * 晋升（promote 改写 createdBy）后恢复正常推送。
- */
-function isHiddenFromRenderer(rec: RuntimeRecord): boolean {
-  return rec.createdBy === "new-chat-prefetch";
-}
-
 function pushRuntimeChanged(rec: RuntimeRecord): void {
-  if (isHiddenFromRenderer(rec)) return;
   getMainWindow()?.webContents.send(RUNTIME_IPC.changed, toSnapshot(rec));
 }
 
@@ -176,7 +107,6 @@ function ensureRecord(
       startedAt: null,
       lastActivityAt: null,
       extensionFingerprint: null,
-      usedByUser: false,
       readyPromise: null,
     };
     records.set(id, rec);
@@ -256,7 +186,7 @@ export interface IdleReclaimCandidate {
   hasActivationTxn: boolean;
 }
 
-/** 收集全部存活实例作为空闲回收候选（含预定型/用户态，由策略层过滤）。 */
+/** 收集运行时记录作为空闲回收候选，由策略层核对存活与保护条件。 */
 export function listIdleReclaimCandidates(): IdleReclaimCandidate[] {
   const out: IdleReclaimCandidate[] = [];
   for (const rec of records.values()) {
@@ -286,37 +216,28 @@ export function markRuntimeActivity(sessionId: SessionId, activity: "busy" | "id
   notifyActivityListeners(sessionId, activity);
 }
 
-/** 显式用户使用过该会话（prompt 等）：speculative 不可再自动回收。 */
+/** 用户操作刷新活动时刻，避免使用中的会话被按空闲回收。 */
 export function markRuntimeUsedByUser(sessionId: SessionId): void {
   const rec = records.get(sessionId);
   if (!rec) return;
-  rec.usedByUser = true;
-  if (isSpeculativeCreatedBy(rec.createdBy)) {
-    rec.createdBy = "send";
-  }
   rec.lastActivityAt = Date.now();
   pushRuntimeChanged(rec);
 }
 
 /**
  * 用户仍在看着该会话（心跳，docs/design/138）：只刷新使用时刻，**不**推渲染层。
- * 与 `markRuntimeUsedByUser` 的区别只是一个每分钟都跑的静默版本：
- * 心跳不需要让渲染层重绘，只有首次晋升（speculative → 用户态）才需要广播。
+ * 心跳只更新空闲回收依据，不需要让渲染层重绘。
  */
 export function noteRuntimeTouched(sessionId: SessionId): void {
   const rec = records.get(sessionId);
   if (!rec) return;
-  // 已结束记录等运行时对账，不能因迟到的心跳晋升成用户态。
+  // 已结束记录等运行时对账，不接受迟到的心跳。
   if (!hasSession(sessionId)) return;
   if (rec.state === "cold" || rec.state === "stopping" || rec.state === "failed") return;
-  const promoted = !rec.usedByUser || isSpeculativeCreatedBy(rec.createdBy);
-  rec.usedByUser = true;
-  if (isSpeculativeCreatedBy(rec.createdBy)) rec.createdBy = "send";
   rec.lastActivityAt = Date.now();
-  if (promoted) pushRuntimeChanged(rec);
 }
 
-/** 安全检查仍发现工作时延后空闲起点，不把后台活动晋升成用户操作。 */
+/** 安全检查仍发现工作时延后空闲起点。 */
 export function deferRuntimeIdleReclaim(sessionId: SessionId): void {
   const rec = records.get(sessionId);
   if (rec && hasSession(sessionId)) rec.lastActivityAt = Date.now();
@@ -358,8 +279,6 @@ export function noteSessionSpawned(input: {
   rec.startedAt = Date.now();
   rec.reason = reason;
   rec.createdBy = reason;
-  rec.usedByUser = !isSpeculativeCreatedBy(reason);
-  emitPrefetchDiagnostic({ stage: "runtime-spawn", sessionId: input.sessionId, createdBy: reason });
   rec.extensionFingerprint = currentExtensionFingerprint(input.cwd);
   rec.state = "starting";
   rec.errorCode = undefined;
@@ -378,7 +297,6 @@ export function markRuntimeReady(sessionId: SessionId): void {
   rec.errorCode = undefined;
   rec.errorMessage = undefined;
   if (rec.state !== "busy") rec.state = "idle";
-  emitPrefetchDiagnostic({ stage: "runtime-ready", sessionId, createdBy: rec.createdBy });
   pushRuntimeChanged(rec);
 }
 
@@ -445,7 +363,6 @@ export async function waitRuntimeReady(
           errorMessage: undefined,
           errorCode: undefined,
         });
-        emitPrefetchDiagnostic({ stage: "runtime-ready", sessionId, createdBy: rec.createdBy });
         return;
       } catch (err) {
         if (records.get(sessionId) !== rec) throw err;
@@ -517,60 +434,25 @@ export async function ensureSessionReady(
   req: CoordinatorStartRequest,
 ): Promise<{ sessionId: SessionId; reused: boolean }> {
   const reason = req.reason ?? "manual";
-  const startedAtMs = Date.now();
-  const isExplicitUser = !isSpeculativeCreatedBy(reason);
-
-  const promote = (rec: RuntimeRecord): void => {
-    if (isExplicitUser) {
-      rec.usedByUser = true;
-      if (isSpeculativeCreatedBy(rec.createdBy)) {
-        rec.createdBy = reason;
-      }
-    }
-  };
-
-  /** 显式启动的命中记账：预热是否在用户动作前把实例拉到 ready（docs/design/44 A4）。 */
-  const noteOutcome = (hit: boolean): void => {
-    if (!isExplicitUser) return;
-    if (hit) prefetchStats.hits += 1;
-    else prefetchStats.misses += 1;
-  };
-
-  const noteExplicitLatency = (): void => {
-    if (reason === "send") recordSendLatency(Date.now() - startedAtMs);
-    if (reason === "view-action") recordReadyLatency(Date.now() - startedAtMs);
-  };
 
   // 同 file 已有 ready 实例：直接复用，不二次 spawn
   if (req.sessionFile) {
     for (const rec of records.values()) {
       if (rec.sessionFile === req.sessionFile && hasSession(rec.sessionId)) {
-        const hit = isReadyState(rec.state);
         rec.lastActivityAt = Date.now();
-        promote(rec);
         pushRuntimeChanged(rec);
         await waitRuntimeReady(rec.sessionId);
-        noteOutcome(hit);
-        noteExplicitLatency();
         return { sessionId: rec.sessionId, reused: true };
       }
     }
   }
 
-  // 显式使用必须先晋升，避免容量回收误杀正在复用的预热会话。
   const requested = req.sessionId ? records.get(req.sessionId) : undefined;
   if (requested && hasSession(requested.sessionId)) {
-    const hit = isReadyState(requested.state);
     requested.lastActivityAt = Date.now();
-    promote(requested);
     pushRuntimeChanged(requested);
     await waitRuntimeReady(requested.sessionId);
-    noteOutcome(hit);
-    noteExplicitLatency();
     return { sessionId: requested.sessionId, reused: true };
-  }
-  if (isExplicitUser) {
-    await Promise.all(reclaimSpeculativeSessions().map(waitForSessionDisposal));
   }
 
   let sessionId: SessionId;
@@ -624,11 +506,9 @@ export async function ensureSessionReady(
       rec.extensionFingerprint = currentExtensionFingerprint(rec.cwd);
     rec.errorCode = undefined;
     rec.errorMessage = undefined;
-    promote(rec);
     patchRecord(sessionId, { state: "starting" });
   } else {
     rec.lastActivityAt = Date.now();
-    promote(rec);
     pushRuntimeChanged(rec);
   }
 
@@ -652,9 +532,6 @@ export async function ensureSessionReady(
     throw err;
   }
 
-  noteOutcome(reused);
-  noteExplicitLatency();
-
   return { sessionId, reused };
 }
 
@@ -666,103 +543,20 @@ function hasActivationTxnFor(sessionId: SessionId): boolean {
   return false;
 }
 
-/**
- * 回收 speculative 实例（docs/design/16 §8.3）：
- * 仅预热创建（speculative-prefetch / new-chat-prefetch）、从未显式使用、非 busy、无激活事务。
- * user-owned / 已晋升实例永不自动回收。
- */
-export function reclaimSpeculativeSessions(): SessionId[] {
-  const reclaimed: SessionId[] = [];
-  for (const rec of [...records.values()]) {
-    const childAlive = hasSession(rec.sessionId);
-    if (
-      !canReclaimSpeculative({
-        createdBy: rec.createdBy,
-        usedByUser: rec.usedByUser,
-        state: rec.state,
-        hasActivationTxn: hasActivationTxnFor(rec.sessionId),
-        childAlive,
-      })
-    ) {
-      if (isSpeculativeCreatedBy(rec.createdBy) && !childAlive && rec.state === "cold") {
-        records.delete(rec.sessionId);
-      }
-      continue;
-    }
-    try {
-      disposeSession(rec.sessionId);
-    } catch {
-      // ignore
-    }
-    records.delete(rec.sessionId);
-    reclaimed.push(rec.sessionId);
-  }
-  if (reclaimed.length > 0) {
-    prefetchStats.reclaimed += reclaimed.length;
-  }
-  return reclaimed;
-}
-
-/**
- * 新 hint 到达时的定向清理（docs/design/44 A3）：回收/顶掉与当前 hint 不匹配的预热实例——
- * idle/ready 走常规回收，starting 走 supersede（用户已离开，mid-boot 终止安全：
- * 尚未落盘、无人等待，在途 waitRuntimeReady 会因 hasSession=false 退出）。
- */
-export function reclaimStaleSpeculativeSessions(keep: {
-  sessionId?: string;
-  sessionFile?: string | null;
-}): SessionId[] {
-  const reclaimed: SessionId[] = [];
-  for (const rec of [...records.values()]) {
-    if (!isSpeculativeCreatedBy(rec.createdBy)) continue;
-    if (keep.sessionId && rec.sessionId === keep.sessionId) continue;
-    if (keep.sessionFile && rec.sessionFile === keep.sessionFile) continue;
-    const childAlive = hasSession(rec.sessionId);
-    const base = {
-      createdBy: rec.createdBy,
-      usedByUser: rec.usedByUser,
-      hasActivationTxn: hasActivationTxnFor(rec.sessionId),
-      childAlive,
-    };
-    const stale =
-      canReclaimSpeculative({ ...base, state: rec.state }) ||
-      canSupersedeSpeculative({ ...base, state: rec.state });
-    if (!stale) continue;
-    try {
-      disposeSession(rec.sessionId);
-    } catch {
-      // ignore
-    }
-    records.delete(rec.sessionId);
-    reclaimed.push(rec.sessionId);
-  }
-  if (reclaimed.length > 0) {
-    prefetchStats.reclaimed += reclaimed.length;
-  }
-  return reclaimed;
-}
-
-/**
- * 主进程权威 runtime 快照。
- * `includeHidden=false`（默认，渲染层 IPC 用）时跳过未晋升的新会话预热实例
- * （docs/design/44 A2：渲染层无桶，推送会造幽灵桶）；主进程内部判定传 true。
- */
-export function listRuntimeSnapshots(includeHidden = false): SessionRuntimeSnapshot[] {
+/** 主进程权威 runtime 快照。 */
+export function listRuntimeSnapshots(): SessionRuntimeSnapshot[] {
   for (const rec of records.values()) {
     if (!hasSession(rec.sessionId) && rec.state !== "cold" && rec.state !== "failed") {
       rec.state = "cold";
       rec.readyPromise = null;
     }
   }
-  const visible = [...records.values()].filter(
-    (rec) => includeHidden || !isHiddenFromRenderer(rec),
-  );
-  return visible.map(toSnapshot);
+  return [...records.values()].map(toSnapshot);
 }
 
-/** 设置页的完整存活清单：只读内存，包含预热实例，不向运行时发请求、不刷新活动时间。 */
+/** 设置页的完整存活清单：只读内存，不向运行时发请求、不刷新活动时间。 */
 export function listLiveSessionSnapshots(): LiveSessionSnapshot[] {
-  return listRuntimeSnapshots(true).flatMap((snapshot) => {
+  return listRuntimeSnapshots().flatMap((snapshot) => {
     const pid = getSessionPid(snapshot.sessionId);
     return pid === null ? [] : [{ ...snapshot, pid }];
   });
@@ -813,13 +607,6 @@ export function __resetRuntimeCoordinatorForTests(): void {
   activationLocks.clear();
   activityListeners.clear();
   watchedSessionId = null;
-  prefetchStats.attempts = 0;
-  prefetchStats.skippedLimit = 0;
-  prefetchStats.reclaimed = 0;
-  prefetchStats.readySamples.length = 0;
-  prefetchStats.sendSamples.length = 0;
-  prefetchStats.hits = 0;
-  prefetchStats.misses = 0;
 }
 
 export { RUNTIME_IPC };

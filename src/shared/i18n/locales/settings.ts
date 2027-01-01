@@ -35,15 +35,14 @@ export const settingsMessages = defineMessages({
   },
 
   "settings.liveSessions.description": {
-    "zh-CN": "显示本应用当前存活的全部会话进程，包括后台会话和预热会话。每 5 秒自动刷新。",
+    "zh-CN": "显示本应用当前存活的全部会话进程，包括后台会话。每 5 秒自动刷新。",
     "en-US":
-      "All live session processes in this app, including background and prewarmed sessions. Refreshes every 5 seconds.",
+      "All live session processes in this app, including background sessions. Refreshes every 5 seconds.",
   },
   "settings.liveSessions.error": {
     "zh-CN": "刷新失败，列表可能已过期：{error}",
     "en-US": "Refresh failed; the list may be out of date: {error}",
   },
-  "settings.liveSessions.prefetch": { "zh-CN": "预热会话", "en-US": "Prewarmed session" },
   "settings.liveSessions.pid": { "zh-CN": "进程 PID", "en-US": "Process PID" },
   "settings.liveSessions.source": { "zh-CN": "启动来源", "en-US": "Started by" },
   "settings.liveSessions.lastActivity": { "zh-CN": "最近活动", "en-US": "Last activity" },
@@ -72,14 +71,6 @@ export const settingsMessages = defineMessages({
   "settings.liveSessions.source.view-action": { "zh-CN": "扩展界面", "en-US": "Extension view" },
   "settings.liveSessions.source.slash-command": { "zh-CN": "斜杠命令", "en-US": "Slash command" },
   "settings.liveSessions.source.manual": { "zh-CN": "手动启动", "en-US": "Manual" },
-  "settings.liveSessions.source.speculative-prefetch": {
-    "zh-CN": "历史会话预热",
-    "en-US": "History prewarm",
-  },
-  "settings.liveSessions.source.new-chat-prefetch": {
-    "zh-CN": "新会话预热",
-    "en-US": "New session prewarm",
-  },
   "settings.liveSessions.source.scheduled": { "zh-CN": "定时任务", "en-US": "Scheduled task" },
 
   "settings.section.general": { "zh-CN": "常规", "en-US": "General" },
@@ -551,16 +542,6 @@ export const settingsMessages = defineMessages({
   "settings.general.sessionIdleReclaim.minutes": {
     "zh-CN": "{count} 分钟",
     "en-US": "{count} min",
-  },
-  "settings.general.sessionPrefetch": {
-    "zh-CN": "会话预热",
-    "en-US": "Session prefetch",
-  },
-  "settings.general.sessionPrefetch.description": {
-    "zh-CN":
-      "打开或新建会话时，用空余额度提前启动 pi，让你发送时无需等待冷启动。显式启动永远优先；关闭后完全退回按需启动",
-    "en-US":
-      "Prestart pi with spare slots when you open or create a chat, so sending doesn't wait for a cold start. Explicit starts always win; turn off to start strictly on demand",
   },
   "settings.general.welcomeRecents": {
     "zh-CN": "欢迎页历史记录",

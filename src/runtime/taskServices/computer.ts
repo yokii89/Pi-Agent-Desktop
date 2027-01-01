@@ -1,4 +1,10 @@
 import type { PromptOrigin } from "../../shared/agent/inputOrigin";
+import {
+  COMPUTER_COMPLETION_LIMITS,
+  type ComputerCompletionDecision,
+  type ComputerCompletionReview,
+} from "../../shared/computer/completion";
+import { isRecoverableComputerError } from "../../shared/computer/errors";
 import { COMPUTER_GUIDE_LIMITS } from "../../shared/computer/guide";
 import { COMPUTER_GUIDE_REQUEST_LIMITS } from "../../shared/computer/guideRequest";
 import type {
@@ -16,6 +22,10 @@ export class ComputerTaskService {
   private awaitingSdkInput = false;
   private closed = false;
   private pending = 0;
+  private completionGoal?: string;
+  private reviews = new Set<AbortController>();
+  private guideCall?: { inputId: string; callId: string };
+  private feedbackInput?: PromptOrigin;
   private permission: () => ComputerPermission | null = () => null;
   bindPermission(resolve: () => ComputerPermission | null): void {
     this.permission = resolve;
@@ -25,19 +35,52 @@ export class ComputerTaskService {
   }
 
   acceptInput(origin?: PromptOrigin): void {
+    this.cancelReviews();
+    this.completionGoal = undefined;
     this.origin = origin?.source === "local" ? origin : undefined;
     this.awaitingSdkInput = this.origin !== undefined;
   }
-  async acceptSdkInput(source: string): Promise<void> {
+  async acceptSdkInput(source: string, text?: string): Promise<void> {
     if (!this.origin) return;
+    if (source === "rpc" && this.feedbackInput) {
+      this.feedbackInput = undefined;
+      return;
+    }
     if (source === "rpc" && this.awaitingSdkInput) {
       this.awaitingSdkInput = false;
+      this.completionGoal =
+        text && text.length <= COMPUTER_COMPLETION_LIMITS.goal ? text : undefined;
       return;
     }
     // SDK extension-generated follow-up/steer input also cannot inherit a local turn.
     const origin = this.origin;
     this.settle();
     await this.cancel(origin.id);
+  }
+  /** Only a trusted host command for this still-running Guide may steer without replacing its turn. */
+  async feedback(
+    inputId: string,
+    callId: string,
+    origin: PromptOrigin,
+    deliver: () => Promise<unknown>,
+  ): Promise<unknown> {
+    if (
+      this.closed ||
+      this.feedbackInput ||
+      origin.source !== "local" ||
+      !origin.id ||
+      this.origin?.id !== inputId ||
+      this.guideCall?.inputId !== inputId ||
+      this.guideCall.callId !== callId ||
+      this.permission() === null
+    )
+      throw new Error("VOICE_GUIDE_CHANGED");
+    this.feedbackInput = origin;
+    try {
+      return await deliver();
+    } finally {
+      this.feedbackInput = undefined;
+    }
   }
   async run(
     request:
@@ -48,6 +91,11 @@ export class ComputerTaskService {
       | Omit<Extract<ComputerServiceRequest, { action: "act" }>, "inputId">
       | Omit<Extract<ComputerServiceRequest, { action: "finish" }>, "inputId">,
     signal?: AbortSignal,
+    verify?: (
+      review: ComputerCompletionReview,
+      goal: string,
+      signal: AbortSignal,
+    ) => Promise<ComputerCompletionDecision>,
   ): Promise<ComputerServiceResult> {
     const origin = this.origin;
     if (this.closed || !origin || this.awaitingSdkInput) throw new Error("COMPUTER_AUTHORITY");
@@ -65,6 +113,17 @@ export class ComputerTaskService {
     };
     signal?.addEventListener("abort", cancel, { once: true });
     this.pending++;
+    const guideCall =
+      request.action === "demo" && request.step.annotations && request.callId
+        ? { inputId: origin.id, callId: request.callId }
+        : undefined;
+    if (guideCall) this.guideCall = guideCall;
+    let reviewAbort: AbortController | undefined;
+    const current = () => {
+      signal?.throwIfAborted();
+      if (this.closed || this.origin !== origin || this.permission() !== permission)
+        throw new Error("COMPUTER_AUTHORITY");
+    };
     try {
       const result = await callNativeService(
         { service: "computer", request: { ...request, inputId: origin.id } },
@@ -77,30 +136,44 @@ export class ComputerTaskService {
               ? { timeoutMs: COMPUTER_GUIDE_LIMITS.waitMs + 20_000 }
               : undefined,
       );
-      signal?.throwIfAborted();
-      if (this.closed || this.origin !== origin || this.permission() !== permission)
-        throw new Error("COMPUTER_AUTHORITY");
+      current();
+      if (result.value.kind === "finishReview") {
+        if (request.action !== "finish") throw new Error("COMPUTER_RESPONSE");
+        reviewAbort = new AbortController();
+        this.reviews.add(reviewAbort);
+        const reviewSignal = signal
+          ? AbortSignal.any([signal, reviewAbort.signal])
+          : reviewAbort.signal;
+        const decision =
+          verify && this.completionGoal
+            ? await verify(result.value.review, this.completionGoal, reviewSignal)
+            : { status: "unavailable" as const };
+        reviewSignal.throwIfAborted();
+        current();
+        const completed = await callNativeService(
+          {
+            service: "computer",
+            request: {
+              action: "completeReview",
+              inputId: origin.id,
+              reviewId: result.value.review.id,
+              decision,
+            },
+          },
+          signal,
+        );
+        current();
+        if (completed.value.kind !== "finish") throw new Error("COMPUTER_RESPONSE");
+        return completed.value;
+      }
       return result.value;
     } catch (error) {
-      if (
-        !(
-          error instanceof Error &&
-          [
-            "COMPUTER_STALE_OBSERVATION",
-            "COMPUTER_GUIDE_FOREGROUND",
-            "COMPUTER_GUIDE_BOUNDS",
-            "COMPUTER_PLAN",
-            "COMPUTER_PERMISSION",
-            "COMPUTER_MODE",
-            "COMPUTER_BACKGROUND_ACTION",
-            "COMPUTER_BUSY",
-            "COMPUTER_DUPLICATE",
-          ].includes(error.message)
-        )
-      )
+      if (!(error instanceof Error && isRecoverableComputerError(error.message)))
         await this.cancel(origin.id);
       throw error;
     } finally {
+      if (reviewAbort) this.reviews.delete(reviewAbort);
+      if (guideCall && this.guideCall === guideCall) this.guideCall = undefined;
       this.pending--;
       signal?.removeEventListener("abort", cancel);
     }
@@ -111,14 +184,24 @@ export class ComputerTaskService {
     );
   }
   settle(): void {
+    this.cancelReviews();
+    this.completionGoal = undefined;
     this.origin = undefined;
     this.awaitingSdkInput = false;
+    this.guideCall = undefined;
+    this.feedbackInput = undefined;
   }
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.cancelReviews();
+    this.completionGoal = undefined;
     const origin = this.origin;
     this.origin = undefined;
     if (origin) await this.cancel(origin.id);
+  }
+  private cancelReviews(): void {
+    for (const review of this.reviews) review.abort();
+    this.reviews.clear();
   }
 }

@@ -186,6 +186,15 @@ void app
         ? await checkLiveComputerSession(win)
         : undefined;
       await checkComputerSession(win);
+      if (process.env.PIDESK_COMPUTER_SDK_ONLY === "1") {
+        await writeFile(
+          resultFile,
+          "Real SDK computer workflow, independent visual/semantic completion review, fresh evidence, authority and JSONL: OK",
+          "utf8",
+        );
+        app.exit(0);
+        return;
+      }
       await win.loadFile(path.join(__dirname, "control.html"));
       win.show();
       const control = await win.webContents.executeJavaScript(
@@ -200,6 +209,13 @@ void app
         "ComputerControlProbe.runGuide().then(() => ({ ok: true }), error => ({ ok: false, error: error instanceof Error ? error.stack : String(error) }))",
       );
       assert.deepEqual(guideControl, { ok: true });
+      const continuousControl = await win.webContents.executeJavaScript(
+        "ComputerControlProbe.runContinuous().then(() => ({ ok: true }), error => ({ ok: false, error: error instanceof Error ? error.stack : String(error) }))",
+      );
+      assert.deepEqual(continuousControl, { ok: true });
+      console.log(
+        "Continuous voice UI: explicit consent, first-session remount, four contexts, original draft deduplication, navigation/privacy and startup cancellation: OK",
+      );
       console.log(
         "Guide request UI: one-click consent, candidate keyboard focus, incomplete/weak matches, refresh, cancellation during startup, expiry, late push/snapshot, unavailable entries and titlebar stop: OK",
       );

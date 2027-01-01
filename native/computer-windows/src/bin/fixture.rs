@@ -23,6 +23,10 @@ mod background_monitor;
 #[path = "fixture/guide_probe.rs"]
 mod guide_probe;
 
+#[cfg(windows)]
+#[path = "fixture/guide_browser.rs"]
+mod guide_browser;
+
 #[cfg(not(windows))]
 fn main() {
     eprintln!("pidesk-computer-fixture is a Win32 app; it runs on Windows only");
@@ -31,6 +35,13 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
+    if std::env::args().any(|a| a == "--guide-browser-launch") {
+        if let Err(e) = guide_browser::run() {
+            eprintln!("fixture browser: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(probe) = std::env::args().nth(1).filter(|s| {
         matches!(
             s.as_str(),

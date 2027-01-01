@@ -22,6 +22,7 @@ import { SplashGate } from "./components/Splash/SplashGate";
 import { TerminalPanel } from "./components/TerminalPanel/TerminalPanel";
 import { TitleBar } from "./components/TitleBar/TitleBar";
 import { Toast } from "./components/ui/Toast";
+import { ContinuousVoiceInput } from "./components/Voice/ContinuousVoiceInput";
 import { WallpaperBackground } from "./components/Wallpaper/WallpaperBackground";
 import { CloseRequestDialogHost } from "./components/Window/CloseRequestDialog";
 import { useContextSidebarCollapse } from "./hooks/useContextSidebarCollapse";
@@ -208,6 +209,7 @@ function AppLayout() {
       ) : null}
       <TitleBar />
       <DesktopVoiceInput />
+      <ContinuousVoiceInput />
       <SideNav />
       <main className={styles.main}>
         <div className={styles.pageArea}>

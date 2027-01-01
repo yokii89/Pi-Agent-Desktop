@@ -14,6 +14,7 @@ import { getSettings } from "../settings/settings";
 let tray: Tray | null = null;
 let computer: { title: string; stop: () => void } | undefined;
 let voice: { phase: string; cancel: () => void } | undefined;
+let continuous: { phase: string; stop: () => void } | undefined;
 /** 用户显式选择退出（托盘菜单）时置 true，允许 close 真正销毁窗口。 */
 let quitting = false;
 
@@ -52,17 +53,22 @@ function createTray(): void {
 function refreshTrayMenu(): void {
   if (!tray || tray.isDestroyed()) return;
   tray.setToolTip(
-    voice
-      ? `PiDesk · ${t(`voice.desktop.${voice.phase}`)}`
-      : computer
-        ? `PiDesk · ${t("computer.sharing")} ${computer.title}`.slice(0, 120)
-        : "PiDesk",
+    continuous
+      ? `PiDesk · ${t(`voice.continuous.${continuous.phase}`)}`
+      : voice
+        ? `PiDesk · ${t(`voice.desktop.${voice.phase}`)}`
+        : computer
+          ? `PiDesk · ${t("computer.sharing")} ${computer.title}`.slice(0, 120)
+          : "PiDesk",
   );
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "显示主窗口", click: () => showMainWindow() },
       ...(computer ? [{ label: t("computer.stop"), click: () => computer?.stop() }] : []),
       ...(voice ? [{ label: t("voice.capture.cancel"), click: () => voice?.cancel() }] : []),
+      ...(continuous
+        ? [{ label: t("voice.continuous.stop"), click: () => continuous?.stop() }]
+        : []),
       { type: "separator" },
       {
         label: "退出 PiDesk",
@@ -79,7 +85,7 @@ function refreshTrayMenu(): void {
 export function setComputerTrayStatus(status?: { title: string; stop: () => void }): void {
   computer = status;
   if (status) applyTrayEnabled(true);
-  else if (!voice && !getSettings().showInTray) {
+  else if (!voice && !continuous && !getSettings().showInTray) {
     destroyTray();
     return;
   }
@@ -90,7 +96,18 @@ export function setComputerTrayStatus(status?: { title: string; stop: () => void
 export function setVoiceTrayStatus(status?: { phase: string; cancel: () => void }): void {
   voice = status;
   if (status) applyTrayEnabled(true);
-  else if (!computer && !getSettings().showInTray) {
+  else if (!computer && !continuous && !getSettings().showInTray) {
+    destroyTray();
+    return;
+  }
+  refreshTrayMenu();
+}
+
+/** Continuous capture has a distinct owner so an idle hold-to-talk refresh cannot clear it. */
+export function setContinuousVoiceTrayStatus(status?: { phase: string; stop: () => void }): void {
+  continuous = status;
+  if (status) applyTrayEnabled(true);
+  else if (!voice && !computer && !getSettings().showInTray) {
     destroyTray();
     return;
   }
@@ -111,7 +128,7 @@ export function refreshTrayIcon(): void {
 
 /** 按设置同步托盘显隐；重复调用幂等。 */
 export function applyTrayEnabled(enabled: boolean): void {
-  enabled ||= computer !== undefined || voice !== undefined;
+  enabled ||= computer !== undefined || voice !== undefined || continuous !== undefined;
   if (enabled) {
     if (!tray || tray.isDestroyed()) {
       try {

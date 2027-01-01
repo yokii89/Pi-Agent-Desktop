@@ -3,6 +3,7 @@ import { VOICE_LIMITS } from "../../shared/voice";
 import { VoiceCapture } from "../services/voiceCapture";
 import { voiceErrorText, voiceService, voiceWav } from "../services/voiceService";
 import { useUiStore } from "../stores/uiStore";
+import { cleanVoiceTranscript } from "../utils/voiceTranscript";
 import { useT } from "./useT";
 
 interface Recording {
@@ -98,7 +99,7 @@ export function useVoiceRecording(onTranscript: (text: string) => void) {
     setPhase("transcribing");
     try {
       const audio = await voiceWav(await recording.capture.stop(), recording.controller.signal);
-      const text = await voiceService.transcribe(recording.id, audio);
+      const text = cleanVoiceTranscript(await voiceService.transcribe(recording.id, audio));
       if (active.current === recording && !recording.controller.signal.aborted) {
         if (text) recording.deliver(text);
         else showToast(t("voice.empty"));

@@ -38,7 +38,11 @@ export function noteSessionComputerTool(
 ): void {
   const input = computerInputs.get(sessionId);
   if (!input || input.token !== token) return;
-  if (toolName === "computer_request_guide" && input.accepted && input.origin.source === "local") {
+  if (
+    (toolName === "computer_request_guide" || toolName === "computer_demo_step") &&
+    input.accepted &&
+    input.origin.source === "local"
+  ) {
     if (input.calls.has(callId) || input.calls.size >= 32) return;
     const abort = new AbortController();
     input.calls.set(callId, {

@@ -3,6 +3,7 @@ import { app, utilityProcess } from "electron";
 import { VOICE_IPC } from "../../shared/voice";
 import { getSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
+import { disposeContinuousVoiceHost } from "./continuousLifecycle";
 import { VoiceModelStore } from "./modelStore";
 import { OfflineVoiceRuntime } from "./offlineRuntime";
 import { VoiceService } from "./voiceService";
@@ -16,9 +17,11 @@ let disposed = false;
 /** Called only after the existing quit confirmation has accepted exit. */
 export function disposeVoiceHost(): Promise<void> | undefined {
   if (!host || disposed) return undefined;
-  disposing ??= host.service.dispose().finally(() => {
-    disposed = true;
-  });
+  disposing ??= Promise.resolve(disposeContinuousVoiceHost())
+    .then(() => host?.service.dispose())
+    .finally(() => {
+      disposed = true;
+    });
   return disposing;
 }
 export function getVoiceHost() {

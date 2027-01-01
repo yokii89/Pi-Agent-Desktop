@@ -151,15 +151,7 @@ export type SessionRuntimeState =
   | "failed";
 
 /** 启动原因；P0 用于日志/失败反馈，未来调度也以此为依据。 */
-export type SessionStartReason =
-  | "send"
-  | "view-action"
-  | "slash-command"
-  | "manual"
-  | "speculative-prefetch"
-  /** 新会话预热（docs/design/44 A2）：无 sessionFile 的待用实例，未晋升前对渲染层不可见。 */
-  | "new-chat-prefetch"
-  | "scheduled";
+export type SessionStartReason = "send" | "view-action" | "slash-command" | "manual" | "scheduled";
 
 /** 主进程 runtime 快照条目（Renderer reload 后对账用）。 */
 export interface SessionRuntimeSnapshot {
@@ -169,7 +161,7 @@ export interface SessionRuntimeSnapshot {
   state: SessionRuntimeState;
   /** 最近一次 start 的原因。 */
   reason: SessionStartReason | null;
-  /** 创建者；speculative 实例可被自动回收，user-owned 不可。 */
+  /** 创建此实例的启动原因。 */
   createdBy: SessionStartReason | null;
   startedAt: number | null;
   lastActivityAt: number | null;
@@ -182,7 +174,7 @@ export interface SessionRuntimeSnapshot {
   errorMessage?: string;
 }
 
-/** 设置页只读进程清单；包含隐藏预热实例，不参与会话桶对账。 */
+/** 设置页只读进程清单，不参与会话桶对账。 */
 export interface LiveSessionSnapshot extends SessionRuntimeSnapshot {
   pid: number;
 }
@@ -274,7 +266,7 @@ export const CATALOG_IPC = {
 } as const;
 
 export const RUNTIME_IPC = {
-  /** 所有存活会话进程（含隐藏预热），仅设置页按需读取。 */
+  /** 所有存活会话进程，仅设置页按需读取。 */
   liveSessions: "pidesk:runtime:liveSessions",
   /** 读取主进程权威 runtime 快照（Renderer reload 对账）。 */
   snapshot: "pidesk:runtime:snapshot",
@@ -329,47 +321,6 @@ export interface WorkerAcquireResult {
   status: ExtensionWorkerStatus;
 }
 
-/** speculative 预热指标（docs/design/16 Phase G）。 */
-export const PREFETCH_IPC = {
-  /** 读取 view-action ready 延迟样本与 prefetch 统计。 */
-  metrics: "pidesk:prefetch:metrics",
-  /** 主进程通知：active 会话稳定后可能预热（渲染层 open/switch 时调用）。 */
-  notifyActive: "pidesk:prefetch:notifyActive",
-} as const;
-
-export interface PrefetchNotifyRequest {
-  sessionId?: SessionId;
-  sessionFile?: string | null;
-  cwd?: string | null;
-  /**
-   * 触发意图（docs/design/44 A1）：`open` = 用户明确打开/新建该会话，
-   * 用短 dwell 且不因其它会话 busy/starting 而跳过；缺省按 `idle`（弱信号）处理。
-   */
-  intent?: "open" | "idle";
-}
-
-export interface PrefetchMetrics {
-  /** 是否启用 speculative 预热。 */
-  enabled: boolean;
-  /** view-action → runtime ready 延迟样本（ms，最多保留 50 条）。 */
-  viewActionReadyMs: number[];
-  p50ReadyMs: number | null;
-  p95ReadyMs: number | null;
-  /** send → runtime ready 延迟样本（ms，最多保留 50 条）。 */
-  sendReadyMs: number[];
-  p50SendReadyMs: number | null;
-  p95SendReadyMs: number | null;
-  /** 显式启动时实例已 ready（命中）/ 未 ready（含在途预热）的次数。 */
-  prefetchHits: number;
-  prefetchMisses: number;
-  /** 预热发起次数 / 因额度跳过次数 / 回收次数。 */
-  prefetchAttempts: number;
-  prefetchSkippedLimit: number;
-  speculativeReclaimed: number;
-  /** 当前 speculative 存活数。 */
-  speculativeAlive: number;
-}
-
 /** 激活事务默认超时（ms），集中在主进程，组件内禁止写裸数字。 */
 export const ACTIVATION_TIMEOUTS = {
   spawnAndReady: 15_000,
@@ -382,9 +333,3 @@ export const RUNTIME_READY_TIMEOUT_MS = 15_000;
 
 /** Extension Worker 宽限退出（ms）。 */
 export const WORKER_GRACE_EXIT_MS = 45_000;
-
-/** speculative 预热：active 会话稳定停留多久后尝试（ms）。 */
-export const PREFETCH_STABLE_MS = 2_500;
-
-/** speculative 预热：用户明确打开/新建会话后的触发延迟（ms，docs/design/44 A1）。 */
-export const PREFETCH_OPEN_DWELL_MS = 350;

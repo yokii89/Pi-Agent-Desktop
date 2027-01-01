@@ -39,6 +39,7 @@ import {
   type SessionUiAnswer,
   type SessionUiSink,
 } from "./extensionUi";
+import { nativeServiceError } from "./nativeServiceError";
 import { PiDiagnostics } from "./piDiagnostics";
 import { readDefaultModel } from "./piSettings";
 import { QueuedImages } from "./queuedImages";
@@ -53,7 +54,11 @@ import {
   noteRuntimeSessionFile,
   noteSessionSpawned,
 } from "./runtimeCoordinator";
-import { noteSessionComputerTool, publishSessionActivity } from "./sessionActivity";
+import {
+  getSessionComputerWait,
+  noteSessionComputerTool,
+  publishSessionActivity,
+} from "./sessionActivity";
 import { clearSessionCwd, noteSessionCwd } from "./sessionCwdRegistry";
 import { publishSessionEvent, publishSessionUiEvent } from "./sessionEvents";
 import {
@@ -440,7 +445,7 @@ export async function applyDefaultModelToSession(
 const startsById = new Map<SessionId, Promise<SessionId>>();
 const disposalPromises = new Map<SessionId, Promise<void>>();
 
-/** 预热回收后等待实际退出再使用名额，不提前释放同 file 写入锁。 */
+/** 等待会话实际退出，不提前释放并发名额或同 file 写入锁。 */
 export async function waitForSessionDisposal(sessionId: SessionId): Promise<void> {
   await disposalPromises.get(sessionId);
 }
@@ -594,12 +599,12 @@ function handleAgentOutput(inst: SessionInstance, message: AgentOutput): void {
         .then(({ sessionServiceCall }) => sessionServiceCall(inst.id, child, message.call))
         .then(
           (data) => reply({ kind: "serviceResult", id: message.id, ok: true, data }),
-          () =>
+          (error: unknown) =>
             reply({
               kind: "serviceResult",
               id: message.id,
               ok: false,
-              error: "Application service unavailable or configuration changed",
+              error: nativeServiceError(message.call, error),
             }),
         )
         .catch(() => {});
@@ -852,6 +857,35 @@ export function promptSession(
         throw error;
       },
     );
+}
+
+/** Dedicated local ingress; remote prompt/queue APIs cannot select this operation or its provenance. */
+export async function guideFeedbackSession(
+  sessionId: SessionId,
+  token: object,
+  inputId: string,
+  callId: string,
+  text: string,
+): Promise<void> {
+  if (
+    getSessionProcessToken(sessionId) !== token ||
+    !getSessionComputerWait(sessionId, token, inputId, callId)
+  )
+    throw new Error("VOICE_GUIDE_CHANGED");
+  const disposition = parseDisposition(
+    await request(
+      sessionId,
+      {
+        op: "guideFeedback",
+        message: text,
+        inputId,
+        callId,
+        origin: { id: randomUUID(), source: "local" },
+      },
+      5000,
+    ),
+  );
+  if (disposition !== "queued") throw new Error("VOICE_GUIDE_CHANGED");
 }
 
 function toStringArray(value: unknown): string[] {

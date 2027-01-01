@@ -227,6 +227,7 @@ export class ComputerGuideRequests {
     pending.choices.clear();
     pending.snapshot.choices = [];
     pending.snapshot.state = "searching";
+    pending.snapshot.reason = undefined;
     this.emit(pending);
     try {
       const windows = await this.deps.search(search.signal);
@@ -306,6 +307,7 @@ export class ComputerGuideRequests {
     if (pending.snapshot.state !== "choosing" || !window) throw new Error("COMPUTER_SELECTION");
     pending.approvedChoice = decision.choiceId;
     pending.snapshot.state = "starting";
+    pending.snapshot.reason = undefined;
     this.emit(pending);
     pending.approval = this.approve(pending, window).finally(() => {
       pending.approval = undefined;

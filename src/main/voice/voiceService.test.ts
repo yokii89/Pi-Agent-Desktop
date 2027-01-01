@@ -45,6 +45,50 @@ function setup(initial: VoiceSettings = { ...DEFAULT_VOICE_SETTINGS }) {
   };
 }
 describe("voice capture ownership and provider routing", () => {
+  it("reserves all microphone entrances and model mutations until continuous inference retires", async () => {
+    const { service, runtime } = setup();
+    const reservation = service.reserveContinuous(1);
+    expect(service.recordingFor(1)).toBe(true);
+    expect(() => service.begin(1)).toThrow("VOICE_BUSY");
+    expect(() => service.begin(2, reservation.id)).toThrow("VOICE_BUSY");
+    expect(() => service.reserveContinuous(1)).toThrow("VOICE_BUSY");
+    await expect(service.install("whisper:small")).rejects.toThrow("VOICE_BUSY");
+    await expect(service.remove("whisper:small")).rejects.toThrow("VOICE_BUSY");
+    const clip = service.begin(1, reservation.id);
+    let finish!: (text: string) => void;
+    runtime.transcribe.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const pending = service.transcribe(1, clip.id, audio);
+    const rejected = expect(pending).rejects.toThrow("VOICE_CANCELLED");
+    await vi.waitFor(() => expect(runtime.transcribe).toHaveBeenCalledOnce());
+    expect(service.recordingFor(1)).toBe(true);
+    let retired!: () => void;
+    runtime.reset.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          retired = resolve;
+        }),
+    );
+    await service.releaseContinuous(2, reservation.id);
+    const stopping = service.releaseContinuous(1, reservation.id);
+    expect(() => service.begin(1)).toThrow("VOICE_BUSY");
+    retired();
+    await stopping;
+    const next = service.begin(1);
+    finish("late");
+    await rejected;
+    await expect(service.transcribe(1, next.id, audio)).resolves.toBe("text");
+    expect(() => service.begin(1, reservation.id)).toThrow("VOICE_BUSY");
+  });
+  it("does not steal an ordinary microphone or hold-to-talk clip", () => {
+    const { service } = setup();
+    service.begin(1);
+    expect(() => service.reserveContinuous(1)).toThrow("VOICE_BUSY");
+  });
   it("freezes settings on press, uses the offline engine and accepts a clip only once", async () => {
     const { service, runtime, localWhisper, change } = setup();
     const { id } = service.begin(1);

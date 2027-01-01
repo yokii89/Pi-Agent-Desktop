@@ -1,10 +1,12 @@
-# 自动预热实测结果（2027-01-01）
+# 自动预热实测结果（2027-01-01，移除前历史）
+
+> 自动预热已于同日移除。本文结论、120 次原始轨迹和截图均对应移除前实现，完整保留作为删除决策依据；以下原命令与验证记录不适用于当前代码。当前按需启动回归见 [README](./README.md)。接受冷会话发送时等待约 1.2 秒的本机 Runtime 启动成本，以减少提前约 128MiB 私有内存和维护成本。
 
 已完成两套独立矩阵：默认折叠思考 60/60 通过，实际点击展开思考 60/60 通过。每套均为两个场景、六个条件、每条件五次独立 Electron 启动，固定种子打乱顺序。没有调整预热策略或新增依赖。
 
 - [默认界面完整报告](../../artifacts/session-prefetch/measured-collapsed/report.md)
 - [展开思考完整报告](../../artifacts/session-prefetch/measured-expanded/report.md)
-- [运行方法与计时口径](./README.md)
+- [移除前运行方法与计时口径](./HISTORICAL_BENCHMARK.md)
 
 两份报告均附 results.json、trials.csv、逐次原始轨迹与完成截图。主进程和页面使用关联 ID 与前后 IPC 校时串联；120 次校时不确定性加漂移的最大值为 0.258ms。可见指标还包含帧与绘制机会复核，其分辨率不能理解为亚毫秒。
 
@@ -57,7 +59,7 @@
 
 因此，这批样本中约 1.2 秒的发送后等待改善，对应一个约 127～128MiB 私有内存的 Runtime 提前运行。发送后冷启动组也会创建 Runtime；报告同时保留各组峰值和全应用进程、内存轨迹。工作集可能重复计算共享页，积分为采样近似，不能据此估算精确电量。
 
-## 范围与复跑
+## 移除前范围与原运行记录
 
 环境为 Windows 10.0.26300、Ryzen 5 5600（12 逻辑处理器）、约 31.9GiB 内存、Electron 41.0.3 / Chromium 146。两套矩阵的源码指纹一致，为 83ca65ca6942a3b9cea1984b55db13962723dc9639754e66332de472d5cea39b。
 
@@ -65,11 +67,11 @@
 
 早期 pilot 和 final-collapsed 目录保留了驱动验证记录。后者为 58 次通过、2 次在发送前因立即检查原生点击的焦点而失败，整批排除；修正为等待真实光标后，完整重跑上述两套矩阵。正式 120 次均有完成截图，未发生输入焦点或思考点击重试，没有只重跑失败条件来拼接结果。
 
-在根目录运行以下命令，输出目录需使用新名称：
+当时在根目录使用以下命令。当前版本已删除 bench:prefetch，以下仅保留历史运行记录；需在对应旧版本中查看，不作为现有命令：
 
 ~~~powershell
 pnpm bench:prefetch --runs 5 --output artifacts/session-prefetch/repeat-collapsed
 pnpm bench:prefetch --reuse-build --runs 5 --thinking expand --output artifacts/session-prefetch/repeat-expanded
 ~~~
 
-已通过 pnpm typecheck、相关文件 Biome 检查、四个主进程测试文件共 14 项测试，以及 node scripts/sessionPrefetch/verify.ts 的归因负例、历史误认与时钟换算校验。另核对了 24 个分组各五次、120 个唯一受理事件、响应关联、历史上下文、可见性和截图完整性。
+移除前曾通过 pnpm typecheck、相关文件 Biome 检查、四个主进程测试文件共 14 项测试，以及 node scripts/sessionPrefetch/verify.ts 的归因负例、历史误认与时钟换算校验。另核对了 24 个分组各五次、120 个唯一受理事件、响应关联、历史上下文、可见性和截图完整性。

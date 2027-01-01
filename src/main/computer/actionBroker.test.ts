@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { ComputerActionStep, ComputerReceipt } from "../../shared/computer/actions";
+import {
+  COMPUTER_COMPLETION_LIMITS,
+  type ComputerCompletionDecision,
+} from "../../shared/computer/completion";
 import type { ComputerNativeAction, ComputerObservation } from "../../shared/computer/protocol";
 import {
   COMPUTER_TASK_LIMITS,
@@ -631,4 +635,170 @@ it("keeps result verification available after the last permitted action", async 
     }),
   ).resolves.toMatchObject({ status: "verified" });
   expect(f.backend.act).toHaveBeenCalledTimes(COMPUTER_TASK_LIMITS.steps);
+});
+
+const reviewed = (fields = {}): ComputerCompletionDecision => ({
+  status: "reviewed",
+  verdict: {
+    goal: "met",
+    criteria: [
+      {
+        before: "not_met",
+        after: "met",
+        evidence: "The field now contains the requested bilingual text",
+      },
+    ],
+    ...fields,
+  },
+});
+async function completionFixture(technique: ComputerTechnique = "foreground", visual = false) {
+  const f = await fixture(technique);
+  const action = f.act();
+  await f.confirm();
+  const result = await action;
+  if (result.kind !== "action" || !result.observation) throw new Error("fixture");
+  const prepared = await f.broker.run("s", f.token, {
+    action: "finish",
+    inputId: "local",
+    evidence: {
+      observationId: result.observation.observationId,
+      summary: "Verify the requested text",
+      criteria: [
+        {
+          kind: visual ? "visual" : "semantic",
+          condition: "The requested bilingual text is present",
+        },
+      ],
+    },
+  });
+  return {
+    ...f,
+    prepared,
+    complete: (decision = reviewed()) => {
+      if (prepared.kind !== "finishReview") throw new Error("Missing review");
+      return f.broker.run("s", f.token, {
+        action: "completeReview",
+        inputId: "local",
+        reviewId: prepared.review.id,
+        decision,
+      });
+    },
+  };
+}
+it.each(["foreground", "background"] as const)(
+  "independently reviews semantic results using %s evidence",
+  async (technique) => {
+    const f = await completionFixture(technique);
+    expect(f.prepared).toMatchObject({
+      kind: "finishReview",
+      review: {
+        baseline: { elements: [{ value: "" }] },
+        observation: { elements: [{ value: "中文 English" }] },
+      },
+    });
+    expect(f.broker.holds("s")).toBe(true);
+    const captures =
+      f.backend.observe.mock.calls.length + f.backend.observeControls.mock.calls.length;
+    await expect(f.complete()).resolves.toMatchObject({
+      status: "verified",
+      verification: { method: "model", goal: "met" },
+    });
+    expect(f.backend.observe.mock.calls.length + f.backend.observeControls.mock.calls.length).toBe(
+      captures + 1,
+    );
+    expect(f.broker.holds("s")).toBe(false);
+    expect(f.backend.act).toHaveBeenCalledOnce();
+    if (technique === "background") {
+      expect(f.backend.observe).not.toHaveBeenCalled();
+      expect(JSON.stringify(f.prepared)).not.toContain("base64");
+    }
+    expect(JSON.stringify(f.changed.mock.calls)).not.toContain("base64");
+    expect(JSON.stringify(f.changed.mock.calls)).not.toContain("criteria");
+  },
+);
+it("supports foreground visual criteria without exact element checks", async () => {
+  const f = await completionFixture("foreground", true);
+  await expect(f.complete()).resolves.toMatchObject({
+    status: "verified",
+    verification: { method: "model" },
+  });
+});
+it("rejects visual completion in background without requesting a screenshot", async () => {
+  const f = await completionFixture("background", true);
+  expect(f.prepared).toMatchObject({
+    status: "unverified",
+    verification: { reason: "visual_unavailable" },
+  });
+  expect(f.backend.observe).not.toHaveBeenCalled();
+  expect(f.broker.holds("s")).toBe(true);
+});
+it.each([
+  [reviewed({ goal: "uncertain" }), "conditions_unmet"],
+  [reviewed({ goal: "not_met" }), "conditions_unmet"],
+  [
+    reviewed({
+      criteria: [
+        { before: "not_met", after: "uncertain", evidence: "The saved result is not visible" },
+      ],
+    }),
+    "conditions_unmet",
+  ],
+  [
+    reviewed({
+      criteria: [{ before: "met", after: "met", evidence: "An unrelated label stayed the same" }],
+    }),
+    "no_progress",
+  ],
+  [
+    reviewed({
+      criteria: [
+        { before: "uncertain", after: "met", evidence: "The original value is not readable" },
+      ],
+    }),
+    "no_progress",
+  ],
+  [{ status: "timeout" }, "review_timeout"],
+  [{ status: "invalid" }, "review_invalid"],
+  [{ status: "unavailable" }, "review_unavailable"],
+] as const)("keeps inconclusive review results unverified: %o", async (decision, reason) => {
+  const f = await completionFixture();
+  await expect(f.complete(decision)).resolves.toMatchObject({
+    status: "unverified",
+    verification: { reason },
+  });
+  expect(f.broker.holds("s")).toBe(true);
+  expect(f.backend.act).toHaveBeenCalledOnce();
+});
+it("rejects expired, replayed and invalidated review credentials", async () => {
+  const f = await completionFixture();
+  f.advance(COMPUTER_COMPLETION_LIMITS.reviewMs);
+  await expect(f.complete()).resolves.toMatchObject({
+    status: "unverified",
+    verification: { reason: "review_expired" },
+  });
+  await expect(f.complete()).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+  expect(f.broker.holds("s")).toBe(true);
+  const next = await completionFixture();
+  await next.observe();
+  await expect(next.complete()).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+  expect(next.broker.holds("s")).toBe(true);
+});
+it("rejects late review results after stop or permission revocation", async () => {
+  const f = await completionFixture();
+  f.broker.stop("s");
+  await expect(f.complete()).rejects.toThrow("COMPUTER_AUTHORITY");
+  const next = await completionFixture();
+  next.access.mockResolvedValue("read");
+  await expect(next.complete()).rejects.toThrow("COMPUTER_PERMISSION");
+  expect(next.broker.holds("s")).toBe(false);
+});
+it("rechecks the actual state after inference and refuses changed evidence", async () => {
+  const f = await completionFixture();
+  f.setValue("Different result after review");
+  await expect(f.complete()).resolves.toMatchObject({
+    status: "unverified",
+    observation: { elements: [{ value: "Different result after review" }] },
+    verification: { reason: "evidence_changed" },
+  });
+  expect(f.broker.holds("s")).toBe(true);
 });

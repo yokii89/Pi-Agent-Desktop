@@ -4,8 +4,6 @@ import type {
   ContributionCatalogSnapshot,
   ExtensionWorkerStatus,
   LiveSessionSnapshot,
-  PrefetchMetrics,
-  PrefetchNotifyRequest,
   RuntimeViewingRequest,
   SessionRuntimeSnapshot,
   WorkerAcquireResult,
@@ -165,6 +163,7 @@ import type { WindowCloseDecision, WindowCloseRequest } from "../shared/windowCl
 /** 渲染层可用的预加载白名单 API（与 src/preload/index.ts 保持同步）。 */
 export interface PideskGlobalApi {
   voice: import("../shared/voice").VoiceApi;
+  continuousVoice: import("../shared/continuousVoice").ContinuousVoiceApi;
   computer: import("../shared/computer/tasks").ComputerApi;
   remote: import("../shared/remoteDesktop").RemoteApi;
   window: {
@@ -461,7 +460,7 @@ export interface PideskGlobalApi {
     onChanged(callback: (snapshot: ContributionCatalogSnapshot) => void): () => void;
   };
   runtime: {
-    /** 只读全部存活会话，包含隐藏预热实例。 */
+    /** 只读全部存活会话。 */
     liveSessions(): Promise<IpcResult<LiveSessionSnapshot[]>>;
     snapshot(): Promise<IpcResult<SessionRuntimeSnapshot[]>>;
     /** 上报用户正在查看的会话（docs/design/138）：该会话豁免空闲回收。 */
@@ -481,10 +480,6 @@ export interface PideskGlobalApi {
     setEnabled(id: string, enabled: boolean): Promise<IpcResult<ScheduledTask>>;
     runNow(id: string): Promise<IpcResult<RunNowOutcome>>;
     onChanged(callback: (snapshot: SchedulerSnapshot) => void): () => void;
-  };
-  prefetch: {
-    metrics(): Promise<IpcResult<PrefetchMetrics>>;
-    notifyActive(req: PrefetchNotifyRequest): Promise<IpcResult<null>>;
   };
   usage: {
     /** 查询用量报表（扫描 pi 会话 JSONL 聚合；since 为 null 时统计全部历史）。 */

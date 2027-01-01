@@ -12,7 +12,6 @@ import {
   SYNCABLE_SETTINGS_KEYS,
   type SyncableSettings,
 } from "../../shared/settingsSync";
-import { onPrefetchSettingChanged } from "../session/speculativePrefetch";
 import { getSettings, updateSettings } from "../settings/settings";
 import { applyTrayEnabled } from "../window/tray";
 import { getAuthMeta, readToken, setGistId, setLastSync } from "./authStore";
@@ -79,11 +78,8 @@ function applyPulledSettings(settings: SyncableSettings): string[] {
     keys.push(key);
   }
   const next = updateSettings(patch);
-  // 与 settingsIpc.set 同源副作用（托盘 / 预热），避免 pull 后行为与 UI 脱节
+  // 与 settingsIpc.set 同源副作用（托盘），避免 pull 后行为与 UI 脱节
   applyTrayEnabled(next.showInTray);
-  if ("sessionPrefetchEnabled" in patch) {
-    onPrefetchSettingChanged(next.sessionPrefetchEnabled === true);
-  }
   return keys;
 }
 

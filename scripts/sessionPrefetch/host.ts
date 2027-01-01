@@ -14,7 +14,7 @@ import { runRendererTrial } from "./renderer.js";
 import type { ResourceSample, TraceEvent, TrialConfig, TrialResult } from "./types";
 
 const config = JSON.parse(
-  fs.readFileSync(process.env.PIDESK_PREFETCH_CONFIG as string, "utf8"),
+  fs.readFileSync(process.env.PIDESK_STARTUP_CONFIG as string, "utf8"),
 ) as TrialConfig;
 const require = createRequire(import.meta.url);
 const hostDirectory = fileURLToPath(new URL(".", import.meta.url));
@@ -64,7 +64,7 @@ const result: TrialResult = {
     id: config.id,
     round: config.round,
     scenario: config.scenario,
-    enabled: config.enabled,
+    mode: config.mode,
     dwellMs: config.dwellMs,
     thinking: config.thinking,
   },
@@ -76,7 +76,8 @@ const result: TrialResult = {
   },
   trace,
   resources,
-  server: { requests: 0, historyVerified: false, timings: {} },
+  renderer: [],
+  server: { requests: 0, historyVerified: false, modes: [], turns: [], timings: {} },
 };
 const save = () =>
   fs.writeFileSync(
@@ -87,7 +88,7 @@ const deadline = setTimeout(() => {
   result.error = "Trial timeout";
   save();
   app.exit(1);
-}, 45000);
+}, 75000);
 // Electron waits for ESM evaluation. Prepare files before ready, then let the real entry register schemes.
 const fixture = await prepareFixture(config);
 result.server = fixture.observation;
@@ -106,8 +107,8 @@ async function run() {
       );
       return activeWindow;
     };
-    ipcMain.handle("prefetch-bench:clock", () => performance.now());
-    ipcMain.handle("prefetch-bench:click", (event, x: number, y: number) => {
+    ipcMain.handle("startup-check:clock", () => performance.now());
+    ipcMain.handle("startup-check:click", (event, x: number, y: number) => {
       const win = trusted(event);
       win.webContents.sendInputEvent({
         type: "mouseDown",
@@ -124,14 +125,43 @@ async function run() {
         clickCount: 1,
       });
     });
-    ipcMain.handle("prefetch-bench:type", (event, text: string) => {
-      assert.equal(text, `PREFETCH_BENCH:${config.id}`);
+    ipcMain.handle("startup-check:type", (event, text: string) => {
+      assert.ok(
+        text === "/" ||
+          text === `SESSION_STARTUP:${config.id}:cold` ||
+          text === `SESSION_STARTUP:${config.id}:reuse`,
+      );
       return trusted(event).webContents.insertText(text);
     });
-    ipcMain.on("prefetch-bench:mark", (event, stage: string, rendererMs: number) => {
+    ipcMain.handle("startup-check:clear", (event) => {
+      const contents = trusted(event).webContents;
+      contents.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: ["control"] });
+      contents.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: ["control"] });
+      contents.sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
+      contents.sendInputEvent({ type: "keyUp", keyCode: "Backspace" });
+    });
+    let reusedPid: number | null = null;
+    ipcMain.handle("startup-check:check", (event, stage: string) => {
+      trusted(event);
+      assert.match(
+        stage,
+        /^(cold|reuse):(initial|navigation|opened|menu|modes|dwell|before-send)$/,
+      );
+      const ids = api.listLiveSessions();
+      sample(stage);
+      if (stage.startsWith("cold:")) {
+        assert.deepEqual(ids, [], `Browsing or mode selection created a Runtime: ${stage}`);
+      } else {
+        assert.equal(ids.length, 1);
+        const pid = api.getSessionPid(ids[0]);
+        assert.ok(pid);
+        if (reusedPid === null) reusedPid = pid;
+        assert.equal(pid, reusedPid, "Navigation replaced the existing Runtime");
+      }
+    });
+    ipcMain.on("startup-check:mark", (event, stage: string, rendererMs: number) => {
       if (event.sender !== activeWindow?.webContents) return;
       record({ stage: `renderer:${stage}`, rendererMs });
-      if (stage === "open" || stage === "send") sample(stage);
     });
   });
   // Wrap only the real start/prompt handlers to retain admission, ready barriers, and normal send behavior.
@@ -140,30 +170,62 @@ async function run() {
     register(
       channel,
       channel === "pidesk:session:start" || channel === "pidesk:session:prompt"
-        ? (event, req: SessionStartRequest) => {
+        ? async (event, req: SessionStartRequest) => {
             const prior = coordinator
-              .listRuntimeSnapshots(true)
+              .listRuntimeSnapshots()
               .find(
                 (row) =>
                   row.sessionId === req?.sessionId ||
                   (!!req?.sessionFile && row.sessionFile === req.sessionFile),
               );
+            const isStart = channel.endsWith(":start");
+            let planActive: boolean | undefined;
+            if (!isStart) {
+              assert.ok(req.sessionId);
+              const catalog: typeof import("../../src/main/extension/contributionCatalog") = require(
+                main("extension/contributionCatalog.js"),
+              );
+              const views: typeof import("../../src/main/view/viewHost") = require(
+                main("view/viewHost.js"),
+              );
+              const plan = catalog
+                .getCatalogSnapshot(prior?.cwd)
+                .entries.find(
+                  (entry) => entry.packageId === "pidesk-plan" && entry.placement === "access-mode",
+                );
+              assert.ok(plan);
+              const viewId = views.getContributionViewId(req.sessionId, plan.key);
+              assert.ok(viewId, "Missing live plan mode before prompt admission");
+              planActive = views.getViewModeState(viewId)?.active;
+              assert.equal(
+                planActive,
+                config.mode === "plan",
+                "Prompt arrived before selected mode was confirmed",
+              );
+              assert.ok(views.areSessionAccessModesConfirmed(req.sessionId, [plan.key]));
+            }
             record({
-              stage: channel.endsWith(":start") ? "start-ipc" : "prompt-ipc",
+              stage: isStart ? "start-ipc" : "prompt-ipc",
+              planActive,
               sessionId: req?.sessionId,
               state: prior?.state ?? "cold",
               createdBy: prior?.createdBy,
             });
-            return listener(event, req);
+            const response: unknown = await listener(event, req);
+            if (isStart) {
+              const live = coordinator.listLiveSessionSnapshots();
+              assert.equal(live.length, 1);
+              record({
+                stage: "start-ready",
+                sessionId: live[0].sessionId,
+                state: live[0].state,
+                createdBy: live[0].createdBy,
+              });
+            }
+            return response;
           }
         : listener,
     );
-  const diagnostics: typeof import("../../src/main/session/prefetchDiagnostics") = require(
-    main("session/prefetchDiagnostics.js"),
-  );
-  diagnostics.subscribePrefetchDiagnostics((event) => {
-    record(event);
-  });
   api = require(main("session/piSession.js"));
   coordinator = require(main("session/runtimeCoordinator.js"));
   const activity: typeof import("../../src/main/session/sessionActivity") = require(
@@ -194,16 +256,36 @@ async function run() {
   assert.ok(!win.isMinimized() && win.isVisible());
   sampling = setInterval(() => sample("interval"), 100);
   sample("loaded");
-  result.renderer = await win.webContents.executeJavaScript(
-    `(${runRendererTrial.toString()})(${JSON.stringify(config)})`,
-    true,
-  );
-  sample("complete");
-  // No screenshot IPC in timed frames; capture the completed real application as independent evidence.
-  fs.writeFileSync(
-    path.join(config.directory, "complete.png"),
-    (await win.webContents.capturePage()).toPNG(),
-  );
+  for (const turn of ["cold", "reuse"] as const) {
+    const renderer = await win.webContents.executeJavaScript(
+      `(${runRendererTrial.toString()})(${JSON.stringify({ ...config, turn })})`,
+      true,
+    );
+    result.renderer.push(renderer);
+    sample(`complete-${turn}`);
+    fs.writeFileSync(
+      path.join(config.directory, `complete-${turn}.png`),
+      (await win.webContents.capturePage()).toPNG(),
+    );
+    const history: typeof import("../../src/main/session/sessionHistory") = require(
+      main("session/sessionHistory.js"),
+    );
+    const liveHistory = await Promise.all(
+      api.listLiveSessions().map(async (sessionId) => {
+        const file = api.getLiveSessionFile(sessionId);
+        return {
+          sessionId,
+          file,
+          exists: file !== null && fs.existsSync(file),
+          metadata: file ? await history.getSessionMeta(file) : null,
+        };
+      }),
+    );
+    fs.writeFileSync(
+      path.join(config.directory, `history-${turn}.json`),
+      JSON.stringify({ live: liveHistory, listed: await history.listAllSessions() }, null, 2),
+    );
+  }
   analyzeTrial(result);
   result.status = "passed";
   fixture.server.closeAllConnections();
@@ -226,11 +308,38 @@ void run()
   .finally(async () => {
     clearTimeout(deadline);
     clearInterval(sampling);
-    save();
     if (api) {
       const ids = api.listLiveSessions();
+      const runtimePids = ids.flatMap((id) => {
+        const pid = api.getSessionPid(id);
+        return pid ? [pid] : [];
+      });
+      result.cleanup = { runtimePids, remainingSessions: ids.length, completed: false };
       ids.forEach(api.disposeSession);
       await Promise.all(ids.map(api.waitForSessionDisposal));
+      result.cleanup.remainingSessions = api.listLiveSessions().length;
+      const processesGone = () =>
+        runtimePids.every((pid) => {
+          try {
+            process.kill(pid, 0);
+            return false;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+            throw error;
+          }
+        });
+      // Chromium's exit event can precede the final Windows process-handle release.
+      const cleanupDeadline = performance.now() + 3000;
+      while (!processesGone() && performance.now() < cleanupDeadline) await delay(25);
+      result.cleanup.completed = result.cleanup.remainingSessions === 0 && processesGone();
+      if (!result.cleanup.completed) {
+        result.status = "failed";
+        result.error = `${result.error ? `${result.error}\n` : ""}Runtime cleanup did not finish`;
+      }
     }
-    app.exit(result.status === "passed" ? 0 : 1);
+    fixture.server.closeAllConnections();
+    fixture.server.close();
+    save();
+    app.once("will-quit", () => app.exit(result.status === "passed" ? 0 : 1));
+    app.quit();
   });

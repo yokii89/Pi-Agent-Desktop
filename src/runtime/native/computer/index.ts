@@ -1,12 +1,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { COMPUTER_SHORTCUTS } from "../../../shared/computer/actions";
+import { COMPUTER_COMPLETION_LIMITS } from "../../../shared/computer/completion";
 import { COMPUTER_GUIDE_LIMITS } from "../../../shared/computer/guide";
 import { COMPUTER_GUIDE_REQUEST_LIMITS } from "../../../shared/computer/guideRequest";
 import type { ComputerServiceResult } from "../../../shared/computer/tasks";
 import { COMPUTER_TASK_LIMITS } from "../../../shared/computer/tasks";
 import { t } from "../../../shared/i18n";
 import type { ComputerTaskService } from "../../taskServices/computer";
+import { verifyComputerCompletion } from "./completion";
+import { computerDemoStepForHost } from "./demoStep";
 
 function output(result: ComputerServiceResult) {
   const observation = "observation" in result ? result.observation : undefined;
@@ -72,7 +75,7 @@ export function register(pi: ExtensionAPI, service: ComputerTaskService): void {
     if (!tools.includes("computer_observe") || !tools.includes("computer_locate")) return null;
     return tools.includes("computer_act") ? "write" : "read";
   });
-  pi.on("input", (event) => service.acceptSdkInput(event.source));
+  pi.on("input", (event) => service.acceptSdkInput(event.source, event.text));
   pi.registerTool({
     name: "computer_request_guide",
     label: t("computer.requestGuide"),
@@ -134,7 +137,7 @@ export function register(pi: ExtensionAPI, service: ComputerTaskService): void {
     name: "computer_demo_step",
     label: t("computer.demoStep"),
     description:
-      "Guide the user through ONE next step in the explicitly shared foreground window. For 'how do I use this' / 'teach me' requests, provide annotations: 1-6 boxes or arrows with brief labels (automatically numbered). Boxes use an exact elementId OR screenshot x/y/width/height; arrows use screenshot x/y to toX/toY. Explain the next step in description. The click-through layer never focuses, clicks, types or invokes controls. The tool waits up to 60 seconds for user input or screen changes, clears old marks, then returns fresh observation evidence. Read the new screenshot/controls to determine what actually happened before showing the next step; an input/change is not success. If the app is still updating, observe again. On expired wait, stop and ask the user to resume; never loop on timeouts. Stale observations require re-observation. Annotations are unavailable for background UIA (no screenshot); ask the user to explicitly share a foreground window instead. Omitting annotations only records a textual suggestion using optional elementId OR screenshot x/y, without showing any overlay. Guide is read-only in both permission modes and never proves completion.",
+      "Guide the user through ONE next step in the explicitly shared foreground window. For 'how do I use this' / 'teach me' requests, provide annotations: 1-6 boxes or arrows with brief labels (automatically numbered). Boxes use an exact elementId OR screenshot x/y/width/height; arrows use screenshot x/y to toX/toY. Explain the next step in description. The click-through layer never focuses, clicks, types or invokes controls. The tool waits up to 60 seconds for user input or screen changes, clears old marks, then returns fresh observation evidence. Read the new screenshot/controls to determine what actually happened before showing the next step; an input/change is not success. A local voice feedback may clear this wait with reason cleared and no new observation; read the feedback and call computer_observe before the next annotation. If the app is still updating, observe again. On expired wait, stop and ask the user to resume; never loop on timeouts. Stale observations require re-observation. Annotations are unavailable for background UIA (no screenshot); ask the user to explicitly share a foreground window instead. Omitting annotations only records a textual suggestion using optional elementId OR screenshot x/y, without showing any overlay. Guide is read-only in both permission modes and never proves completion.",
     parameters: Type.Object({
       observationId: Type.String({ minLength: 1, maxLength: 64 }),
       description: Type.String({ minLength: 1, maxLength: COMPUTER_TASK_LIMITS.description }),
@@ -177,13 +180,16 @@ export function register(pi: ExtensionAPI, service: ComputerTaskService): void {
         ),
       ),
     }),
-    async execute(_id, step, signal, onUpdate) {
+    async execute(callId, step, signal, onUpdate) {
       if (step.annotations)
         onUpdate?.({
           content: [{ type: "text", text: step.description }],
           details: { desktopPrivate: true },
         });
-      const result = await service.run({ action: "demo", step }, signal);
+      const result = await service.run(
+        { action: "demo", callId, step: computerDemoStepForHost(step) },
+        signal,
+      );
       return output(result);
     },
   });
@@ -230,27 +236,48 @@ export function register(pi: ExtensionAPI, service: ComputerTaskService): void {
     name: "computer_finish",
     label: t("computer.finish"),
     description:
-      "Verify the desired result using exact name/value checks against elements in the latest observation. The host independently observes again (UIA-only in background) and rechecks the same controls and expected values. Requires at least one meaningful task-specific check; do not use unrelated labels as proof. Only verified status completes the task and releases control. Visual-only evidence or unverified status must be reported honestly and requires further observation or user review.",
+      "Verify the desired result against the original local user's goal. Supply exact name/value checks, visual/semantic criteria, or both; at least one task-specific condition is required. Exact checks retain strict identity and change checks. Criteria state observable outcomes, not actions: semantic criteria use UIA controls, visual criteria use the shared foreground screenshots. Background has no screenshots and cannot satisfy visual criteria. The host captures fresh evidence, an isolated tool-free request to the current model reviews criteria against the initial and fresh states, and the host captures again before accepting. Every condition must pass and task-specific progress must be visible; a model claim, pixel changes or successful API call alone never suffices. Only write tasks with executed actions can finish verified. Review timeout, changed evidence, uncertainty or an unmet condition returns unverified with a report; observe or ask the user for review, never replay an action automatically. Only verified completes the task and releases sharing.",
     parameters: Type.Object(
       {
         observationId,
         summary: description,
-        checks: Type.Array(
-          Type.Object(
-            {
-              elementId,
-              property: Type.Union([Type.Literal("name"), Type.Literal("value")]),
-              equals: Type.String({ maxLength: 1024 }),
-            },
-            { additionalProperties: false },
+        checks: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                elementId,
+                property: Type.Union([Type.Literal("name"), Type.Literal("value")]),
+                equals: Type.String({ maxLength: 1024 }),
+              },
+              { additionalProperties: false },
+            ),
+            { maxItems: 4 },
           ),
-          { minItems: 1, maxItems: 4 },
+        ),
+        criteria: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                kind: Type.Union([Type.Literal("visual"), Type.Literal("semantic")]),
+                condition: Type.String({
+                  minLength: 1,
+                  maxLength: COMPUTER_COMPLETION_LIMITS.condition,
+                }),
+              },
+              { additionalProperties: false },
+            ),
+            { minItems: 1, maxItems: COMPUTER_COMPLETION_LIMITS.criteria },
+          ),
         ),
       },
       { additionalProperties: false },
     ),
-    async execute(_id, evidence, signal) {
-      return output(await service.run({ action: "finish", evidence }, signal));
+    async execute(_id, evidence, signal, _onUpdate, ctx) {
+      return output(
+        await service.run({ action: "finish", evidence }, signal, (review, goal, reviewSignal) =>
+          verifyComputerCompletion(ctx, review, goal, reviewSignal),
+        ),
+      );
     },
   });
 }

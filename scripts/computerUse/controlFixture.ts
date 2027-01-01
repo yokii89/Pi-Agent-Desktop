@@ -20,6 +20,10 @@ let state: ControlFixtureState = {
   permission: "read",
 };
 const listeners = new Set<() => void>();
+let navigationRevision = 0;
+export const readNavigationRevision = () => navigationRevision;
+export const isSessionInputTarget = (id: string) =>
+  state.sessionId === id && state.page === "session";
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => {
@@ -51,6 +55,8 @@ export function setControlFixture(
   locale = state.locale,
   layout: Partial<Pick<ControlFixtureState, "page" | "rightSidebarOpen">> = {},
 ): void {
+  if (sessionId !== state.sessionId || (layout.page && layout.page !== state.page))
+    navigationRevision++;
   state = { ...state, sessionId, locale, ...layout };
   for (const listener of listeners) listener();
 }
@@ -69,12 +75,16 @@ export function useSessionMeta() {
     modelId: null,
     processAlive: false,
     ensureSession: async () => {
+      const id = state.sessionId ?? "first-session";
+      const revision = navigationRevision;
       if (!state.sessionId) {
         await new Promise((resolve) => setTimeout(resolve, 10));
-        setControlFixture("first-session");
+        if (revision === navigationRevision) setControlFixture(id);
       }
-      return state.sessionId;
+      return id;
     },
+    readNavigationRevision,
+    isSessionInputTarget,
     bindVoiceDraft,
   };
 }

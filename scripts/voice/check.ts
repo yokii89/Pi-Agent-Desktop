@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import ts from "typescript";
 import { build } from "vite";
+import { prepareContinuousFixtures } from "./continuousFixtures.ts";
 
 const require = createRequire(import.meta.url);
 const root = process.cwd();
@@ -45,11 +46,13 @@ try {
     });
   }
   await mkdir(host, { recursive: true });
+  const segmentFixtures = path.join(temp, "segment-fixtures");
+  await prepareContinuousFixtures(segmentFixtures);
   await writeFile(
     path.join(host, "package.json"),
     JSON.stringify({ name: "pidesk-speech-smoke", main: "smoke.js" }),
   );
-  for (const name of ["smoke", "nativeProbe"]) {
+  for (const name of ["smoke", "nativeProbe", "continuousProbe"]) {
     const source = await readFile(new URL(`./${name}.ts`, import.meta.url), "utf8");
     await writeFile(
       path.join(host, `${name}.js`),
@@ -64,6 +67,7 @@ try {
   }
   await build({
     configFile: false,
+    base: "./",
     logLevel: "warn",
     define: { "process.env.NODE_ENV": JSON.stringify("production") },
     esbuild: { jsx: "automatic" },
@@ -97,6 +101,7 @@ try {
     PIDESK_VOICE_ROOT: appRoot,
     PIDESK_VOICE_REPORT: report,
     PIDESK_VOICE_MODELS: fixtures,
+    PIDESK_VOICE_SEGMENTS: segmentFixtures,
   };
   await new Promise<void>((resolve, reject) => {
     const child = spawn(

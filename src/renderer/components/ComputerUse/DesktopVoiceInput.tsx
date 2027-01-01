@@ -1,11 +1,13 @@
 import { Microphone, X } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { DesktopVoiceSnapshot } from "../../../shared/voice";
 import { useT } from "../../hooks/useT";
+import { continuousVoiceService } from "../../services/continuousVoiceService";
 import { DesktopVoiceCapture } from "../../services/desktopVoiceCapture";
 import { voiceErrorText, voiceService } from "../../services/voiceService";
 import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
+import { cleanVoiceTranscript } from "../../utils/voiceTranscript";
 import styles from "./DesktopVoiceInput.module.css";
 
 /** Persistent collector and delivery bridge, mounted above navigable pages and composers. */
@@ -15,6 +17,10 @@ export function DesktopVoiceInput() {
   const { showToast } = useUiStore();
   const [snapshot, setSnapshot] = useState<DesktopVoiceSnapshot | null>(null);
   const deliveredRef = useRef(new Set<string>());
+  const continuous = useSyncExternalStore(
+    continuousVoiceService.subscribe,
+    continuousVoiceService.getSnapshot,
+  );
   useEffect(() => {
     let live = true;
     let revision = -1;
@@ -30,8 +36,13 @@ export function DesktopVoiceInput() {
       for (const draft of next.drafts) {
         if (!delivered.has(draft.id)) {
           delivered.add(draft.id);
-          bindVoiceDraft(draft.sessionId).enqueue({ kind: "text", text: draft.text });
-          showToast(t(draft.interrupted ? "voice.desktop.interrupted" : "voice.desktop.draft"));
+          const text = cleanVoiceTranscript(draft.text);
+          if (text) {
+            bindVoiceDraft(draft.sessionId).enqueue({ kind: "text", text });
+            showToast(t(draft.interrupted ? "voice.desktop.interrupted" : "voice.desktop.draft"));
+          } else {
+            showToast(t("voice.empty"));
+          }
         }
         void voiceService.desktopAcknowledge(draft.id).catch(() => {});
       }
@@ -67,6 +78,8 @@ export function DesktopVoiceInput() {
     };
   }, [bindVoiceDraft, showToast, t]);
   const clip = snapshot?.clip;
+  if (continuous.listening && !clip) return null;
+  const transcript = cleanVoiceTranscript(clip?.transcript ?? "");
   if (!snapshot || (!clip && !["ready", "conflict", "unavailable"].includes(snapshot.availability)))
     return null;
   return (
@@ -81,7 +94,7 @@ export function DesktopVoiceInput() {
               })}
         </span>
         {clip && <span className={styles.target}>{clip.title}</span>}
-        {clip?.transcript && <p className={styles.transcript}>{clip.transcript}</p>}
+        {transcript && <p className={styles.transcript}>{transcript}</p>}
       </div>
       {clip && (
         <button

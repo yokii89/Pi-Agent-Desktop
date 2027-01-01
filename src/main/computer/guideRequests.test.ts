@@ -58,7 +58,7 @@ function fixture() {
       windows: [structuredClone(window)],
       complete: true,
     })),
-    observe: vi.fn(async () => structuredClone(observation)),
+    observe: vi.fn(async (_target: ComputerWindow["target"]) => structuredClone(observation)),
     act: vi.fn(),
     stop: vi.fn(),
   };
@@ -205,6 +205,61 @@ it("keeps no-match search pending for a local refresh without starting another S
   expect(f.updates.at(-1)?.state).toBe("choosing");
   await f.approve();
   await expect(result).resolves.toMatchObject({ status: "shared" });
+});
+it("refreshes complete candidates, clears old target-change notice and rejects removed choices", async () => {
+  const f = fixture();
+  const result = f.request();
+  await flush();
+  const old = f.updates.at(-1);
+  if (!old) throw new Error("Missing snapshot");
+  f.backend.guideWindows.mockResolvedValue({
+    windows: [{ ...window, title: "Renamed.xlsx - Excel" }],
+    complete: true,
+  });
+  await f.approve();
+  expect(f.updates.at(-1)?.reason).toBe("target_changed");
+  await f.broker.guideRequests.decide({
+    sessionId: "s",
+    requestId: old.requestId,
+    action: "refresh",
+  });
+  expect(f.updates.at(-1)).toMatchObject({ state: "choosing", reason: undefined });
+  await expect(
+    f.broker.guideRequests.decide({
+      sessionId: "s",
+      requestId: old.requestId,
+      action: "approve",
+      choiceId: old.choices[0].choiceId,
+    }),
+  ).rejects.toThrow("COMPUTER_SELECTION");
+  await f.approve();
+  await expect(result).resolves.toMatchObject({ status: "shared", title: "Renamed.xlsx - Excel" });
+});
+
+it("closed selection never falls through to another same-title window", async () => {
+  const f = fixture();
+  const other = { ...window, target: { ...window.target, hwnd: "999" } };
+  f.backend.guideWindows.mockResolvedValueOnce({ windows: [window, other], complete: true });
+  const result = f.request();
+  await flush();
+  f.backend.guideWindows.mockResolvedValue({ windows: [other], complete: true });
+  await f.approve();
+  expect(f.broker.snapshot("s")).toBeNull();
+  expect(f.updates.at(-1)).toMatchObject({ state: "choosing", reason: "target_changed" });
+  expect(f.backend.observe).not.toHaveBeenCalled();
+  await f.approve();
+  await result;
+  f.backend.observe.mockImplementationOnce(async () => ({
+    target: other.target,
+    observationId: "other-observation",
+    captureStartedAtMs: 1000,
+    capturedAtMs: 1001,
+    geometry: { bounds: other.bounds, dpi: other.dpi, width: 800, height: 600 },
+    image: { mimeType: "image/jpeg", base64: "/9j/" },
+    elements: [],
+  }));
+  expect((await f.run()).kind).toBe("observation");
+  expect(f.backend.observe.mock.calls[0][0]).toEqual(other.target);
 });
 it("deduplicates the exact tool call and double approval, and reuses only the same input's target", async () => {
   const f = fixture();

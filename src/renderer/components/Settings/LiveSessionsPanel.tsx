@@ -48,10 +48,7 @@ export function LiveSessionsPanel() {
           status,
           title: summary
             ? sessionTitle(summary, t("sidenav.session.untitled"))
-            : runtime.createdBy === "new-chat-prefetch" ||
-                runtime.createdBy === "speculative-prefetch"
-              ? t("settings.liveSessions.prefetch")
-              : t("sidenav.session.untitled"),
+            : t("sidenav.session.untitled"),
           cwd: runtime.cwd ?? summary?.cwd ?? null,
           updatedAt: summary?.updatedAt ?? null,
           createdAt: summary?.startedAt ?? null,

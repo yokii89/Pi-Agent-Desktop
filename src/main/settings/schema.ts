@@ -68,10 +68,8 @@ export const DEFAULT_SETTINGS: PideskSettings = {
   browserEnabled: true,
   // 并行 pi 会话上限（多会话架构决策 #7）；超限 start 失败，不自动杀最旧
   maxParallelSessions: 8,
-  // 会话预热默认开启（docs/design/44：打开/新建会话即触发，把冷启动移到发送之前）
   nativeFeatures: { ...DEFAULT_NATIVE_FEATURES },
   voice: { ...DEFAULT_VOICE_SETTINGS },
-  sessionPrefetchEnabled: true,
   // 后台会话空闲回收（docs/design/138）：30 分钟无用户动作即释放进程，0 = 关闭
   sessionIdleReclaimMinutes: DEFAULT_SESSION_IDLE_RECLAIM_MINUTES,
   // 欢迎页最近会话入口默认关闭：新会话界面保持干净，回访入口由侧栏承担
@@ -193,7 +191,6 @@ export const SETTABLE_KEYS = [
   "maxParallelSessions",
   "nativeFeatures",
   "voice",
-  "sessionPrefetchEnabled",
   "sessionIdleReclaimMinutes",
   "welcomeRecentsEnabled",
   "notification",

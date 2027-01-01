@@ -1,5 +1,10 @@
 import type { IpcResult } from "../ipc";
 import type { ComputerActionStep, ComputerFinish, ComputerReceipt } from "./actions";
+import type {
+  ComputerCompletionDecision,
+  ComputerCompletionReport,
+  ComputerCompletionReview,
+} from "./completion";
 import type { ComputerLocation, ComputerLocator } from "./controls";
 import {
   COMPUTER_GUIDE_LIMITS,
@@ -77,9 +82,15 @@ export type ComputerServiceRequest =
   | { action: "requestGuide"; inputId: string; callId: string; query: ComputerGuideQuery }
   | { action: "observe"; inputId: string }
   | { action: "locate"; inputId: string; locator: ComputerLocator }
-  | { action: "demo"; inputId: string; step: ComputerDemoStep }
+  | { action: "demo"; inputId: string; callId?: string; step: ComputerDemoStep }
   | { action: "act"; inputId: string; callId: string; step: ComputerActionStep }
   | { action: "finish"; inputId: string; evidence: ComputerFinish }
+  | {
+      action: "completeReview";
+      inputId: string;
+      reviewId: string;
+      decision: ComputerCompletionDecision;
+    }
   | { action: "cancel"; inputId: string };
 export type ComputerServiceResult =
   | ComputerGuideRequestResult
@@ -106,9 +117,14 @@ export type ComputerTaskResult =
       replay?: true;
     }
   | {
+      kind: "finishReview";
+      review: ComputerCompletionReview;
+    }
+  | {
       kind: "finish";
       status: "verified" | "unverified";
       observation: ComputerObservation;
+      verification?: ComputerCompletionReport;
     };
 export interface ComputerApi {
   guideSnapshot(sessionId: string): Promise<IpcResult<ComputerGuideRequestSnapshot | null>>;

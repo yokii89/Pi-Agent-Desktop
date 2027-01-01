@@ -40,6 +40,7 @@ import {
 } from "../../utils/imageCapability";
 import { Button } from "../ui/Button";
 import glideStyles from "../ui/GlideList.module.css";
+import { SessionVoiceControls } from "../Voice/SessionVoiceControls";
 import { Composer, type ComposerHandle } from "./Composer";
 import { FileAttachStrip } from "./FileAttachStrip";
 import { ImageAttachStrip } from "./ImageAttachStrip";
@@ -49,7 +50,6 @@ import { InputBuddy, type InputBuddyHandle } from "./InputBuddy/InputBuddy";
 import styles from "./TaskInput.module.css";
 import { TaskInputContextBar } from "./TaskInputContextBar";
 import { TaskInputToolbar } from "./TaskInputToolbar";
-import { VoiceInputButton } from "./VoiceInputButton";
 
 interface SuggestItem {
   id: string;
@@ -959,7 +959,7 @@ export function TaskInput({
           <TaskInputToolbar
             draft={record}
             voiceControl={
-              <VoiceInputButton
+              <SessionVoiceControls
                 key={draftKey}
                 onTranscript={(text) => record.enqueue({ kind: "text", text })}
                 disabled={sending || switchingTo !== null}

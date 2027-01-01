@@ -56,7 +56,7 @@ export interface SessionBucket {
   switchId: number;
   /**
    * 冷启动进行中（send 触发的 spawn 未 settle）；PiColdStartBar 的驱动源。
-   * 只在 send 冷路径挂载，slash 预热等 ensureSession 不参与。
+   * 只在 send 冷路径挂载，显式操作的 ensureSession 不参与。
    */
   startPending: boolean;
   /** 同一次 RPC 的累计值和上下文估算，随会话独立刷新。 */

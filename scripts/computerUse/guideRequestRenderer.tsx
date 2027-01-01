@@ -208,6 +208,28 @@ export async function runGuide(): Promise<void> {
     );
     await api.stop();
 
+    request({ choices: [choice, { ...choice, choiceId: "before-refresh" }], complete: true });
+    await until(() => document.querySelector('[role="combobox"]') !== null);
+    button("Search again").click();
+    await until(() => decisions.at(-1)?.action === "refresh");
+    publish({
+      choices: [{ ...choice, choiceId: "renamed", title: "Renamed.xlsx - Excel" }],
+      reason: "target_changed",
+    });
+    await until(() => document.body.textContent?.includes("Renamed.xlsx") === true);
+    check(
+      document.body.textContent?.includes("previous selection is invalid"),
+      "explain changed titles before fresh consent",
+    );
+    button("Share and start guidance").click();
+    await until(() => decisions.at(-1)?.action === "approve");
+    const renewed = decisions.at(-1);
+    check(
+      renewed?.action === "approve" && renewed.choiceId === "renamed",
+      "title changes use the fresh choice reference",
+    );
+    await api.stop();
+
     request({ complete: false, choices: [{ ...choice, match: "possible" }] });
     await until(() => document.querySelector('[role="combobox"]') !== null);
     check(

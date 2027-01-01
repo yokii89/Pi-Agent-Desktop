@@ -3,7 +3,7 @@ import { isAbortErrorMessage } from "./modelFailure";
 
 /**
  * 一次 run 的收口语义。提示音与输入栏伙伴共用同一份判定（docs/design/18）：
- * 终态只对「亲眼见过 agent_start 的 run」成立——切换历史会话、预热实例与
+ * 终态只对「亲眼见过 agent_start 的 run」成立——切换历史会话与
  * 空闲存活实例也会产生 stderr 推送甚至 agent_end（渲染层重载后 running 清空），
  * 但它们没有在运行，不该被当成一次真实收口。
  *
@@ -100,9 +100,9 @@ export function createSessionRunSignalTracker(
     if (message.type === "error") {
       // stderr 不是终态证据，桌面通知等 settled 的结果；若进程消失则由 exit 报告。
       if (settleOn === "agent_settled") return;
-      // stderr 行/进程异常不区分失败与噪音，且预热、空闲实例也会写 stderr：
+      // stderr 行/进程异常不区分失败与噪音，且空闲实例也会写 stderr：
       // 只有 run 在途时才视为失败信号，否则静默（store 仍会记 processError 展示）。
-      // 也不在此标记 failedEmitted：预热期的噪音不得吞掉后续首个真实失败。
+      // 也不在此标记 failedEmitted：启动期的噪音不得吞掉后续首个真实失败。
       if (running.has(sessionId) && !failedEmitted.has(sessionId)) {
         failedEmitted.add(sessionId);
         emit(sessionId, { kind: "failed", reason: message.payload });

@@ -146,6 +146,7 @@ export function isSettingsReadOnly(): boolean {
 export function getSettings(): PideskSettings {
   if (cache) return cache;
   let loaded: Partial<PideskSettings> & {
+    sessionPrefetchEnabled?: unknown;
     piExecutablePath?: unknown;
     sessionTitles?: unknown;
     browserViewportWidth?: unknown;
@@ -174,6 +175,7 @@ export function getSettings(): PideskSettings {
   }
   // 旧驱动路径和面板级尺寸不再透传或写回，保留其他未知偏好。
   const {
+    sessionPrefetchEnabled: _legacySessionPrefetch,
     piExecutablePath: _legacyPiPath,
     sessionTitles: rawSessionTitles,
     browserViewportWidth: _legacyViewportWidth,

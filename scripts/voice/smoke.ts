@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { app, BrowserWindow, ipcMain, utilityProcess } from "electron";
 import type { VoiceAudio, VoiceModelId, VoiceSettings } from "../../src/shared/voice";
+import { checkContinuousVad } from "./continuousProbe";
 
 const root = process.env.PIDESK_VOICE_ROOT;
 const report = process.env.PIDESK_VOICE_REPORT;
@@ -37,6 +38,19 @@ const { DesktopVoiceController }: typeof import("../../src/main/voice/desktopVoi
   "main/voice/desktopVoice.js",
 );
 const { VOICE_IPC }: typeof import("../../src/shared/voice") = load("shared/voice.js");
+const { ContinuousVoiceController }: typeof import("../../src/main/voice/continuousVoice") = load(
+  "main/voice/continuousVoice.js",
+);
+const { registerContinuousVoiceIpc }: typeof import("../../src/main/voice/continuousVoiceIpc") =
+  load("main/voice/continuousVoiceIpc.js");
+const { VoiceVadRuntime }: typeof import("../../src/main/voice/vadRuntime") = load(
+  "main/voice/vadRuntime.js",
+);
+const { ensureVoiceVadModel }: typeof import("../../src/main/voice/vadModel") =
+  load("main/voice/vadModel.js");
+const { CONTINUOUS_VOICE_IPC }: typeof import("../../src/shared/continuousVoice") = load(
+  "shared/continuousVoice.js",
+);
 
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 app.on("window-all-closed", () => {});
@@ -79,6 +93,8 @@ void app
     results.push(
       "Native N-API/ONNX Runtime DLL load in utility process and preserved license assets: PASS",
     );
+    assert.ok(process.env.PIDESK_VOICE_SEGMENTS);
+    results.push(...(await checkContinuousVad(root, process.env.PIDESK_VOICE_SEGMENTS)));
     let uploads = 0;
     const server = createServer(async (request, response) => {
       try {
@@ -163,6 +179,56 @@ void app
       () => desktop,
     );
     installVoicePermissions(win);
+    let continuousBusy = false;
+    let continuousBatches = 0;
+    const continuousPrompts: string[] = [];
+    const vad = new VoiceVadRuntime(() =>
+      utilityProcess.fork(path.join(root, "dist/main/voice/vadWorker.js"), [], { stdio: "ignore" }),
+    );
+    const continuous = new ContinuousVoiceController({
+      service: getVoiceHost().service,
+      vad: {
+        start: (model, signal) => vad.start(model, signal),
+        stop: () => vad.stop(),
+        accept: (samples) => {
+          continuousBatches++;
+          return vad.accept(samples);
+        },
+      },
+      model: () => ensureVoiceVadModel(root),
+      bind: (sessionId) => {
+        assert.equal(sessionId, "continuous-session");
+        return { sessionId, token: win };
+      },
+      current: () => !win.isDestroyed() && win.isVisible() && !win.isMinimized(),
+      context: () => ({ kind: continuousBusy ? "generating" : "idle" }),
+      submit: async (_binding, text) => {
+        continuousPrompts.push(text);
+        continuousBusy = true;
+      },
+      feedback: async () => {
+        throw new Error("SDK feedback tested by computerUse/sessionSmoke");
+      },
+      interrupt: async () => {
+        continuousBusy = false;
+      },
+      changed: (snapshot) => {
+        if (snapshot.ended)
+          console.log(
+            "Continuous stopped",
+            snapshot.ended.reason,
+            "batches",
+            continuousBatches,
+            "items",
+            snapshot.items.length,
+          );
+        win.webContents.send(CONTINUOUS_VOICE_IPC.changed, snapshot);
+      },
+    });
+    registerContinuousVoiceIpc(
+      () => win,
+      () => continuous,
+    );
     ipcMain.handle("pidesk:settings:get", () => ({ ok: true, data: getSettings() }));
     ipcMain.handle("pidesk:settings:set", (_event, patch) => ({
       ok: true,
@@ -225,6 +291,30 @@ void app
       await renderer("desktopStop");
       results.push(
         "Bound desktop voice: synthetic edges -> real microphone/Opus/WAV -> production desktop IPC/local STT -> exactly one original-session submission; revoked binding -> original draft; early release and disconnect cancel: PASS (physical keys and model execution are separate checks)",
+      );
+      console.log("Checking continuous AudioWorklet capture, real VAD, bounded STT and inbox");
+      const speech = await readFile(path.join(process.env.PIDESK_VOICE_SEGMENTS, "continuous.wav"));
+      await win.webContents.executeJavaScript(
+        `VoiceProbe.setContinuousSpeech(${JSON.stringify(speech.toString("base64"))})`,
+      );
+      await renderer("continuousStart");
+      assert.ok(continuousBatches > 5);
+      assert.deepEqual(continuousPrompts, ["本机转写 hello"]);
+      assert.ok(continuous.snapshot().items.some((item) => item.destination === "waiting"));
+      await writeFile(
+        path.join(report, "continuous-en.png"),
+        (await win.webContents.capturePage()).toPNG(),
+      );
+      await renderer("continuousChinese");
+      await writeFile(
+        path.join(report, "continuous-zh.png"),
+        (await win.webContents.capturePage()).toPNG(),
+      );
+      await renderer("continuousStop");
+      assert.equal(continuous.snapshot().listening, undefined);
+      assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
+      results.push(
+        "Continuous input: production AudioWorklet -> real bundled VAD -> local STT -> one idle submission and visible ordinary-busy inbox; bilingual destinations, explicit stop and microphone permission revocation: PASS (synthetic microphone)",
       );
       const fixtures = process.env.PIDESK_VOICE_MODELS;
       if (fixtures) {
@@ -351,6 +441,8 @@ void app
       }
       await writeFile(path.join(report, "result.txt"), `${results.join("\n")}\n`, "utf8");
     } finally {
+      continuous.stop();
+      await vad.stop();
       await disposeVoiceHost();
       win.destroy();
       server.closeAllConnections();
