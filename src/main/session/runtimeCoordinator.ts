@@ -25,6 +25,7 @@ import {
   startSession,
   waitForSessionDisposal,
 } from "./piSession";
+import { emitPrefetchDiagnostic } from "./prefetchDiagnostics";
 import {
   canReclaimSpeculative,
   canSupersedeSpeculative,
@@ -358,6 +359,7 @@ export function noteSessionSpawned(input: {
   rec.reason = reason;
   rec.createdBy = reason;
   rec.usedByUser = !isSpeculativeCreatedBy(reason);
+  emitPrefetchDiagnostic({ stage: "runtime-spawn", sessionId: input.sessionId, createdBy: reason });
   rec.extensionFingerprint = currentExtensionFingerprint(input.cwd);
   rec.state = "starting";
   rec.errorCode = undefined;
@@ -376,6 +378,7 @@ export function markRuntimeReady(sessionId: SessionId): void {
   rec.errorCode = undefined;
   rec.errorMessage = undefined;
   if (rec.state !== "busy") rec.state = "idle";
+  emitPrefetchDiagnostic({ stage: "runtime-ready", sessionId, createdBy: rec.createdBy });
   pushRuntimeChanged(rec);
 }
 
@@ -442,6 +445,7 @@ export async function waitRuntimeReady(
           errorMessage: undefined,
           errorCode: undefined,
         });
+        emitPrefetchDiagnostic({ stage: "runtime-ready", sessionId, createdBy: rec.createdBy });
         return;
       } catch (err) {
         if (records.get(sessionId) !== rec) throw err;

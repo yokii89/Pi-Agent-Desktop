@@ -523,6 +523,7 @@ export class DesktopReadOnlySource implements ReadOnlySource {
     });
     this.ref(session);
     const disposition = await promptSession(sessionId, message, {
+      source: "remote",
       streamingBehavior: "followUp",
       ...(images?.length ? { images } : {}),
     });

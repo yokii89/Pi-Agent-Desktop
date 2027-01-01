@@ -19,6 +19,7 @@ import {
   IMAGE_CHUNK_CHARS,
   type RemoteImage,
 } from "../../shared/remote/images";
+import { containsDesktopContext, desktopStatusOnly } from "./desktopPrivacy";
 import {
   projectRemoteMessages,
   REMOTE_HISTORY_BYTES,
@@ -40,6 +41,7 @@ const INDEX_LIMIT = 8;
 export const EMPTY_TAIL: HistoryTail = { revision: "empty", messages: [] };
 
 interface Entry {
+  desktopPrivate: boolean;
   parent: string | null;
   toolCalls: string[];
   toolResult: string | null;
@@ -56,6 +58,7 @@ export interface HistoryView {
 }
 
 interface HistoryIndex extends HistoryView {
+  desktopPrivate: boolean;
   entries: Map<string, Entry>;
   leaf: string | null;
   size: number;
@@ -66,6 +69,21 @@ interface HistoryIndex extends HistoryView {
   completeHash: string;
   projectionBytes: number;
   visibleImages: Map<string, { image: RemoteImage; locator: TranscriptLine }>;
+}
+
+function privateSummarySource(index: HistoryIndex, fromId: unknown): boolean {
+  // A summary can carry abandoned desktop context onto an otherwise public branch.
+  // Forked/imported summaries may omit that source path, so an unknown source is local-only.
+  if (typeof fromId !== "string") return true;
+  const seen = new Set<string>();
+  let key: string | null = fromId;
+  while (key !== null && !seen.has(key)) {
+    const entry = index.entries.get(key);
+    if (!entry || entry.desktopPrivate) return true;
+    seen.add(key);
+    key = entry.parent;
+  }
+  return key !== null;
 }
 
 function indexLine(index: HistoryIndex, line: string, locator: TranscriptLine): void {
@@ -116,7 +134,15 @@ function indexLine(index: HistoryIndex, line: string, locator: TranscriptLine): 
   const images = messages.flatMap((message) =>
     (message.images ?? []).map((image) => ({ image, locator })),
   );
-  const indexed = { parent, messages, images, ...metadata };
+  const indexed = {
+    parent,
+    messages,
+    images,
+    desktopPrivate:
+      containsDesktopContext(entry.message) ||
+      (entry.type === "branch_summary" && privateSummarySource(index, entry.fromId)),
+    ...metadata,
+  };
   index.projectionBytes += Buffer.byteLength(JSON.stringify(indexed));
   if (index.entries.size >= ENTRY_LIMIT || index.projectionBytes > PROJECTION_BYTES)
     fail("RESOURCE_UNAVAILABLE");
@@ -127,6 +153,7 @@ function indexLine(index: HistoryIndex, line: string, locator: TranscriptLine): 
 }
 
 function appendEntry(index: HistoryIndex, entry: Entry): void {
+  index.desktopPrivate ||= entry.desktopPrivate;
   for (const image of entry.images) index.visibleImages.set(image.image.id, image);
   if (entry.closesTools) {
     index.pendingTools = [...entry.toolCalls];
@@ -137,7 +164,7 @@ function appendEntry(index: HistoryIndex, entry: Entry): void {
     index.pendingTools = index.pendingTools.filter((id) => id !== entry.toolResult);
     if (!index.pendingTools.length) index.pendingToolStart = null;
   }
-  append(index, entry.messages);
+  append(index, index.desktopPrivate ? entry.messages.map(desktopStatusOnly) : entry.messages);
 }
 
 function append(index: HistoryIndex, messages: Entry["messages"]): void {
@@ -160,6 +187,7 @@ function rebuildBranch(index: HistoryIndex): void {
     key = entry.parent;
   }
   index.messages = [];
+  index.desktopPrivate = false;
   index.visibleImages = new Map();
   index.prefixes = [];
   index.pendingTools = [];
@@ -285,6 +313,7 @@ export class RemoteHistoryReader {
         const base = matchingPrefix ? cached : undefined;
         index = {
           identity,
+          desktopPrivate: base?.desktopPrivate ?? false,
           size: info.size,
           mtime: info.mtimeMs,
           ctime: info.ctimeMs,

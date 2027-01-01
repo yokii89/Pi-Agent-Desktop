@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { PromptSource } from "../../shared/agent/inputOrigin";
 import {
   type AgentCommand,
   type AgentOutput,
@@ -52,6 +53,7 @@ import {
   noteRuntimeSessionFile,
   noteSessionSpawned,
 } from "./runtimeCoordinator";
+import { noteSessionComputerTool, publishSessionActivity } from "./sessionActivity";
 import { clearSessionCwd, noteSessionCwd } from "./sessionCwdRegistry";
 import { publishSessionEvent, publishSessionUiEvent } from "./sessionEvents";
 import {
@@ -247,6 +249,7 @@ function bindInstanceIO(inst: SessionInstance, child: AgentProcess): void {
   // exit 可能早于最后一块 stderr，启动失败也可能只收到 error + close。
   void child.closed.then((code) => {
     if (stale()) return;
+    publishSessionActivity({ sessionId: inst.id, token: child, kind: "exit" });
     diagnostics.end();
     inst.child = null;
     inst.shuttingDown = false;
@@ -573,6 +576,9 @@ export async function startRecoveredSession(
 /** 先分流控制消息与扩展交互，只有白名单事件进入会话流。 */
 function handleAgentOutput(inst: SessionInstance, message: AgentOutput): void {
   switch (message.kind) {
+    case "computerAccessChanged":
+      publishSessionActivity({ sessionId: inst.id, kind: "access" });
+      return;
     case "service": {
       const child = inst.child;
       if (!child || inst.shuttingDown) return;
@@ -638,9 +644,15 @@ function handleAgentOutput(inst: SessionInstance, message: AgentOutput): void {
         : agentEvent;
     // 工具/队列/压缩等扩展活动也算工作，不能仅依赖 agent_start 的到达顺序。
     deferRuntimeIdleReclaim(inst.id);
+    if (inst.child && agentEvent.type === "tool_execution_start")
+      noteSessionComputerTool(inst.id, inst.child, agentEvent.toolCallId, agentEvent.toolName);
+    else if (inst.child && agentEvent.type === "tool_execution_end")
+      noteSessionComputerTool(inst.id, inst.child, agentEvent.toolCallId);
     if (agentEvent.type === "agent_start") {
       markRuntimeActivity(inst.id, "busy");
     } else if (agentEvent.type === "agent_settled") {
+      if (inst.child)
+        publishSessionActivity({ sessionId: inst.id, token: inst.child, kind: "settled" });
       // 会话级收口点才发 idle：agent_end 之后还可能自动重试／压缩恢复／before_settle 续跑，
       // 在它上面发 idle 会让调度器提前回填完成时刻（docs/design/76 §6.4）
       markRuntimeActivity(inst.id, "idle");
@@ -673,6 +685,20 @@ function request(
   }
   if (command.op === "prompt" && inst.manualCompactionPending) {
     return Promise.reject(new Error("会话正在压缩，请等待完成后重试"));
+  }
+  if (command.op === "prompt") {
+    publishSessionActivity({
+      sessionId,
+      token: inst.child,
+      kind: "input",
+      origin: command.origin ?? { id: randomUUID(), source: "unknown" },
+    });
+  } else if (["abort", "reload", "setModel", "compact", "telegram"].includes(command.op)) {
+    publishSessionActivity({
+      sessionId,
+      token: inst.child,
+      kind: command.op === "reload" ? "reload" : command.op === "setModel" ? "model" : "abort",
+    });
   }
   // 读状态的后台轮询不续命；用户操作在写出前和应答后都记账，覆盖长耗时扩展命令。
   const userAction = !["state", "commands", "stats", "models", "thinkingLevels"].includes(
@@ -749,6 +775,10 @@ export async function compactSession(sessionId: SessionId): Promise<void> {
 }
 
 export interface PromptSessionOptions {
+  /** Bound voice tasks must fail instead of silently entering a changed session's queue. */
+  requireIdle?: boolean;
+  /** Trusted host ingress; never copied from renderer request data. Missing means no desktop authority. */
+  source?: PromptSource;
   images?: PiImageContent[];
   /** 运行中排队意图；空闲时 pi 忽略该字段（同时兜住本地运行态滞后的竞态）。 */
   streamingBehavior?: QueueIntent;
@@ -781,23 +811,43 @@ export function promptSession(
     message: string;
     images?: PiImageContent[];
     streamingBehavior?: QueueIntent;
+    requireIdle?: boolean;
   } = { message: text };
   if (options?.images && options.images.length > 0) fields.images = options.images;
   if (options?.streamingBehavior) fields.streamingBehavior = options.streamingBehavior;
+  if (options?.requireIdle) fields.requireIdle = true;
+  const origin = { id: randomUUID(), source: options?.source ?? "unknown" } as const;
+  const token = getSessionProcessToken(sessionId);
   const shadow = getLiveInstance(sessionId)?.queuedImages;
   const pending = shadow?.beginPrompt(
     text,
     options?.streamingBehavior ?? "followUp",
     fields.images,
   );
-  return request(sessionId, { op: "prompt", ...fields }, options?.timeoutMs)
+  return request(sessionId, { op: "prompt", ...fields, origin }, options?.timeoutMs)
     .then(parseDisposition)
     .then(
       (disposition) => {
+        if (token)
+          publishSessionActivity({
+            sessionId,
+            token,
+            kind: "accepted",
+            inputId: origin.id,
+            disposition,
+          });
         if (pending) shadow?.finishPrompt(pending, disposition);
         return disposition;
       },
       (error: unknown) => {
+        if (token)
+          publishSessionActivity({
+            sessionId,
+            token,
+            kind: "accepted",
+            inputId: origin.id,
+            disposition: "failed",
+          });
         if (pending) shadow?.finishPrompt(pending);
         throw error;
       },
@@ -988,6 +1038,7 @@ export function disposeSession(sessionId: SessionId): void {
   }
   const child = inst.child;
   if (inst.shuttingDown) return;
+  if (child) publishSessionActivity({ sessionId, token: child, kind: "exit" });
   inst.child = null;
   inst.childAlive = false;
   inst.shuttingDown = true;

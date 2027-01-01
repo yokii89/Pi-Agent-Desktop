@@ -7,6 +7,7 @@ import {
   Folder,
   Keyboard,
   MagnifyingGlass,
+  Microphone,
   Palette,
   PuzzlePiece,
   Rocket,
@@ -33,6 +34,7 @@ export type SettingsSectionId =
   | "appearance"
   | "config"
   | "models"
+  | "voice"
   | "personalization"
   | "startup"
   | "shortcuts"
@@ -96,6 +98,23 @@ const NAV_GROUPS: NavGroup[] = [
         id: "models",
         labelKey: "settings.section.models",
         icon: <Stack size={18} weight="regular" />,
+      },
+      {
+        id: "voice",
+        labelKey: "voice.title",
+        icon: <Microphone size={20} weight="regular" />,
+        keywords: [
+          "语音",
+          "转写",
+          "离线",
+          "麦克风",
+          "voice",
+          "speech",
+          "whisper",
+          "parakeet",
+          "canary",
+          "stt",
+        ],
       },
       {
         id: "personalization",

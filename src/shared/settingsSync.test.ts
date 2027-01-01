@@ -8,6 +8,7 @@ import {
   SYNCABLE_SETTINGS_KEYS,
   summarizeSettingValue,
 } from "./settingsSync";
+import { DEFAULT_VOICE_SETTINGS } from "./voice";
 
 function fakeSettings(): PideskSettings {
   return {
@@ -46,6 +47,7 @@ function fakeSettings(): PideskSettings {
     browserEnabled: true,
     maxParallelSessions: 4,
     nativeFeatures: { ...DEFAULT_NATIVE_FEATURES },
+    voice: { ...DEFAULT_VOICE_SETTINGS },
     sessionPrefetchEnabled: false,
     sessionIdleReclaimMinutes: 60,
     welcomeRecentsEnabled: true,
@@ -88,6 +90,7 @@ describe("settingsSync whitelist", () => {
     expect(picked).not.toHaveProperty("wallpaperPath");
     expect(picked).not.toHaveProperty("wallpaperDim");
     expect(picked).not.toHaveProperty("appIcon");
+    expect(picked).not.toHaveProperty("voice");
     expect(picked.splashTextZh).toBe("求知 · 探索");
     expect(picked.theme).toBe("dark");
     // 侧栏宽度是用户偏好（docs/design/137）：跨端同步，不是本机机器状态

@@ -10,13 +10,14 @@ import {
   ShieldCheck,
   Sparkle,
 } from "@phosphor-icons/react";
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import type { AccessModeIconName } from "../../../shared/contribution";
 import { isThinkingLevelId, type PiModelOption, type ThinkingLevelId } from "../../../shared/ipc";
 import { ACCESS_MODE_ACTIONS } from "../../../shared/view";
 import { useT } from "../../hooks/useT";
 import { authService } from "../../services/authService";
 import { sessionService } from "../../services/sessionService";
+import type { ComposerDraftHandle } from "../../stores/composerDrafts";
 import { THINKING_LABEL_KEY, useComposerStore } from "../../stores/composerStore";
 import { useExtensionViewStore } from "../../stores/extensionViewStore";
 import { useSessionMeta } from "../../stores/sessionStore";
@@ -35,6 +36,8 @@ import styles from "./TaskInputToolbar.module.css";
 import { ThinkingAnimationMark } from "./ThinkingAnimationMark";
 
 interface ToolbarProps {
+  draft: ComposerDraftHandle;
+  voiceControl?: ReactNode;
   running: boolean;
   canSend: boolean;
   onPlusAction: (action: "mention" | "slash") => void;
@@ -48,6 +51,8 @@ interface ToolbarProps {
 
 /** 底部工具栏：+ / 访问模式 / 模型 / 思考档位 / 发送（docs/用户对话栏/4–7、docs/design/14）。 */
 export function TaskInputToolbar({
+  draft,
+  voiceControl,
   running,
   canSend,
   onPlusAction,
@@ -119,7 +124,7 @@ export function TaskInputToolbar({
         ]}
       />
 
-      <AccessModeChip running={running} />
+      <AccessModeChip running={running} draft={draft} />
 
       <div className={styles.spacer} />
 
@@ -129,6 +134,7 @@ export function TaskInputToolbar({
         </span>
       )}
 
+      {voiceControl}
       <ContextUsageChip />
       <ModelMenu label={modelLabel} provider={modelProvider} modelId={modelId} />
       <ThinkingChip
@@ -184,7 +190,7 @@ interface AccessModeRow {
  * confirmed-full / confirmed-extension / unresolved。
  * unresolved 时不把「完全访问」勾成已确认。
  */
-function AccessModeChip({ running }: { running: boolean }) {
+function AccessModeChip({ running, draft }: { running: boolean; draft: ComposerDraftHandle }) {
   const t = useT();
   const {
     accessModeRows,
@@ -195,10 +201,27 @@ function AccessModeChip({ running }: { running: boolean }) {
     sendAction,
     activateAccessMode,
   } = useExtensionViewStore();
-  const { ensureSession } = useSessionMeta();
+  const { ensureSession, phase, processAlive } = useSessionMeta();
+  const { drafts } = useComposerStore();
+  const draftChoice = useSyncExternalStore(drafts.subscribe, draft.getAccessMode);
+  const chipTitle = draftChoice
+    ? t("session.access.selectedForSend", { title: draftChoice.title })
+    : accessModeChip.title;
+  const deferSelection = phase === "empty" || !processAlive || draftChoice !== null;
+  const chipActive = draftChoice
+    ? draftChoice.contributionKey !== null
+    : accessModeSelection === "confirmed-extension";
 
   const selectRow = async (row: (typeof accessModeRows)[number]): Promise<void> => {
     if (modeTransitioning || running) return;
+    if (row.contributionKey && deferSelection) {
+      draft.setAccessMode({
+        contributionKey: row.contributionKey,
+        title: row.title,
+        icon: row.icon,
+      });
+      return;
+    }
     if (!row.contributionKey && row.state === "live" && row.liveViewId) {
       // live 路径：直接经 Host 发到扩展
       if (row.liveActive) return;
@@ -216,6 +239,11 @@ function AccessModeChip({ running }: { running: boolean }) {
 
   const selectFull = (): void => {
     if (modeTransitioning || running) return;
+    if (phase !== "empty" && deferSelection) {
+      draft.setAccessMode({ contributionKey: null, title: t("session.access.full") });
+      return;
+    }
+    draft.setAccessMode(null);
     if (accessModeSelection !== "confirmed-extension") return;
     const activeLive = accessModeRows.find((r) => r.state === "live" && r.liveActive);
     if (!activeLive?.contributionKey && activeLive?.liveViewId) {
@@ -232,6 +260,9 @@ function AccessModeChip({ running }: { running: boolean }) {
   };
 
   const stateLabel = (row: (typeof accessModeRows)[number]): string => {
+    if (draftChoice && draftChoice.contributionKey === row.contributionKey) {
+      return t("session.access.applyOnSend");
+    }
     switch (row.state) {
       case "advertised":
         return row.description ?? t("session.access.notConnected");
@@ -252,10 +283,18 @@ function AccessModeChip({ running }: { running: boolean }) {
     {
       key: "full",
       title: t("session.access.full"),
-      desc: accessModeSelection === "unresolved" ? "" : t("session.access.fullDesc"),
+      desc:
+        draftChoice?.contributionKey === null
+          ? t("session.access.applyOnSend")
+          : accessModeSelection === "unresolved"
+            ? ""
+            : `${t("session.access.fullDesc")} ${t("computer.accessWriteHint")}`,
       icon: <ShieldCheck size={18} weight="regular" />,
-      active: accessModeSelection === "confirmed-full",
-      onSelect: accessModeSelection === "confirmed-extension" ? selectFull : undefined,
+      active: draftChoice
+        ? draftChoice.contributionKey === null
+        : accessModeSelection === "confirmed-full",
+      onSelect:
+        deferSelection || accessModeSelection === "confirmed-extension" ? selectFull : undefined,
     },
     ...accessModeRows.map(
       (row): AccessModeRow => ({
@@ -263,7 +302,9 @@ function AccessModeChip({ running }: { running: boolean }) {
         title: row.state === "suspended" && row.suspendedLabel ? row.suspendedLabel : row.title,
         desc: stateLabel(row),
         icon: accessModeIcon(row.icon, <ClipboardText size={18} weight="regular" />),
-        active: row.state === "live" && row.liveActive,
+        active: draftChoice
+          ? draftChoice.contributionKey === row.contributionKey
+          : row.state === "live" && row.liveActive,
         onSelect: () => {
           void selectRow(row);
         },
@@ -278,24 +319,19 @@ function AccessModeChip({ running }: { running: boolean }) {
       trigger={({ onClick }) => (
         <button
           type="button"
-          className={[
-            styles.accessChip,
-            accessModeSelection === "confirmed-extension" ? styles.accessChipActive : "",
-          ].join(" ")}
+          className={[styles.accessChip, chipActive ? styles.accessChipActive : ""].join(" ")}
           onClick={onClick}
           // 窄宽度下不再展示文案，模式名/切换状态收进 tooltip + aria
-          title={
-            accessModeError ??
-            (modeTransitioning ? t("session.access.switching") : accessModeChip.title)
-          }
-          aria-label={modeTransitioning ? t("session.access.switching") : accessModeChip.title}
+          title={accessModeError ?? (modeTransitioning ? t("session.access.switching") : chipTitle)}
+          aria-label={modeTransitioning ? t("session.access.switching") : chipTitle}
+          data-composer-control="access"
         >
-          {accessModeSelection === "confirmed-extension" ? (
+          {chipActive ? (
             accessModeIcon(
-              accessModeRows.find((r) => r.liveActive)?.icon,
+              draftChoice?.icon ?? accessModeRows.find((r) => r.liveActive)?.icon,
               <Shield size={16} weight="regular" />,
             )
-          ) : accessModeSelection === "unresolved" ? (
+          ) : !draftChoice && accessModeSelection === "unresolved" ? (
             <Shield size={16} weight="regular" />
           ) : (
             <ShieldCheck size={16} weight="regular" />
@@ -305,6 +341,7 @@ function AccessModeChip({ running }: { running: boolean }) {
       )}
     >
       <div className={styles.modePanel}>
+        <p className={styles.modeNote}>{t("computer.accessModeHint")}</p>
         {accessModeError ? <div className={styles.modeNote}>{accessModeError}</div> : null}
         <OptionList
           rows={rows.map<OptionRow>((item) => ({
@@ -326,7 +363,7 @@ function AccessModeChip({ running }: { running: boolean }) {
             ),
           }))}
           role="listbox"
-          ariaLabel={accessModeChip.title}
+          ariaLabel={chipTitle}
           className={styles.modeList}
           onSelect={(index) => rows[index]?.onSelect?.()}
         />
@@ -474,6 +511,7 @@ const ModelMenu = memo(function ModelMenu({
         <button
           type="button"
           className={styles.modelChip}
+          data-composer-control="model"
           title={t("session.model.switch")}
           onClick={() => {
             if (!open) refreshModels();

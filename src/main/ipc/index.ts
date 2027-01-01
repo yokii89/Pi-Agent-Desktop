@@ -1,6 +1,7 @@
 import type { IpcResult } from "../../shared/ipc";
 import { registerBrowserIpc } from "../browser/browserIpc";
 import { registerClipboardIpc } from "../clipboard/clipboardIpc";
+import { registerComputerIpc } from "../computer/computerIpc";
 import { registerCatalogIpc } from "../extension/catalogIpc";
 import { registerExtensionIpc } from "../extension/extensionIpc";
 import { registerNativeServices } from "../extension/nativeServices";
@@ -26,6 +27,7 @@ import { registerUpdaterIpc } from "../updater/updaterIpc";
 import { registerUsageIpc } from "../usage/usageIpc";
 import { registerViewActivateIpc } from "../view/viewActivateIpc";
 import { registerViewIpc } from "../view/viewIpc";
+import { registerVoiceIpc } from "../voice/voiceIpc";
 import { registerWallpaperIpc } from "../wallpaper/wallpaperIpc";
 import { registerInspectorFloatIpc } from "../window/inspectorFloatIpc";
 import { registerSystemAccentColorIpc } from "../window/systemAccentColor";
@@ -49,6 +51,8 @@ export function registerIpc(): void {
     registerSchedulerIpc,
     registerTerminalIpc,
     registerUsageIpc,
+    registerVoiceIpc,
+    registerComputerIpc,
     registerFsIpc,
     registerGitIpc,
     registerGitHubIpc,

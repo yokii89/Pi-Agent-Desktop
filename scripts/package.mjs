@@ -93,6 +93,20 @@ function preflight() {
   if (!existsSync(prebuildsDir)) {
     fail(`缺少 ${path.relative(projectRoot, prebuildsDir)}，请重新运行 pnpm install`);
   }
+  const speechRequire = createRequire(require.resolve("sherpa-onnx-node"));
+  const speechDir = path.dirname(speechRequire.resolve("sherpa-onnx-win-x64/package.json"));
+  for (const file of [
+    "sherpa-onnx.node",
+    "sherpa-onnx-c-api.dll",
+    "onnxruntime.dll",
+    "onnxruntime_providers_shared.dll",
+  ]) {
+    if (!existsSync(path.join(speechDir, file)))
+      fail(`缺少本机语音推理库 ${file}，请重新运行 pnpm install`);
+  }
+  if (!existsSync(path.join(projectRoot, "assets/voice/SOURCES.json"))) {
+    fail("缺少语音引擎和模型许可清单，见 scripts/voice/README.md");
+  }
 }
 
 /** 收集 release/ 下的 exe 产物，写入标准 `shasum -a 256` 格式的校验和文件。 */
@@ -113,6 +127,9 @@ function writeChecksums() {
 
 async function main() {
   preflight();
+
+  log("构建 P0 Windows 桌面 helper 与锁定依赖许可");
+  await run(path.join(projectRoot, "scripts", "buildComputer.ts"), []);
 
   // 原生工具链缺失时先报错，保留已有安装包，并避免等应用构建完成后才失败。
   log("构建安装器原生标题栏助手（MSVC x86）");

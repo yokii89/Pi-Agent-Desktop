@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, Tray } from "electron";
+import { t } from "../../shared/i18n";
 import { resolveAppIconImage } from "../appIcon";
 import { getSettings } from "../settings/settings";
 
@@ -11,6 +12,8 @@ import { getSettings } from "../settings/settings";
  */
 
 let tray: Tray | null = null;
+let computer: { title: string; stop: () => void } | undefined;
+let voice: { phase: string; cancel: () => void } | undefined;
 /** 用户显式选择退出（托盘菜单）时置 true，允许 close 真正销毁窗口。 */
 let quitting = false;
 
@@ -41,10 +44,25 @@ function createTray(): void {
   // 无图标时 Tray 构造可能失败；宁可不显示托盘也不让设置写入崩溃
   if (!icon) return;
   tray = new Tray(icon);
-  tray.setToolTip("PiDesk");
+  refreshTrayMenu();
+  // Windows 左键单击：显示/聚焦主窗口
+  tray.on("click", () => showMainWindow());
+}
+
+function refreshTrayMenu(): void {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setToolTip(
+    voice
+      ? `PiDesk · ${t(`voice.desktop.${voice.phase}`)}`
+      : computer
+        ? `PiDesk · ${t("computer.sharing")} ${computer.title}`.slice(0, 120)
+        : "PiDesk",
+  );
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "显示主窗口", click: () => showMainWindow() },
+      ...(computer ? [{ label: t("computer.stop"), click: () => computer?.stop() }] : []),
+      ...(voice ? [{ label: t("voice.capture.cancel"), click: () => voice?.cancel() }] : []),
       { type: "separator" },
       {
         label: "退出 PiDesk",
@@ -55,8 +73,28 @@ function createTray(): void {
       },
     ]),
   );
-  // Windows 左键单击：显示/聚焦主窗口
-  tray.on("click", () => showMainWindow());
+}
+
+/** An active computer lease supplies a visible tray status and a model-independent stop action. */
+export function setComputerTrayStatus(status?: { title: string; stop: () => void }): void {
+  computer = status;
+  if (status) applyTrayEnabled(true);
+  else if (!voice && !getSettings().showInTray) {
+    destroyTray();
+    return;
+  }
+  refreshTrayMenu();
+}
+
+/** Capture remains visible and cancellable even while the target application has focus. */
+export function setVoiceTrayStatus(status?: { phase: string; cancel: () => void }): void {
+  voice = status;
+  if (status) applyTrayEnabled(true);
+  else if (!computer && !getSettings().showInTray) {
+    destroyTray();
+    return;
+  }
+  refreshTrayMenu();
 }
 
 function destroyTray(): void {
@@ -73,6 +111,7 @@ export function refreshTrayIcon(): void {
 
 /** 按设置同步托盘显隐；重复调用幂等。 */
 export function applyTrayEnabled(enabled: boolean): void {
+  enabled ||= computer !== undefined || voice !== undefined;
   if (enabled) {
     if (!tray || tray.isDestroyed()) {
       try {

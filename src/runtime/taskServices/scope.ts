@@ -26,6 +26,11 @@ export class SessionTaskScope {
     return service as T;
   }
 
+  /** Read an already-created service without enabling a capability for a new caller. */
+  find<T extends SessionTaskService>(key: string): T | undefined {
+    return this.services.get(key) as T | undefined;
+  }
+
   close(): Promise<void> {
     if (!this.closing) {
       // Mark closed before invoking services, including synchronous close callbacks.

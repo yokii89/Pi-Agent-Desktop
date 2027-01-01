@@ -27,6 +27,7 @@ import {
 } from "../../shared/splash";
 import { DEFAULT_THINKING_ANIMATION } from "../../shared/thinkingAnimation";
 import { UI_ZOOM_DEFAULT } from "../../shared/uiZoom";
+import { DEFAULT_VOICE_SETTINGS } from "../../shared/voice";
 import { DEFAULT_WALLPAPER_DIM } from "../../shared/wallpaper";
 
 /** 设置 schema 当前版本；未来字段迁移时递增并编写迁移逻辑。 */
@@ -69,6 +70,7 @@ export const DEFAULT_SETTINGS: PideskSettings = {
   maxParallelSessions: 8,
   // 会话预热默认开启（docs/design/44：打开/新建会话即触发，把冷启动移到发送之前）
   nativeFeatures: { ...DEFAULT_NATIVE_FEATURES },
+  voice: { ...DEFAULT_VOICE_SETTINGS },
   sessionPrefetchEnabled: true,
   // 后台会话空闲回收（docs/design/138）：30 分钟无用户动作即释放进程，0 = 关闭
   sessionIdleReclaimMinutes: DEFAULT_SESSION_IDLE_RECLAIM_MINUTES,
@@ -190,6 +192,7 @@ export const SETTABLE_KEYS = [
   "browserEnabled",
   "maxParallelSessions",
   "nativeFeatures",
+  "voice",
   "sessionPrefetchEnabled",
   "sessionIdleReclaimMinutes",
   "welcomeRecentsEnabled",

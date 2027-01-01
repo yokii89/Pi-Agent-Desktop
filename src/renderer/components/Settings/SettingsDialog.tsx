@@ -27,6 +27,7 @@ import { SettingsNav, type SettingsSectionId } from "./SettingsNav";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 import { StartupPanel } from "./StartupPanel";
 import { UsagePanel } from "./UsagePanel";
+import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 
 const SECTION_TITLE_KEYS: Record<SettingsSectionId, string> = {
   general: "settings.section.general",
@@ -35,6 +36,7 @@ const SECTION_TITLE_KEYS: Record<SettingsSectionId, string> = {
   appearance: "settings.section.appearance",
   config: "settings.section.config",
   models: "settings.section.models",
+  voice: "voice.title",
   personalization: "settings.section.personalization",
   startup: "settings.section.startup",
   shortcuts: "settings.section.shortcuts",
@@ -90,6 +92,8 @@ export function SettingsDialog() {
         return <ConfigPanel onNavigateSection={setActive} />;
       case "models":
         return <ModelsPanel />;
+      case "voice":
+        return <VoiceSettingsPanel />;
       case "nativeFeatures":
         return <NativeFeaturesPanel />;
       case "environment":

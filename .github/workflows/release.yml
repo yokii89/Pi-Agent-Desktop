@@ -71,6 +71,12 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: pnpm install --frozen-lockfile
 
+      - name: 准备 Windows 桌面 helper 工具链
+        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+
+      - name: 检查 Windows 桌面 helper（纯逻辑）
+        run: pnpm check:computer-native
+
       - name: 打包（NSIS 安装包）
         run: pnpm dist
 
@@ -78,6 +84,10 @@ jobs:
       - name: 回归内置 Pi SDK（离线）
         timeout-minutes: 5
         run: node scripts/agentRuntime/check.ts --packaged
+
+      - name: 回归本机语音输入（合成麦克风，无模型下载）
+        timeout-minutes: 5
+        run: node scripts/voice/check.ts --packaged release/win-unpacked
 
       - name: 回归卸载范围选择（无安装副作用）
         run: pnpm check:installer-scope

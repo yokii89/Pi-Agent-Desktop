@@ -2,6 +2,8 @@ import type { AgentSession, ModelRuntime } from "@earendil-works/pi-coding-agent
 import type { AgentCommand } from "../shared/agent/protocol";
 import { isThinkingLevelId } from "../shared/ipc";
 import { nativePlanPath } from "../shared/nativePlan";
+import { computerPermission } from "./computerAccess";
+import type { ComputerTaskService } from "./taskServices/computer";
 import type { SessionTaskScope } from "./taskServices/scope";
 
 type Model = NonNullable<AgentSession["model"]>;
@@ -30,6 +32,7 @@ export function modelList(runtime: ModelRuntime) {
 }
 
 function state(session: AgentSession, tasks?: SessionTaskScope) {
+  const permission = computerPermission(session, tasks);
   return {
     model: session.model && modelInfo(session.model),
     thinkingLevel: session.thinkingLevel,
@@ -45,6 +48,13 @@ function state(session: AgentSession, tasks?: SessionTaskScope) {
     messageCount: session.messages.length,
     pendingMessageCount: session.pendingMessageCount,
     activeTaskCount: tasks?.activeCount ?? 0,
+    computerAvailable: permission !== null,
+    computerPermission: permission,
+    computerGuideAvailable:
+      permission !== null &&
+      ["computer_request_guide", "computer_demo_step"].every((name) =>
+        session.getActiveToolNames().includes(name),
+      ),
   };
 }
 
@@ -111,6 +121,16 @@ export async function runCommand(
     case "thinkingLevels":
       return { levels: session.getAvailableThinkingLevels() };
     case "prompt":
+      if (
+        command.requireIdle &&
+        (session.isStreaming ||
+          session.isCompacting ||
+          session.isRetrying ||
+          session.pendingMessageCount > 0 ||
+          (tasks?.activeCount ?? 0) > 0)
+      )
+        throw new Error("VOICE_SESSION_BUSY");
+      tasks?.find<ComputerTaskService>("computer")?.acceptInput(command.origin);
       return session.prompt(command.message, {
         images: command.images,
         streamingBehavior: command.streamingBehavior,
@@ -119,6 +139,7 @@ export async function runCommand(
         preflightResult: (disposition) => accepted({ disposition }),
       });
     case "abort":
+      tasks?.find<ComputerTaskService>("computer")?.settle();
       return session.abort();
     case "clearQueue":
       return session.clearQueue();
@@ -140,6 +161,7 @@ export async function runCommand(
     case "exportHtml":
       return { path: await session.exportToHtml(command.outputPath) };
     case "reload":
+      tasks?.find<ComputerTaskService>("computer")?.settle();
       // SDK 支持原位重载。绝不按请求里的路径切换到另一份历史，未落盘会话也保留身份。
       return session.reload();
     default:

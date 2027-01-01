@@ -80,6 +80,14 @@ PiDesk doesn't invent an ecosystem, it hosts one.
 
 zh-CN / en-US interfaces, light and dark themes, custom title bar, system tray, a one-shot startup animation with a replaceable logo, splash copy and font, Windows toasts with per-scenario sounds, optional GitHub sign-in for settings sync, and in-app auto-update from GitHub Releases — an **Update** button appears beside *Settings* when there is something new.
 
+### Voice input
+
+This branch includes two local transcription options under Settings → Voice input: download an on-device model, or connect to a local Whisper-compatible server. Whisper small/turbo support Chinese and English; Parakeet v3 supports European languages, and Canary 180M Flash supports English, French, German and Spanish. Model downloads are separate from the installer.
+
+Save your voice settings, then click the microphone in the composer to start and again to finish. The transcript enters your editable draft; review it before sending. Recording is limited to 30 seconds and can be cancelled with Escape. See the [voice verification and setup notes](./scripts/voice/README.md) for local server configuration and validation limits.
+
+You can also enable Global hold to talk in Voice input settings, save, then authorize a desktop window from the session titlebar. Hold Ctrl+Shift+Space by default to record and release to transcribe. An idle session with the original valid task receives the text automatically; changes leave it in the original session's draft. Talking during execution stops desktop input and leaves a draft for review and renewed authorization. The microphone button keeps its draft behavior.
+
 ## Six things we deliberately didn't build
 
 A client should not become a second agent. Each of these was buildable, and each would have competed with pi for the same job.
@@ -104,6 +112,10 @@ Prefer to watch before you install? The [website](https://pidesk-web.pages.dev/#
 ## Local development
 
 Requirements: Windows 10/11 · Node.js ≥ 22.19 · [pnpm](https://pnpm.io) (locked by `packageManager`)
+
+`pnpm build`, `pnpm start` and `pnpm dist` also build the experimental Windows helper and require Rust/Cargo 1.96.0 with the MSVC x64 build tools. Installed users do not need Rust. This branch lets you share one window for a local task. Enable Computer use in Settings, restart the session process and select a vision model, then ask for guidance in Plan mode. AI finds an already open application and shows its window in the current session. Confirm once to continue your original question with annotations and explanations while you operate the app; choose a target first when several windows match.
+
+Full access in the input bar allows supported actions with local confirmation for each action and independent result checks. New AI-requested Guide shares remain view only. The titlebar retains manual window selection, sharing status and Stop. [Verification and remaining acceptance work](./scripts/computerUse/README.md) are recorded separately; combined physical keyboard and microphone acceptance is still pending.
 
 ```bash
 pnpm install   # run pnpm run rebuild:native first if node-pty needs an Electron ABI rebuild

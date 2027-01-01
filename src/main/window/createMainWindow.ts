@@ -1,6 +1,7 @@
 import path from "node:path";
 import { app, BrowserWindow } from "electron";
 import { resolveAppIconPath, resolveTaskbarIconPath, syncDesktopAppIcon } from "../appIcon";
+import { installVoicePermissions } from "../voice/voicePermissions";
 import { attachClosePrompt } from "./closePrompt";
 import { attachWindowZoom } from "./windowZoom";
 
@@ -78,6 +79,7 @@ export function createMainWindow(): BrowserWindow {
   win.on("maximize", () => notifyWindowState(win));
   win.on("unmaximize", () => notifyWindowState(win));
   attachClosePrompt(win);
+  installVoicePermissions(win);
 
   if (devServerUrl) {
     // 开发态：加载 dev server，渲染层享受原生 HMR（改组件/样式不重启窗口）

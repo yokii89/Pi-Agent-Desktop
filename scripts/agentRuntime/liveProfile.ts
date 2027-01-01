@@ -7,8 +7,13 @@ import path from "node:path";
 const require = createRequire(import.meta.url);
 
 /** 手动付费联调专用：只读一个明确选定的网关，不激活、不继承其他凭据或全局扩展。 */
-export async function prepareLiveProfile(agent: string, name: string, entry: string) {
-  assert(process.env.APPDATA && name && (await stat(entry)).isFile());
+export async function prepareLiveProfile(
+  agent: string,
+  name: string,
+  entry?: string,
+  requestedModel?: string,
+) {
+  assert(process.env.APPDATA && name && (!entry || (await stat(entry)).isFile()));
   const registry = path.join(process.env.APPDATA, "PiDesk/credentials.json");
   const source = path.join(os.homedir(), ".pi/agent/models.json");
   const {
@@ -32,7 +37,7 @@ export async function prepareLiveProfile(agent: string, name: string, entry: str
   );
   assert.equal(matches.length, 1, "Select exactly one saved New API credential");
   const [saved] = matches;
-  const model = saved.preferredModel;
+  const model = requestedModel ?? saved.preferredModel;
   assert(model && saved.secret && saved.baseUrl);
   assert(URL.canParse(saved.baseUrl));
   const url = new URL(saved.baseUrl);
@@ -53,7 +58,7 @@ export async function prepareLiveProfile(agent: string, name: string, entry: str
     defaultProvider: "newapi",
     defaultModel: model,
     defaultProjectTrust: "never",
-    extensions: [entry],
+    extensions: entry ? [entry] : [],
     retry: { enabled: false },
     compaction: { keepRecentTokens: 12 },
   });

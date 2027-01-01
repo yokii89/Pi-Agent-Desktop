@@ -127,6 +127,17 @@ export const ACTION_FEEDBACK_MOTION = {
   enterRotation: -10,
 } as const;
 
+/** Voice Pill 的胶囊展开、图标交接与实时音柱；时间单位秒。 */
+export const VOICE_PILL_MOTION = {
+  open: 0.2,
+  close: NAV_MOTION.fade,
+  ease: NAV_MOTION.easeOut,
+  waveFps: 30,
+  sampleInterval: 1 / 15,
+  attack: 0.04,
+  release: 0.24,
+} as const;
+
 /**
  * 横向分段控件的橡皮筋动效令牌（docs/design/52，复刻 `docs/ui-design/rubber-segment-rubber-band.html`）。
  * 曲线复用 GLIDE_MOTION.easeOut、时间轴复用 glideMotion（同为封顶 60fps），

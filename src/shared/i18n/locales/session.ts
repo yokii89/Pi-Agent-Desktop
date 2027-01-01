@@ -519,6 +519,10 @@ export const sessionMessages = defineMessages({
     "zh-CN": "正在加载 pi 命令…",
     "en-US": "Loading pi commands…",
   },
+  "session.input.coldSlashHint": {
+    "zh-CN": "发送消息后可获取完整扩展命令",
+    "en-US": "The full extension command list is available after you send a message",
+  },
   "session.input.group.commands": { "zh-CN": "命令", "en-US": "Commands" },
   "session.input.group.skills": { "zh-CN": "技能", "en-US": "Skills" },
   "session.input.group.local": { "zh-CN": "输入栏命令", "en-US": "Input bar commands" },
@@ -970,6 +974,18 @@ export const sessionMessages = defineMessages({
   },
 
   "session.access.full": { "zh-CN": "完全访问", "en-US": "Full access" },
+  "session.access.selectedForSend": {
+    "zh-CN": "已选择{title}，发送时应用",
+    "en-US": "Selected {title}; applies when you send",
+  },
+  "session.access.applyOnSend": {
+    "zh-CN": "发送消息时应用",
+    "en-US": "Applies when you send a message",
+  },
+  "session.access.notConfirmed": {
+    "zh-CN": "访问模式未确认，消息尚未发送",
+    "en-US": "Access mode was not confirmed. The message has not been sent.",
+  },
   "session.access.planDetail": {
     "zh-CN": "只读，已禁用编辑和写入工具",
     "en-US": "Read-only. Edit and write tools are disabled.",

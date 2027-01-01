@@ -4,6 +4,7 @@ import path from "node:path";
 import { HISTORY_TEXT_LIMIT } from "../../shared/remote/history";
 import { HISTORY_IMAGE_BYTES, type RemoteImage } from "../../shared/remote/images";
 import { classifyRemoteTool } from "../../shared/remote/toolKind";
+import { containsDesktopContext } from "./desktopPrivacy";
 import type { RemoteMessage } from "./readOnlyBridge";
 import { remoteModelFailure, sanitizeRemoteText } from "./sanitize";
 import { scanTranscript, TRANSCRIPT_SCAN_BYTES } from "./transcriptScan";
@@ -90,32 +91,37 @@ export function remoteUserImages(value: unknown): { image: RemoteImage; data: st
 export function projectRemoteMessages(
   raw: readonly unknown[],
   running = false,
+  desktopPrivate = false,
 ): (RemoteMessage & { images?: RemoteImage[] })[] {
   const messages: (RemoteMessage & { images?: RemoteImage[] })[] = [];
   for (const [index, value] of raw.entries()) {
     if (!value || typeof value !== "object" || Array.isArray(value)) continue;
     const item = value as Record<string, unknown>;
+    desktopPrivate ||= containsDesktopContext(item);
     if (item.display === false || !["user", "assistant", "toolResult"].includes(String(item.role)))
       continue;
     const role = item.role === "toolResult" ? "tool" : (item.role as "user" | "assistant");
-    const body = sanitizeRemoteText(
-      typeof item.content === "string"
-        ? item.content
-        : (Array.isArray(item.content) ? item.content : [])
-            .flatMap((block: unknown) => {
-              if (!block || typeof block !== "object") return [];
-              const part = block as Record<string, unknown>;
-              return part.type === "text" && typeof part.text === "string" ? [part.text] : [];
-            })
-            .join("\n"),
-    );
+    const body =
+      desktopPrivate && role !== "user"
+        ? "Desktop activity is available on this computer."
+        : sanitizeRemoteText(
+            typeof item.content === "string"
+              ? item.content
+              : (Array.isArray(item.content) ? item.content : [])
+                  .flatMap((block: unknown) => {
+                    if (!block || typeof block !== "object") return [];
+                    const part = block as Record<string, unknown>;
+                    return part.type === "text" && typeof part.text === "string" ? [part.text] : [];
+                  })
+                  .join("\n"),
+          );
     const toolKind =
-      role === "tool" && typeof item.toolName === "string"
+      !desktopPrivate && role === "tool" && typeof item.toolName === "string"
         ? classifyRemoteTool(item.toolName)
         : undefined;
-    const isError = role === "tool" && item.isError === true;
+    const isError = !desktopPrivate && role === "tool" && item.isError === true;
     const images = remoteUserImages(item).map(({ image }) => image);
-    const failure = remoteModelFailure(item);
+    const failure = desktopPrivate ? undefined : remoteModelFailure(item);
     const length = body.trim() || images.length ? Math.max(body.length, 1) : 0;
     const preview =
       running &&
@@ -158,6 +164,7 @@ export async function readRemoteHistory(
     const info = await handle.stat();
     if (!info.isFile() || info.size > REMOTE_HISTORY_BYTES) throw new Error("RESOURCE_UNAVAILABLE");
     const messages: ReturnType<typeof projectRemoteMessages>[] = [];
+    let desktopPrivate = false;
     await scanTranscript(
       handle,
       info.size,
@@ -170,9 +177,11 @@ export async function readRemoteHistory(
         }
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
         const entry = parsed as Record<string, unknown>;
+        if (entry.type === "branch_summary") desktopPrivate = true;
         if (entry.type === "message" && entry.display !== false) {
+          desktopPrivate ||= containsDesktopContext(entry.message);
           // Project immediately so the bounded legacy window never retains base64.
-          messages.push(projectRemoteMessages([entry.message]));
+          messages.push(projectRemoteMessages([entry.message], false, desktopPrivate));
           if (messages.length > MAX_MESSAGES) messages.splice(0, messages.length - MAX_MESSAGES);
         }
       },

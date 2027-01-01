@@ -3,6 +3,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { invalidateComputerAccess } from "../../computerAccess";
 import type { AgentWorkMode } from "./bridge.js";
 import { getNormalModeTools, getPlanModeTools } from "./tools.js";
 
@@ -104,6 +105,7 @@ export function createPlanModeController(
 
   function enterPlan(ctx: ExtensionContext): boolean {
     if (mode === "plan") return false;
+    invalidateComputerAccess();
     mode = "plan";
     enablePlanModeTools();
     updateStatus(ctx);
@@ -114,6 +116,7 @@ export function createPlanModeController(
 
   function enterEdit(ctx: ExtensionContext): boolean {
     if (mode === "edit") return false;
+    invalidateComputerAccess();
     mode = "edit";
     restoreEditModeTools();
     updateStatus(ctx);
@@ -142,6 +145,7 @@ export function createPlanModeController(
   }
 
   function restore(ctx: ExtensionContext, state: Partial<PlanModeState>): void {
+    invalidateComputerAccess();
     if (state.toolsBeforePlan) {
       toolsBeforePlan = state.toolsBeforePlan;
     }

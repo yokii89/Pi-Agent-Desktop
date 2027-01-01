@@ -23,6 +23,7 @@ import { useUiStore } from "../../stores/uiStore";
 import { prefersReducedMotion } from "../../utils/animation";
 import { NAV_MOTION } from "../../utils/motionTokens";
 import { panelGeometry, writePanelGeometry } from "../../utils/panelGeometry";
+import { ComputerGuideRequest } from "../ComputerUse/ComputerGuideRequest";
 import { StreamMount } from "../ExtensionView/StreamMount";
 import { AgentRunHeader } from "./AgentRunHeader";
 import { AssistantFooter } from "./AssistantFooter";
@@ -397,6 +398,7 @@ export function SessionView() {
               {trailingStreams.map((stream) => (
                 <StreamMount key={stream.id} entry={stream} />
               ))}
+              <ComputerGuideRequest sessionId={activeSessionId} />
             </>
           )}
         </div>

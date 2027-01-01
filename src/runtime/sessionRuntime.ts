@@ -9,9 +9,11 @@ import {
   type AgentTarget,
   SESSION_EVENT_TYPES,
 } from "../shared/agent/protocol";
+import { computerPermission, subscribeComputerAccess } from "./computerAccess";
 import type { ExtensionUiBridge } from "./extensionUiBridge";
 import { type PiSdk, runtimeSettings } from "./runtimeSettings";
 import { modelList, runCommand } from "./sessionCommands";
+import type { ComputerTaskService } from "./taskServices/computer";
 import { SessionTaskScope } from "./taskServices/scope";
 
 type Send = (output: AgentOutput) => void;
@@ -202,9 +204,17 @@ export async function openRuntime(
       ),
     );
   const { session } = runtime;
+  tasks
+    ?.find<ComputerTaskService>("computer")
+    ?.bindPermission(() => computerPermission(session, tasks));
+  const unaccess = subscribeComputerAccess(() => {
+    tasks?.find<ComputerTaskService>("computer")?.settle();
+    send({ kind: "computerAccessChanged" });
+  });
   if (runtime.modelFallbackMessage)
     send({ kind: "warning", message: runtime.modelFallbackMessage });
   const unsubscribe = session.subscribe((event) => {
+    if (event.type === "agent_settled") tasks?.find<ComputerTaskService>("computer")?.settle();
     if (!isWorker && SESSION_EVENT_TYPES.has(event.type)) send({ kind: "event", event });
   });
   let disposing: Promise<void> | undefined;
@@ -212,6 +222,7 @@ export async function openRuntime(
     // Keep SDK services alive until child work and accepted file writes have drained.
     disposing ??= cleanupRuntime([
       unsubscribe,
+      unaccess,
       () => session.abort(),
       () => tasks?.close(),
       () => runtime.dispose(),

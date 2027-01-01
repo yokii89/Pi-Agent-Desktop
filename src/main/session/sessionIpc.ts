@@ -91,6 +91,7 @@ import { appendSessionName } from "./sessionName";
 import { registerSessionRecoveryIpc } from "./sessionRecoveryIpc";
 import { mapSessionStats } from "./sessionStats";
 import { readSessionTranscript } from "./sessionTranscriptRead";
+import { listStaticSlashCommands } from "./staticSlashCommands";
 
 /** 拿不到 pi 档位时的回退：pi 的 DEFAULT_THINKING_LEVEL（medium）。 */
 const DEFAULT_THINKING_LEVEL: ThinkingLevelId = "medium";
@@ -257,7 +258,7 @@ export function registerSessionIpc(): void {
 
   ipcMain.handle(
     SESSION_IPC.prompt,
-    (_event, req: SessionPromptRequest): Promise<IpcResult<PromptDisposition>> =>
+    (event, req: SessionPromptRequest): Promise<IpcResult<PromptDisposition>> =>
       envelopeAsync(async () => {
         const sessionId = requireSessionId(req?.sessionId);
         assertNoModeTransition(sessionId);
@@ -277,6 +278,12 @@ export function registerSessionIpc(): void {
         const startedAtMs = Date.now();
         const warm = isRuntimeReady(sessionId);
         const disposition = await promptSession(sessionId, text, {
+          source:
+            event.senderFrame &&
+            event.sender === getMainWindow()?.webContents &&
+            event.senderFrame === event.sender.mainFrame
+              ? "local"
+              : "unknown",
           ...(images.length > 0 ? { images } : {}),
           ...(streamingBehavior ? { streamingBehavior } : {}),
         });
@@ -419,6 +426,19 @@ export function registerSessionIpc(): void {
     SESSION_IPC.exportHtml,
     (_event, req: SessionExportRequest): Promise<IpcResult<{ path: string } | null>> =>
       envelopeAsync(() => exportSessionHtml(req)),
+  );
+
+  ipcMain.handle(
+    SESSION_IPC.getStaticCommands,
+    (event, req: { cwd?: unknown }): Promise<IpcResult<PiSlashCommand[]>> =>
+      envelopeAsync(async () => {
+        requireMainFrame(event);
+        const cwd = req?.cwd;
+        if (cwd != null && (typeof cwd !== "string" || !path.isAbsolute(cwd))) {
+          throw new Error("Invalid command directory");
+        }
+        return listStaticSlashCommands(cwd ?? null);
+      }),
   );
 
   ipcMain.handle(

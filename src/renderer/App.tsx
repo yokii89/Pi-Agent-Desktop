@@ -2,6 +2,7 @@ import React, { type CSSProperties, useEffect, useRef, useState } from "react";
 import { t } from "../shared/i18n";
 import styles from "./App.module.css";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
+import { DesktopVoiceInput } from "./components/ComputerUse/DesktopVoiceInput";
 import { ContextSidebar } from "./components/ContextSidebar/ContextSidebar";
 import { ExtensionsPage } from "./components/Extensions/ExtensionsPage";
 import { ExtensionViewHost } from "./components/ExtensionView/ExtensionViewHost";
@@ -206,6 +207,7 @@ function AppLayout() {
         />
       ) : null}
       <TitleBar />
+      <DesktopVoiceInput />
       <SideNav />
       <main className={styles.main}>
         <div className={styles.pageArea}>

@@ -3,7 +3,7 @@ import type { ThinkingLevelId } from "../../shared/ipc";
 import { ComposerDraftStore } from "./composerDrafts";
 
 /**
- * 输入栏访问模式（docs/design/14）：芯片只是注册槽的呈现，
+ * 输入栏访问模式（docs/design/14）：空态选择保留在对应草稿，发送前等待激活确认；
  * 「完全访问」为内建基线，其余模式由 pi 扩展经 access-mode 注册槽提供，
  * 状态真值在扩展侧（extensionViewStore.visibleAccessModes）。
  */

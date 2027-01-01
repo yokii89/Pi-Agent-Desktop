@@ -1,5 +1,20 @@
 import { defineMessages } from "../types";
 export const nativeMessages = defineMessages({
+  "native.computer": { "zh-CN": "桌面操作", "en-US": "Computer use" },
+  "native.computer.description": {
+    "zh-CN":
+      "启用前台窗口与后台控件能力。输入栏计划模式仅供查看，完全访问可执行已支持的动作；在顶栏选窗并明确共享，每个动作仍需确认。关闭后停止全部桌面共享与待执行动作。",
+    "en-US":
+      "Enable foreground window and background control access. Plan mode is read-only; Full access allows supported actions. Select and share a window in the titlebar, then confirm each action. Turning this off stops all desktop sharing and pending actions.",
+  },
+  "native.voice": { "zh-CN": "语音输入", "en-US": "Voice input" },
+  "native.voice.description": {
+    "zh-CN":
+      "选择离线模型或本机 Whisper 服务。麦克风按钮回填草稿，也可启用绑定桌面任务的全局按住说话。",
+    "en-US":
+      "Use an on-device model or local Whisper server. The microphone fills your draft; global hold to talk can submit to a bound desktop task.",
+  },
+  "native.voice.configure": { "zh-CN": "配置语音输入", "en-US": "Configure voice input" },
   "native.noPlan": {
     "zh-CN": "请先用 /plan save 保存计划。",
     "en-US": "Save a plan with /plan save first.",
@@ -97,10 +112,6 @@ export const nativeMessages = defineMessages({
     "zh-CN": "助手需要确认细节时，你可以单选、多选或自由回答。",
     "en-US": "Pick one or more options or write your own answer.",
   },
-  "native.images.description": {
-    "zh-CN": "根据文字描述，调用已配置的图像服务生成图片。",
-    "en-US": "Generate images from text with your image service.",
-  },
   "native.skills.description": {
     "zh-CN": "浏览可用技能，安装、更新或修复内置技能包。",
     "en-US": "Browse, install, update or repair bundled skills.",
@@ -184,10 +195,6 @@ export const nativeMessages = defineMessages({
   "nativeQuestions.done": {
     "zh-CN": "完成选择",
     "en-US": "Finish selection",
-  },
-  "native.images": {
-    "zh-CN": "图片生成",
-    "en-US": "Image generation",
   },
   "native.newapi": {
     "zh-CN": "NewAPI 配置与模型目录",

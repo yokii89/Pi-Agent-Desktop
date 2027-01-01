@@ -1,5 +1,5 @@
 export const DEFAULT_NATIVE_FEATURES = {
-  images: true,
+  computer: false,
   newapi: true,
   retry: true,
   jobs: true,
@@ -18,11 +18,12 @@ export const nativeFeatureKeys = Object.keys(DEFAULT_NATIVE_FEATURES) as NativeF
 export const NATIVE_CAPABILITY_TIERS = ["application", "sessionTasks", "runtime"] as const;
 export type NativeCapabilityTier = (typeof NATIVE_CAPABILITY_TIERS)[number];
 export const NATIVE_CAPABILITIES = {
+  computer: { tier: "application", feature: "computer" },
   telegram: { tier: "application", feature: "telegram" },
   skills: { tier: "application", feature: "skills" },
   newapi: { tier: "application", feature: "newapi" },
+  voice: { tier: "application", feature: null },
   jobs: { tier: "sessionTasks", feature: "jobs" },
-  images: { tier: "sessionTasks", feature: "images" },
   agents: { tier: "sessionTasks", feature: "agents" },
   planFiles: { tier: "sessionTasks", feature: "plan" },
   tools: { tier: "runtime", feature: null },

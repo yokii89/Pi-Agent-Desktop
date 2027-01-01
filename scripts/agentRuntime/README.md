@@ -15,17 +15,17 @@ PiDesk 使用官方 Pi SDK。以下是本分支的实现和验收范围，不代
 `src/shared/nativeFeatures.ts` 是内置能力分级的共享目录。Telegram、技能管理、NewAPI 配置与模型目录由主进程服务管理；会话任务服务由 `openRuntime` 持有，托管于会话隔离进程并跨扩展重载复用；SDK 工具与控制适配器仍留在 `src/runtime/native/`。计划文件与模式控制使用同一开关，任务服务不等同于额外的 OS 进程。
 
 ```powershell
-pnpm exec vitest run --config src/main/vitest.config.ts extension/newapi/service.test.ts session/piAuth.test.ts session/nativeRuntimeLifecycle.test.ts session/nativeTaskServices.test.ts session/nativeBackgroundServices.test.ts session/nativeImageTasks.test.ts session/nativeAgentExecution.test.ts session/nativeAgentTools.test.ts
+pnpm exec vitest run --config src/main/vitest.config.ts extension/newapi/service.test.ts session/piAuth.test.ts session/nativeRuntimeLifecycle.test.ts session/nativeTaskServices.test.ts session/nativeBackgroundServices.test.ts session/nativeAgentExecution.test.ts session/nativeAgentTools.test.ts
 pnpm run build:view-sdk
 pnpm exec tsc -p tsconfig.main.json
 node scripts/agentRuntime/check.ts --native
 ```
 
-纯逻辑测试覆盖 NewAPI 同端点/凭据并发发现合并、缓存写入与清理顺序、隔离凭据、服务复用及异常关闭、并发计划文件不覆盖、重载期间 Bash 输出与通知保留、子代理结果只投递到当前绑定以及退出取消。`--native` 使用内置能力与本机回环模型，不加载外部扩展、不访问付费模型；其中真实执行 NewAPI 登录、图片落盘、结构化提问、计划门禁、子代理、并行工作流、技能安装/重载，并检查运行中的 Bash 作业与子代理结果在重载后仍可使用。随后验证 Windows 进程归属、停止与重启后的孤儿作业恢复。需已安装 Git Bash，非默认位置使用 `PIDESK_TEST_BASH`。
+纯逻辑测试覆盖 NewAPI 同端点/凭据并发发现合并、缓存写入与清理顺序、隔离凭据、服务复用及异常关闭、并发计划文件不覆盖、重载期间 Bash 输出与通知保留、子代理结果只投递到当前绑定以及退出取消。`--native` 使用内置能力与本机回环模型，不加载外部扩展、不访问付费模型；其中真实执行 NewAPI 登录、结构化提问、计划门禁、子代理、并行工作流、技能安装/重载，检查图片生成工具与命令已移除，并检查运行中的 Bash 作业与子代理结果在重载后仍可使用。随后验证 Windows 进程归属、停止与重启后的孤儿作业恢复。需已安装 Git Bash，非默认位置使用 `PIDESK_TEST_BASH`。
 
 NewAPI 缓存失效统一通过应用服务排队，纯逻辑测试验证清理后迟到的目录成功/失败响应不会覆盖新缓存。Runtime 生命周期用例另验证模型短连和设置 Worker 不创建任务作用域，用户会话按父会话中断、任务排空、SDK 释放的顺序幂等退出，任一步骤失败后仍完成后续清理，并保留同时发生的所有清理错误。会话构造失败时排空任务、结算已建立服务的凭据写入并刷新设置；扩展初次绑定失败时释放整个 Runtime，清理失败不覆盖原始启动错误。模型短连同样幂等结算凭据写入并刷新设置。
 
-Windows 归档构建后用 `node scripts/agentRuntime/check.ts --packaged <win-unpacked目录> --native` 复测。会话进程崩溃后的子代理/图片恢复不在实现范围内；Bash 仍遵守既有孤儿作业和不可重接输出的约定。
+Windows 归档构建后用 `node scripts/agentRuntime/check.ts --packaged <win-unpacked目录> --native` 复测。会话进程崩溃后的子代理恢复不在实现范围内；Bash 仍遵守既有孤儿作业和不可重接输出的约定。
 
 子代理每个任务默认最多 100 轮，`max_turns` 可指定 1～100 的整数；一轮包含助手回复及该轮工具执行，第 100 轮正常给出最终答案仍算成功，需要继续调用工具或处理排队指令时才按耗尽结算。Explore、Plan 和后台任务只读；前台通用任务仅可通过父会话当前工具审核执行已启用的 edit/write。失败、停止及轮数耗尽返回错误状态并保留最近有正文的回复，退出结算前等待子会话工具排空。工作流保留输入顺序，逐项返回身份与状态，任意任务失败时整体标记错误，同时保留其它任务结果。新增纯逻辑测试覆盖这些边界，`--native` 另用真实 SDK 与本机模型验证默认轮数、供应商失败、工作流部分失败和工具循环耗尽。
 

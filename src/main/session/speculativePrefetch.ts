@@ -6,6 +6,7 @@
 import type { PrefetchMetrics, PrefetchNotifyRequest, SessionId } from "../../shared/contribution";
 import { getSettings } from "../settings/settings";
 import { hasSession, listLiveSessions } from "./piSession";
+import { emitPrefetchDiagnostic, type PrefetchDiagnostic } from "./prefetchDiagnostics";
 import { normalizePrefetchIntent, prefetchDwellMs, requiresIdleSystem } from "./prefetchPolicy";
 import {
   ensureSessionReady,
@@ -19,6 +20,18 @@ import { isSpeculativeCreatedBy } from "./speculativeReclaim";
 
 let stableTimer: ReturnType<typeof setTimeout> | null = null;
 let lastHint: PrefetchNotifyRequest | null = null;
+let hintSequence = 0;
+const hintIds = new WeakMap<PrefetchNotifyRequest, number>();
+
+function diagnose(hint: PrefetchNotifyRequest, detail: PrefetchDiagnostic): void {
+  emitPrefetchDiagnostic({
+    sessionId: hint.sessionId,
+    sessionFile: hint.sessionFile,
+    intent: hint.intent,
+    hintId: hintIds.get(hint),
+    ...detail,
+  });
+}
 
 function clearStableTimer(): void {
   if (stableTimer) {
@@ -40,33 +53,49 @@ export function isSystemIdleForPrefetch(): boolean {
 }
 
 async function tryPrefetch(hint: PrefetchNotifyRequest): Promise<void> {
-  if (!getSettings().sessionPrefetchEnabled) return;
+  if (!getSettings().sessionPrefetchEnabled) {
+    diagnose(hint, { stage: "skipped", reason: "disabled" });
+    return;
+  }
   // 至少要能定位到会话（file 或 sessionId）
-  if (!hint.sessionFile && !hint.sessionId) return;
-  if (hint.sessionId && hasSession(hint.sessionId)) return;
+  if (!hint.sessionFile && !hint.sessionId) {
+    diagnose(hint, { stage: "skipped", reason: "no-target" });
+    return;
+  }
+  if (hint.sessionId && hasSession(hint.sessionId)) {
+    diagnose(hint, { stage: "skipped", reason: "already-running" });
+    return;
+  }
 
   // 先回收无用 speculative，腾出额度
   reclaimSpeculativeSessions();
 
   if (!hasSpareQuotaForPrefetch()) {
     prefetchStats.skippedLimit += 1;
+    diagnose(hint, { stage: "skipped", reason: "quota" });
     return;
   }
   // 弱信号要求系统空闲；用户明确打开时豁免（docs/design/44 A1）
-  if (requiresIdleSystem(hint.intent) && !isSystemIdleForPrefetch()) return;
+  if (requiresIdleSystem(hint.intent) && !isSystemIdleForPrefetch()) {
+    diagnose(hint, { stage: "skipped", reason: "system-busy" });
+    return;
+  }
 
   prefetchStats.attempts += 1;
+  diagnose(hint, { stage: "attempt" });
   try {
-    await ensureSessionReady({
+    const result = await ensureSessionReady({
       sessionId: hint.sessionId,
       sessionFile: hint.sessionFile ?? undefined,
       cwd: hint.cwd ?? undefined,
       // 无 sessionFile = 待用新会话预热（docs/design/44 A2）：未晋升前对渲染层不可见
       reason: hint.sessionFile ? "speculative-prefetch" : "new-chat-prefetch",
     });
+    diagnose(hint, { stage: "ready", sessionId: result.sessionId });
     // 开关可能在 ready 等待期间关闭；新产生的 speculative 也必须回收。
     if (!getSettings().sessionPrefetchEnabled || lastHint !== hint) reclaimSpeculativeSessions();
   } catch {
+    diagnose(hint, { stage: "failed" });
     // 预热失败静默；不得影响 UI
   }
 }
@@ -77,11 +106,18 @@ async function tryPrefetch(hint: PrefetchNotifyRequest): Promise<void> {
  */
 export function notifyActiveSessionForPrefetch(req: PrefetchNotifyRequest): void {
   const hint: PrefetchNotifyRequest = { ...req, intent: normalizePrefetchIntent(req.intent) };
+  if (stableTimer && lastHint) diagnose(lastHint, { stage: "cancelled", reason: "superseded" });
+  hintIds.set(hint, ++hintSequence);
+  diagnose(hint, { stage: "notified" });
   lastHint = hint;
   clearStableTimer();
   // A3：hint 一变即定向清理不匹配的预热实例（含顶掉在途 starting），用户已离开的不再空转
   reclaimStaleSpeculativeSessions({ sessionId: hint.sessionId, sessionFile: hint.sessionFile });
-  if (!getSettings().sessionPrefetchEnabled) return;
+  if (!getSettings().sessionPrefetchEnabled) {
+    diagnose(hint, { stage: "skipped", reason: "disabled" });
+    return;
+  }
+  diagnose(hint, { stage: "scheduled", delayMs: prefetchDwellMs(hint.intent) });
   stableTimer = setTimeout(() => {
     stableTimer = null;
     void tryPrefetch(hint);
@@ -92,6 +128,8 @@ export function notifyActiveSessionForPrefetch(req: PrefetchNotifyRequest): void
 /** 设置开关变化时清理排程。 */
 export function onPrefetchSettingChanged(enabled: boolean): void {
   if (!enabled) {
+    if (stableTimer && lastHint)
+      diagnose(lastHint, { stage: "cancelled", reason: "setting-disabled" });
     clearStableTimer();
     // 关闭开关：回收仍为 speculative 的无用实例，行为退回 P0
     reclaimSpeculativeSessions();

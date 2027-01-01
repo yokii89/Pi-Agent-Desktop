@@ -32,16 +32,14 @@ import { piService } from "../services/piService";
 import { procService } from "../services/procService";
 import { sessionService } from "../services/sessionService";
 import { settingsService } from "../services/settingsService";
-import {
-  normalizeCwdKey,
-  readSlashCommandCache,
-  writeSlashCommandCache,
-} from "../services/slashCommandCache";
+import { normalizeCwdKey } from "../services/slashCommandCache";
+import { readSlashCommandMenu } from "../services/slashCommandMenu";
 import { turnFileChangesService } from "../services/turnFileChangesService";
 import { prefetchService } from "../services/workerService";
 import { buildUserHistory } from "../utils/composerHistory";
 import type { UserMessageImage } from "../utils/imageAttach";
 import { buildPageContext } from "../utils/pageContext";
+import { applyComposerAccessMode } from "./composerAccessMode";
 import {
   type ComposerDraftContent,
   type ComposerDraftHandle,
@@ -114,6 +112,8 @@ interface SessionPromptContext {
 
 /** 低频会话元数据与动作：侧栏、标题、输入栏、run 头按钮等；不订阅 entries。 */
 interface SessionMetaValue {
+  /** Bind a voice result to its original session, including a manually started empty session. */
+  bindVoiceDraft: (sessionId: string) => import("./composerDrafts").ComposerDraftHandle;
   phase: SessionPhase;
   /** 当前 active 桶的运行时 SessionId；空态为 null。 */
   activeSessionId: SessionId | null;
@@ -178,7 +178,7 @@ interface SessionMetaValue {
   ensureSession: (reason?: SessionStartReason) => Promise<SessionId | null>;
   /**
    * 拉取 pi 斜杠命令（docs/会话进程懒加载方案 §5.2）：active 存活走自身实例；
-   * 冷桶借用同 cwd 存活实例或命中 cwd 级缓存，零 spawn；都未命中才 ensureSession。
+   * 冷桶借用同 cwd 存活实例或命中缓存；未命中只读静态目录，不启动进程。
    */
   getSlashCommands: () => Promise<PiSlashCommand[]>;
   /** 新建任务：新建空桶并设为 active，**不杀**其它会话进程（Ctrl+N）。 */
@@ -968,7 +968,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   /**
-   * 同桶并发 start（slash 预热 ensureSession ∥ send）合并为一次 IPC start：
+   * 同桶并发 start（显式 ensureSession ∥ send）合并为一次 IPC start：
    * 主进程的 TOCTOU 防护只覆盖带 sessionFile 的请求，无 file 的并发 start
    * 会各自 spawn 并把第一个 child 顶成孤儿；opts 以首拍为准。
    */
@@ -1278,37 +1278,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    * 斜杠命令列表（docs/会话进程懒加载方案 §5.2）：命令内容由 pi 配置 + cwd 下的
    * 扩展 / skills / prompt 模板决定，与会话内容无关，同 cwd 可共享。
    * active 存活 → 自身实例（顺手回写缓存）；冷桶 → 借用同 cwd 存活实例；
-   * 借用落空或不存在 → 读 cwd 缓存；全部未命中才 ensureSession——
-   * cwd 内第一个进程必须有人生出来（决策 #3）。
+   * 借用落空或不存在 → 读 cwd 缓存 → 静态技能/模板，不为菜单启动进程。
    */
   const getSlashCommands = useCallback(async (): Promise<PiSlashCommand[]> => {
     const id = activeKeyRef.current;
     const st = bucketsStateRef.current;
     const bucket = id ? (st.buckets.get(id) ?? null) : null;
     const cwd = bucket?.cwd ?? cwdRef.current ?? null;
-    if (bucket?.processAlive && id) {
-      const list = await sessionService.getCommands(id);
-      writeSlashCommandCache(cwd, list);
-      return list;
-    }
-    const borrowId = findCommandBorrowSessionId(st, cwd);
-    if (borrowId) {
-      const list = await sessionService.getCommands(borrowId);
-      if (list.length > 0) {
-        writeSlashCommandCache(cwd, list);
-        return list;
-      }
-      // 借用实例可能恰在拉取间隙退出（getCommands 失败返回空）：
-      // 落回缓存，不为一个菜单 spawn
-    }
-    const cached = readSlashCommandCache(cwd);
-    if (cached) return cached;
-    const ok = await ensureSession();
-    if (!ok) return [];
-    const list = await sessionService.getCommands();
-    writeSlashCommandCache(cwd, list);
-    return list;
-  }, [ensureSession]);
+    return readSlashCommandMenu(
+      cwd,
+      bucket?.processAlive ? id : null,
+      findCommandBorrowSessionId(st, cwd),
+    );
+  }, []);
 
   /**
    * 新建任务：切到空态（activeKey=null），**不杀**其它会话进程。
@@ -1657,17 +1639,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             ? "plan"
             : undefined;
       if (action && !context?.items?.length && !context?.images?.length) {
-        const revision = activeIntentRef.current;
         const id = activeKeyRef.current;
-        if (id && !bucketsStateRef.current.buckets.get(id)?.processAlive) await ensureSession();
-        const owner = activeKeyRef.current;
-        const commands = owner ? await sessionService.getCommands(owner) : await getSlashCommands();
-        if (
-          activeKeyRef.current !== owner ||
-          (id && id !== owner) ||
-          (id && revision !== activeIntentRef.current)
-        )
-          return null;
+        let owner = id;
+        // 提交命令才可启动；菜单的静态目录不能决定同名扩展的桌面动作。
+        if (!id || !bucketsStateRef.current.buckets.get(id)?.processAlive) {
+          owner = await ensureSession("slash-command");
+        }
+        if (!owner || activeKeyRef.current !== owner) return null;
+        const revision = activeIntentRef.current;
+        const commands = await sessionService.getCommands(owner);
+        if (activeKeyRef.current !== owner || revision !== activeIntentRef.current) return null;
         const command = commands.find((item) => item.desktopAction === action);
         if (command) {
           if (action === "clear") {
@@ -1701,6 +1682,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (recoverySource && sourceBucket?.sessionFile === recoverySource.file) return null;
       const sourceKey = composerDraftKey(targetId, cwdRef.current ?? null, sourceBucket?.phase);
       const sourceDraft = drafts.bind(sourceKey);
+      const accessModeAtSend = sourceDraft.getAccessMode();
       const fromHome = targetId === null || sourceBucket?.phase === "empty";
       if (isModeTransitioning(targetId)) return null;
       if (!targetId) {
@@ -1851,6 +1833,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           bindActive(targetId);
         }
 
+        if (accessModeAtSend) {
+          try {
+            const applied = await applyComposerAccessMode(
+              sourceDraft,
+              accessModeAtSend,
+              sid,
+              bucket?.cwd ?? cwdAtSend,
+              () => pendingSends.current.isCancelled(request),
+            );
+            if (!applied) {
+              discardPendingSend(request);
+              return null;
+            }
+          } catch (error) {
+            discardPendingSend(request);
+            showToast(error instanceof Error ? error.message : t("session.access.notConfirmed"));
+            return null;
+          }
+        }
+
         // 会话与用户气泡已乐观呈现；pi 启动成功后再提交提示，失败时撤回临时会话并恢复草稿。
         if (pendingSends.current.isCancelled(request)) {
           discardPendingSend(request);
@@ -1932,7 +1934,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       drafts,
       dropPendingSummary,
       ensureSession,
-      getSlashCommands,
       newSession,
       recoverySource,
       refreshModelState,
@@ -2504,6 +2505,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return st.fileIndex.get(file) ?? sessionIdByFileRef.current.get(file) ?? null;
   }, []);
 
+  const bindVoiceDraft = useCallback(
+    (sessionId: string) => {
+      const bucket = bucketsStateRef.current.buckets.get(sessionId);
+      const target = composerDraftKey(sessionId, null);
+      if (bucket?.phase === "empty") {
+        if (activeKeyRef.current === sessionId)
+          drafts.move(composerDraftKey(sessionId, bucket.cwd, "empty"), target);
+        setState((prev) => patchBucket(prev, sessionId, { phase: "idle" }));
+      }
+      return drafts.bind(target);
+    },
+    [drafts, setState],
+  );
+
   const metaValue = useMemo<SessionMetaValue>(
     () => ({
       phase,
@@ -2532,6 +2547,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       firstUserText,
       readLastUserText,
       ensureSession,
+      bindVoiceDraft,
       getSlashCommands,
       newSession,
       setSessionOrder,
@@ -2587,6 +2603,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       firstUserText,
       readLastUserText,
       ensureSession,
+      bindVoiceDraft,
       getSlashCommands,
       newSession,
       setSessionOrder,

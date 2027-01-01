@@ -20,6 +20,9 @@ vi.mock("../../runtime/taskServices/scope", () => ({
     constructor() {
       fixture.scopes.push(this);
     }
+    find() {
+      return undefined;
+    }
     close() {
       return fixture.closeTasks();
     }

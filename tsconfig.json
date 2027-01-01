@@ -12,5 +12,12 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src", "scripts/agentRuntime"]
+  "include": [
+    "src",
+    "scripts/agentRuntime",
+    "scripts/computerUse",
+    "scripts/voice",
+    "scripts/sessionPrefetch",
+    "scripts/buildComputer.ts"
+  ]
 }

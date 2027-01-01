@@ -11,6 +11,7 @@ import { envelopeAsync } from "../ipc/envelope";
 import { getPiAgentDir } from "../session/piInfo";
 import { getSessionProcessToken } from "../session/piSession";
 import { markExtensionStale } from "../session/runtimeCoordinator";
+import { revokeSessionComputerInput } from "../session/sessionActivity";
 import { subscribeProjectCatalog } from "../settings/projectCatalogEvents";
 import { getSettings, subscribeNativeCatalogSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
@@ -39,6 +40,16 @@ function manager() {
 }
 export async function sessionServiceCall(id: SessionId, child: object, call: NativeServiceCall) {
   if (getSessionProcessToken(id) !== child) throw new Error("Session ended");
+  if (call.service === "computer") {
+    if (call.request.action === "cancel")
+      revokeSessionComputerInput(id, child, call.request.inputId);
+    return {
+      service: "computer" as const,
+      value: await (await import("../computer/computerHost.js"))
+        .getComputerHost()
+        .broker.run(id, child, call.request),
+    };
+  }
   if (call.service === "newapi") {
     if (!getSettings().nativeFeatures.newapi) throw new Error("NewAPI disabled");
     return {

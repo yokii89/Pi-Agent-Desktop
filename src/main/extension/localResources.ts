@@ -310,14 +310,14 @@ export function listLocalResourceDirs(
   agentDir: string,
   settings: Record<string, unknown> | null,
   homeDir: string = os.homedir(),
-): PiLocalResourceDir[] {
-  const kinds: readonly PiLocalResourceKind[] = [
+  kinds: readonly PiLocalResourceKind[] = [
     "extensions",
     "skills",
     "sharedSkills",
     "prompts",
     "themes",
-  ];
+  ],
+): PiLocalResourceDir[] {
   const compiled = new Map<ResourceType, CompiledOverrides>();
   const overridesFor = (type: ResourceType): CompiledOverrides => {
     let value = compiled.get(type);

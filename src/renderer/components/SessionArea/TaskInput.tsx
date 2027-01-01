@@ -49,6 +49,7 @@ import { InputBuddy, type InputBuddyHandle } from "./InputBuddy/InputBuddy";
 import styles from "./TaskInput.module.css";
 import { TaskInputContextBar } from "./TaskInputContextBar";
 import { TaskInputToolbar } from "./TaskInputToolbar";
+import { VoiceInputButton } from "./VoiceInputButton";
 
 interface SuggestItem {
   id: string;
@@ -109,6 +110,7 @@ export function TaskInput({
     send,
     stop,
     getSlashCommands,
+    processAlive,
     switchingTo,
     modelInput,
     modelLabel,
@@ -157,6 +159,7 @@ export function TaskInput({
   const suggestPanelRef = useRef<HTMLDivElement | null>(null);
   const slashCommandsRef = useRef<{
     owner: ComposerSuggestions<SuggestItem>;
+    processAlive: boolean;
     promise: Promise<PiSlashCommand[]>;
   } | null>(null);
   const setSuggestAndReset = useCallback(
@@ -255,8 +258,15 @@ export function TaskInput({
         );
       resolve(toItems([]), true);
       // 同一草稿/工作区复用命令表请求，逐字筛选不重复发 RPC；响应仍逐 token 校验。
-      if (slashCommandsRef.current?.owner !== suggestions) {
-        slashCommandsRef.current = { owner: suggestions, promise: getSlashCommands() };
+      if (
+        slashCommandsRef.current?.owner !== suggestions ||
+        slashCommandsRef.current.processAlive !== processAlive
+      ) {
+        slashCommandsRef.current = {
+          owner: suggestions,
+          processAlive,
+          promise: getSlashCommands(),
+        };
       }
       const cached = slashCommandsRef.current;
       void cached.promise.then(
@@ -304,7 +314,7 @@ export function TaskInput({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [suggestRequest, suggestions, cwd, getSlashCommands, t]);
+  }, [suggestRequest, suggestions, cwd, getSlashCommands, processAlive, t]);
 
   const slashGroups = useMemo(
     () =>
@@ -857,6 +867,9 @@ export function TaskInput({
                 : t("session.input.searchSlashHint")}
             </p>
           )}
+          {suggest.kind === "slash" && !processAlive && !suggestLoading && (
+            <p className={styles.suggestFooter}>{t("session.input.coldSlashHint")}</p>
+          )}
           {suggestItems.length > 0 && (
             <p className={styles.suggestFooter}>
               {suggest.kind === "file"
@@ -944,6 +957,14 @@ export function TaskInput({
             onReady={onComposerReady}
           />
           <TaskInputToolbar
+            draft={record}
+            voiceControl={
+              <VoiceInputButton
+                key={draftKey}
+                onTranscript={(text) => record.enqueue({ kind: "text", text })}
+                disabled={sending || switchingTo !== null}
+              />
+            }
             running={running}
             canSend={canSend}
             onPlusAction={onPlusAction}

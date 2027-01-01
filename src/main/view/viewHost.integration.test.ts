@@ -80,10 +80,13 @@ import {
   openPanelResult,
   parseEndpoint,
   playNotification,
+  registerAccessMode,
 } from "../../../packages/view-sdk/src/index";
 import type { ViewNode } from "../../../packages/view-sdk/src/types";
 import { VIEW_LIMITS } from "../../shared/view";
+import { subscribeSessionActivity } from "../session/sessionActivity";
 import {
+  areSessionAccessModesConfirmed,
   disposeViewHost,
   ensureViewHost,
   hasSessionModal,
@@ -194,6 +197,71 @@ afterAll(() => {
 });
 
 describe("viewHost ↔ view-sdk over the real transport", () => {
+  it("requires live mode confirmation and revokes sharing before delivering a mode action", async () => {
+    const sessionId = "computer-access";
+    const modeClient = new DesktopViewClient({ ...(await ensureViewHost()), sessionId });
+    const invalidations: string[] = [];
+    const order: string[] = [];
+    const unlisten = subscribeSessionActivity((event) => {
+      if (event.sessionId === sessionId && event.kind === "access") {
+        invalidations.push(event.kind);
+        order.push("revoked");
+      }
+    });
+    try {
+      expect(areSessionAccessModesConfirmed(sessionId, ["cold-mode"])).toBe(false);
+      const handle = await registerAccessMode(modeClient, {
+        id: "arbitrary-mode",
+        title: "A translated title cannot grant permissions",
+        onEvent: (event) => {
+          if (event.type === "action") order.push("delivered");
+        },
+      });
+      if (!handle) throw new Error("Mode registration failed");
+      expect(invalidations).toHaveLength(1);
+      expect(areSessionAccessModesConfirmed(sessionId, [])).toBe(false);
+      handle.setActive(false);
+      await waitFor(() => areSessionAccessModesConfirmed(sessionId, []), "inactive mode confirmed");
+      expect(areSessionAccessModesConfirmed(sessionId, ["cold-mode"])).toBe(false);
+      handle.setActive(true);
+      await waitFor(
+        () => areSessionAccessModesConfirmed(sessionId, ["cold-mode"]),
+        "active mode confirmed",
+      );
+      expect(areSessionAccessModesConfirmed("another-session", ["cold-mode"])).toBe(false);
+      order.length = 0;
+      sendViewEvent(handle.viewId, { type: "action", actionId: "mode:deactivate", values: {} });
+      expect(order).toEqual(["revoked"]);
+      expect(areSessionAccessModesConfirmed(sessionId, [])).toBe(false);
+      await waitFor(() => order.includes("delivered"), "mode action delivered");
+      expect(order).toEqual(["revoked", "delivered"]);
+      handle.session.update({ root: { type: "text", content: "Still changing mode" } });
+      await waitFor(
+        () =>
+          pushesOfType("update").some(
+            (push) =>
+              push.id === handle.viewId && (push.root as ViewNode | undefined)?.type === "text",
+          ),
+        "mode root update",
+      );
+      expect(areSessionAccessModesConfirmed(sessionId, [])).toBe(false);
+      // A refused switch may reaffirm the same state, but must explicitly acknowledge it.
+      handle.setActive(true);
+      await waitFor(
+        () => areSessionAccessModesConfirmed(sessionId, []),
+        "mode action acknowledged",
+      );
+      const beforeClose = invalidations.length;
+      handle.session.close();
+      await handle.session.closed;
+      await waitFor(() => invalidations.length > beforeClose, "mode closed revocation");
+      expect(areSessionAccessModesConfirmed(sessionId, ["cold-mode"])).toBe(false);
+    } finally {
+      unlisten();
+      modeClient.dispose();
+    }
+  });
+
   it("SDK modal 在关闭前保护所属会话，不影响其它会话", async () => {
     const modalClient = new DesktopViewClient({
       ...(await ensureViewHost()),

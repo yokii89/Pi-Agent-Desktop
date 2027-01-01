@@ -7,6 +7,7 @@ import {
   sessionIdleReclaimThresholdMs,
 } from "../../shared/sessionIdle";
 import { decideIdleReclaim } from "../../shared/sessionIdleReclaimDecision";
+import { computerTaskHolds } from "../computer/computerLifecycle";
 import { getSettings } from "../settings/settings";
 import { hasSessionModal } from "../view/viewHost";
 import { hasLiveBackgroundJobs } from "./backgroundJobs";
@@ -132,7 +133,10 @@ function stillIdle(sessionId: SessionId, now: number): boolean {
       childAlive: hasSession(sessionId),
       hasPendingRequests: hasPendingSessionRequests(sessionId),
       pendingUiCount: pendingUiCount(sessionId) + (hasSessionModal(sessionId) ? 1 : 0),
-      isActive: getWatchedSession() === sessionId || isRemoteViewing(sessionId),
+      isActive:
+        getWatchedSession() === sessionId ||
+        isRemoteViewing(sessionId) ||
+        computerTaskHolds(sessionId),
       isScheduled: isScheduled(sessionId),
       // 后台作业由后续异步快照独立核对，本函数只读同步保护条件。
       hasBackgroundJobs: false,

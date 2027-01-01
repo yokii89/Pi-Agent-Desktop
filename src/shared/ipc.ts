@@ -21,6 +21,7 @@ import type { ShortcutsMap } from "./shortcuts";
 import type { SplashFontPreset } from "./splash";
 import type { ThinkingAnimation } from "./thinkingAnimation";
 import type { SavedTurnFileChanges } from "./turnFileChanges";
+import type { VoiceSettings } from "./voice";
 import type { CloseAction } from "./windowClose";
 
 /** 请求-响应类 IPC 的统一返回信封。 */
@@ -234,6 +235,8 @@ export interface PideskSettings {
    */
   sessionPrefetchEnabled: boolean;
   nativeFeatures: NativeFeatures;
+  /** Device-local speech configuration; never part of account settings sync. */
+  voice: VoiceSettings;
   /**
    * 后台会话进程空闲回收阈值（分钟，0 = 关闭；docs/design/138）。
    * 口径是「无用户动作」：读历史 / 切回会话 / 作答扩展对话框都算使用。
@@ -483,6 +486,8 @@ export const SESSION_IPC = {
   output: "pidesk:session:output",
   /** 读取 pi 可用斜杠命令。 */
   getCommands: "pidesk:session:getCommands",
+  /** 冷菜单的静态技能/模板目录；不启动 Runtime，也不执行扩展。 */
+  getStaticCommands: "pidesk:session:getStaticCommands",
   /** 设置思考档位。 */
   setThinkingLevel: "pidesk:session:setThinkingLevel",
   /** 读取当前模型与可用思考档位。 */

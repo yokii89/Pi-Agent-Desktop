@@ -301,6 +301,13 @@ export const sessionService = {
     return unwrap(api.session.getCommands(id)).catch(() => []);
   },
 
+  /** 冷菜单只读取可静态发现的部分命令；不会启动会话。 */
+  getStaticCommands(cwd: string | null): Promise<PiSlashCommand[]> {
+    const api = pideskApi();
+    if (!api) return Promise.resolve([]);
+    return unwrap(api.session.getStaticCommands(cwd)).catch(() => []);
+  },
+
   /** 设置思考档位；目标会话未启动时抛错。 */
   setThinkingLevel(level: ThinkingLevelId, sessionId?: SessionId): Promise<void> {
     const api = pideskApi();

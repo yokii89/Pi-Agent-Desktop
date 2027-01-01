@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { AppIconId } from "../shared/appIcon";
 import type { BashJobRequest, BashJobRuntime } from "../shared/bashWorkspace";
+import type { ComputerGuideRequestSnapshot } from "../shared/computer/guideRequest";
+import {
+  COMPUTER_IPC,
+  type ComputerApi,
+  type ComputerTaskSnapshot,
+} from "../shared/computer/tasks";
 import type {
   ActivateContributionRequest,
   ActivateContributionResult,
@@ -200,6 +206,12 @@ import type { UsageQuery, UsageReport } from "../shared/usage";
 import { USAGE_IPC } from "../shared/usage";
 import type { ExtensionViewPush, ViewEvent } from "../shared/view";
 import { VIEW_IPC } from "../shared/view";
+import {
+  type DesktopVoiceSnapshot,
+  VOICE_IPC,
+  type VoiceApi,
+  type VoiceSnapshot,
+} from "../shared/voice";
 import type { WindowCloseDecision, WindowCloseRequest } from "../shared/windowClose";
 
 /**
@@ -305,6 +317,36 @@ contextBridge.exposeInMainWorld("pidesk", {
     onState: (callback: (message: InspectorFloatStateMessage) => void): (() => void) =>
       subscribe<InspectorFloatStateMessage>(INSPECTOR_FLOAT_IPC.state, callback),
   },
+
+  computer: {
+    guideSnapshot: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.guideSnapshot, sessionId),
+    guideDecide: (request) => ipcRenderer.invoke(COMPUTER_IPC.guideDecide, request),
+    onGuideChanged: (listener) =>
+      subscribe<ComputerGuideRequestSnapshot>(COMPUTER_IPC.guideChanged, listener),
+    confirm: (request) => ipcRenderer.invoke(COMPUTER_IPC.confirm, request),
+    choices: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.choices, sessionId),
+    begin: (request) => ipcRenderer.invoke(COMPUTER_IPC.begin, request),
+    snapshot: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.snapshot, sessionId),
+    stop: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.stop, sessionId),
+    onChanged: (listener) => subscribe<ComputerTaskSnapshot>(COMPUTER_IPC.changed, listener),
+  } satisfies ComputerApi,
+  voice: {
+    snapshot: () => ipcRenderer.invoke(VOICE_IPC.snapshot),
+    install: (id) => ipcRenderer.invoke(VOICE_IPC.install, id),
+    remove: (id) => ipcRenderer.invoke(VOICE_IPC.remove, id),
+    cancelDownload: () => ipcRenderer.invoke(VOICE_IPC.cancelDownload),
+    begin: () => ipcRenderer.invoke(VOICE_IPC.begin),
+    transcribe: (request) => ipcRenderer.invoke(VOICE_IPC.transcribe, request),
+    cancel: (id) => ipcRenderer.invoke(VOICE_IPC.cancel, id),
+    onSnapshot: (listener) => subscribe<VoiceSnapshot>(VOICE_IPC.changed, listener),
+    desktopReady: () => ipcRenderer.invoke(VOICE_IPC.desktopReady),
+    desktopStarted: (id) => ipcRenderer.invoke(VOICE_IPC.desktopStarted, id),
+    desktopRelease: (request) => ipcRenderer.invoke(VOICE_IPC.desktopRelease, request),
+    desktopCancel: (id) => ipcRenderer.invoke(VOICE_IPC.desktopCancel, id),
+    desktopAcknowledge: (id) => ipcRenderer.invoke(VOICE_IPC.desktopAcknowledge, id),
+    onDesktopChanged: (listener) =>
+      subscribe<DesktopVoiceSnapshot>(VOICE_IPC.desktopChanged, listener),
+  } satisfies VoiceApi,
 
   settings: {
     get: (): Promise<IpcResult<PideskSettings>> => ipcRenderer.invoke(SETTINGS_IPC.get),
@@ -504,6 +546,9 @@ contextBridge.exposeInMainWorld("pidesk", {
     /** 读取 pi 可用斜杠命令（按 sessionId 路由；未启动返回空）。 */
     getCommands: (sessionId: SessionId): Promise<IpcResult<PiSlashCommand[]>> =>
       ipcRenderer.invoke(SESSION_IPC.getCommands, { sessionId }),
+    /** 只读静态技能/模板，不创建会话。 */
+    getStaticCommands: (cwd: string | null): Promise<IpcResult<PiSlashCommand[]>> =>
+      ipcRenderer.invoke(SESSION_IPC.getStaticCommands, { cwd }),
     /** 设置思考档位（仅作用于目标 sessionId）。 */
     setThinkingLevel: (req: SessionSetThinkingLevelRequest): Promise<IpcResult<null>> =>
       ipcRenderer.invoke(SESSION_IPC.setThinkingLevel, req),

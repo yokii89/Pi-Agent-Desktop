@@ -11,6 +11,8 @@ const f = await vi.hoisted(async () => {
     window: new EventEmitter(),
     stop: vi.fn(),
     pending: null as Promise<void> | null,
+    speech: undefined as Promise<void> | undefined,
+    disposeSpeech: vi.fn(),
   };
 });
 vi.mock("electron", () => ({ app: f.app }));
@@ -32,6 +34,7 @@ vi.mock("../proc/procService", () => ({
 }));
 vi.mock("../remote/desktopAuth", () => ({ pendingDesktopRefresh: () => f.pending }));
 vi.mock("../remote/remoteService", () => ({ remoteService: { stop: f.stop } }));
+vi.mock("../voice/voiceHost", () => ({ disposeVoiceHost: () => f.disposeSpeech() }));
 vi.mock("../terminal/terminal", () => ({ liveTerminalCount: () => 0 }));
 vi.mock("../session/piSession", () => ({ listLiveSessions: () => [] }));
 
@@ -40,6 +43,8 @@ beforeEach(async () => {
   vi.clearAllMocks();
   f.active = false;
   f.pending = null;
+  f.speech = undefined;
+  f.disposeSpeech.mockImplementation(() => f.speech);
   f.app.removeAllListeners();
   f.window.removeAllListeners();
   f.updater.removeAllListeners();
@@ -109,6 +114,7 @@ describe("update installation waits for a confirmed exit", () => {
       action: "cancel",
     });
     expect(f.stop).not.toHaveBeenCalled();
+    expect(f.disposeSpeech).not.toHaveBeenCalled();
     expect(f.updater.quitAndInstall).not.toHaveBeenCalled();
     f.active = false;
     f.app.quit();
@@ -137,10 +143,24 @@ describe("update installation waits for a confirmed exit", () => {
       expect(f.updater.quitAndInstall).not.toHaveBeenCalled();
       f.pending = null;
       finish();
-      await Promise.resolve();
+      await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce());
       expect(quit).toHaveBeenCalledOnce();
       if (explicit) expect(f.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(false, true);
       else expect(f.updater.quitAndInstall).not.toHaveBeenCalled();
     },
   );
+
+  it("waits for speech cancellation and worker exit before quitting", async () => {
+    let finish!: () => void;
+    f.speech = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const quit = vi.fn();
+    f.app.once("quit", quit);
+    f.app.quit();
+    expect(quit).not.toHaveBeenCalled();
+    f.speech = undefined;
+    finish();
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce());
+  });
 });

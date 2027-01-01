@@ -20,7 +20,7 @@ it("retains services across adapter re-creation and closes every service once", 
   const other = scope.get("agents", recreate);
   const closed = scope.close();
   expect(scope.close()).toBe(closed);
-  expect(() => scope.get("images", recreate)).toThrow(/closed/);
+  expect(() => scope.get("plans", recreate)).toThrow(/closed/);
   await closed;
   expect(first.close).toHaveBeenCalledTimes(1);
   expect(other.close).toHaveBeenCalledTimes(1);

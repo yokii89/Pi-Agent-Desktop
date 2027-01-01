@@ -1,0 +1,107 @@
+[
+  {
+    "file": "node-addon-api-MIT.txt",
+    "url": "https://raw.githubusercontent.com/nodejs/node-addon-api/v8.3.0/LICENSE.md",
+    "sha256": "89024017b88a9f2b763f79b941a4f2db3b4428edfcacdc0b23866b2da633ad0c"
+  },
+  {
+    "file": "sherpa-onnx-Apache-2.0.txt",
+    "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/4d40f91e0ddedf4bc7937aee5a2ca5862785a745/LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "file": "onnxruntime-MIT.txt",
+    "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/LICENSE",
+    "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+  },
+  {
+    "file": "onnxruntime-ThirdPartyNotices.txt",
+    "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/ThirdPartyNotices.txt",
+    "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"
+  },
+  {
+    "file": "kaldi-native-fbank-Apache-2.0.txt",
+    "url": "https://raw.githubusercontent.com/csukuangfj/kaldi-native-fbank/v1.23.3/LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "file": "kaldi-native-io-Apache-2.0.txt",
+    "url": "https://raw.githubusercontent.com/csukuangfj/kaldi_native_io/v1.23.2/LICENSE",
+    "sha256": "a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d"
+  },
+  {
+    "file": "kaldi-decoder-Apache-2.0.txt",
+    "url": "https://raw.githubusercontent.com/k2-fsa/kaldi-decoder/v0.6.5/LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "file": "kaldi-hmm-gmm-Apache-2.0.txt",
+    "url": "https://raw.githubusercontent.com/csukuangfj/kaldi-hmm-gmm/v1.4.0/LICENSE",
+    "sha256": "a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d"
+  },
+  {
+    "file": "nlohmann-json-MIT.txt",
+    "url": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT",
+    "sha256": "46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603"
+  },
+  {
+    "file": "kaldifst-Apache-2.0.txt",
+    "url": "https://raw.githubusercontent.com/k2-fsa/kaldifst/v1.9.2/LICENSE",
+    "sha256": "a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d"
+  },
+  {
+    "file": "openfst-Apache-2.0.txt",
+    "url": "https://raw.githubusercontent.com/csukuangfj/openfst/v1.8.5-2026-11-21/COPYING",
+    "sha256": "4300529197035fd3452350718a0b8cee984e9412c9932d7f35fcde849fc97a4b"
+  },
+  {
+    "file": "simple-sentencepiece-Apache-2.0.txt",
+    "url": "https://raw.githubusercontent.com/pkufool/simple-sentencepiece/v0.7/LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  {
+    "file": "kissfft-BSD-3-Clause.txt",
+    "url": "https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/COPYING",
+    "sha256": "a2840585f8411be8e6826a31ef15ae65c950bd74a2437a73b013398a934ad0c6"
+  },
+  {
+    "file": "kissfft-BSD-3-Clause-full.txt",
+    "url": "https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/LICENSES/BSD-3-Clause",
+    "sha256": "4d6bcab46f27d6d0c878e8305d4bdcfe040d52bf6656b9771f04c9fb9902c0ed"
+  },
+  {
+    "file": "utf8proc-MIT.txt",
+    "url": "https://raw.githubusercontent.com/JuliaStrings/utf8proc/v2.12.0/LICENSE.md",
+    "sha256": "3b510150d34f248a221bb88e1d811238d6c6c18b51231822c42974c39bb07256"
+  },
+  {
+    "file": "hclust-cpp-BSD.txt",
+    "url": "https://raw.githubusercontent.com/csukuangfj/hclust-cpp/2026-02-25/LICENSE",
+    "sha256": "0d4b6932886aa9623d166c0738c425ba28f0a47d075c7524d06709fc40525cc8"
+  },
+  {
+    "file": "whisper-MIT.txt",
+    "url": "https://raw.githubusercontent.com/openai/whisper/v20250625/LICENSE",
+    "sha256": "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d"
+  },
+  {
+    "file": "models-CC-BY-4.0.txt",
+    "url": "https://creativecommons.org/licenses/by/4.0/legalcode.txt",
+    "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
+  },
+  {
+    "file": "parakeet-v3-model-card.md",
+    "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/raw/1b9656b62082e659d631466eedad15e7fa75b2e0/README.md",
+    "sha256": "701a3375e3fe77308d280c673d34146162d2f1602b44f97d99086e3f537a1119"
+  },
+  {
+    "file": "canary-180m-model-card.md",
+    "url": "https://huggingface.co/nvidia/canary-180m-flash/raw/b12ab418510d093e83890178fd0e8b0d0f7918a6/README.md",
+    "sha256": "e15a5e64aee5310326178af79e0fd5e83c6845629497f291885687dab3861306"
+  },
+  {
+    "file": "Freefall-MIT.txt",
+    "url": "https://raw.githubusercontent.com/walidboulanouar/freefall/fa158a33c32015ba89e0bc81e23e38678ca09824/LICENSE",
+    "sha256": "88609e5af51d7179633b2f967375596b4d99dc9f3c58d713d3be57b23ba9d9ad"
+  }
+]

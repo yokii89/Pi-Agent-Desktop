@@ -7,7 +7,11 @@ import { normalizeLocalePreference, resolveLocale, setI18nLocale } from "../../s
 import { normalizeInputBuddy } from "../../shared/inputBuddy";
 import { normalizeInputEffect } from "../../shared/inputEffect";
 import type { PideskSettings } from "../../shared/ipc";
-import { nativeCatalogFeatures, nativeFeatures } from "../../shared/nativeFeatures";
+import {
+  nativeCatalogFeatures,
+  nativeFeatureKeys,
+  nativeFeatures,
+} from "../../shared/nativeFeatures";
 import { clampNavWidth } from "../../shared/navWidth";
 import { normalizeNotificationSettings } from "../../shared/notification";
 import { normalizeProjectFolders } from "../../shared/projectFolders";
@@ -27,6 +31,7 @@ import {
 import { normalizeThinkingAnimation } from "../../shared/thinkingAnimation";
 import { normalizeTurnFileChangesHistory } from "../../shared/turnFileChanges";
 import { normalizeUiZoom } from "../../shared/uiZoom";
+import { DEFAULT_VOICE_SETTINGS, parseVoiceSettings } from "../../shared/voice";
 import { clampWallpaperDim, normalizeWallpaperPath } from "../../shared/wallpaper";
 import { isCloseAction } from "../../shared/windowClose";
 import { readProfileObject, writeProfileObject } from "./profileFile";
@@ -55,6 +60,24 @@ let cache: PideskSettings | null = null;
 let readFailed = false;
 
 const catalogListeners = new Set<(featuresChanged: boolean) => void>();
+const nativeSettingsListeners = new Set<() => void>();
+const voiceSettingsListeners = new Set<() => void>();
+
+/** Voice capture and shortcut registration follow successfully persisted preferences. */
+export function subscribeVoiceSettings(listener: () => void): () => void {
+  voiceSettingsListeners.add(listener);
+  return () => {
+    voiceSettingsListeners.delete(listener);
+  };
+}
+
+/** Application services react immediately after any native switch is saved. */
+export function subscribeNativeFeatureSettings(listener: () => void): () => void {
+  nativeSettingsListeners.add(listener);
+  return () => {
+    nativeSettingsListeners.delete(listener);
+  };
+}
 
 /** 仅在面板、访问模式开关或语言变更成功落盘后刷新目录。 */
 export function subscribeNativeCatalogSettings(listener: (featuresChanged: boolean) => void) {
@@ -195,6 +218,7 @@ export function getSettings(): PideskSettings {
         : DEFAULT_SETTINGS.maxParallelSessions,
     // 手改设置文件时把空闲回收阈值夹回合法区间（0 = 关闭，非法回退默认）
     nativeFeatures: nativeFeatures(loaded.nativeFeatures),
+    voice: parseVoiceSettings(loaded.voice) ?? { ...DEFAULT_VOICE_SETTINGS },
     sessionIdleReclaimMinutes: normalizeSessionIdleReclaimMinutes(loaded.sessionIdleReclaimMinutes),
     notification: normalizeNotificationSettings(loaded.notification),
     // 手改设置文件时把侧栏宽度夹回合法区间（它同时是持久化值与设置同步项）
@@ -280,6 +304,24 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   writeProfileObject(settingsFilePath(), payload);
   // 写盘失败时保留已生效的设置，媒体协议不能读到尚未保存的新壁纸路径。
   cache = next;
+  if (JSON.stringify(current.voice) !== JSON.stringify(next.voice)) {
+    for (const listener of voiceSettingsListeners) {
+      try {
+        listener();
+      } catch {
+        /* The saved settings remain authoritative. */
+      }
+    }
+  }
+  if (nativeFeatureKeys.some((key) => current.nativeFeatures[key] !== next.nativeFeatures[key])) {
+    for (const listener of nativeSettingsListeners) {
+      try {
+        listener();
+      } catch {
+        /* A failed observer must not undo a saved preference. */
+      }
+    }
+  }
   setI18nLocale(resolveLocale(next.locale, app.getLocale()));
   const featuresChanged = nativeCatalogFeatures.some(
     (key) => current.nativeFeatures[key] !== next.nativeFeatures[key],

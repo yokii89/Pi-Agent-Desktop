@@ -229,6 +229,7 @@ describe("desktop remote catalog integration", () => {
     const images = [{ type: "image" as const, mimeType: "image/png", data: "YQ==" }];
     expect(await source.send(session, "Look at this", images)).toEqual({ disposition: "queued" });
     expect(f.prompt).toHaveBeenCalledExactlyOnceWith("runtime", "Look at this", {
+      source: "remote",
       streamingBehavior: "followUp",
       images,
     });
@@ -826,6 +827,7 @@ describe("desktop remote catalog integration", () => {
       reason: "send",
     });
     expect(f.prompt).toHaveBeenCalledExactlyOnceWith("created", "First prompt", {
+      source: "remote",
       streamingBehavior: "followUp",
     });
 

@@ -19,6 +19,14 @@ export interface ComposerDraftEdit {
   text: string;
 }
 
+/** 未发送任务的模式意向；实际权限仍须由目标 Runtime 确认。 */
+export interface ComposerAccessModeChoice {
+  /** null 表示显式选择完全访问，恢复历史后仍须关闭已保存的模式。 */
+  contributionKey: string | null;
+  title: string;
+  icon?: string;
+}
+
 export interface ComposerDraftContent {
   content: ComposerDraftPart[];
   /** 按路径共享元数据；每次 @ 出现的位置只由 content 中的 file 片段记录。 */
@@ -91,6 +99,7 @@ export function sameComposerContent(a: ComposerDraftPart[], b: ComposerDraftPart
 /** 回调绑定草稿对象而非可复用的首页 key，迁移后迟到的回执/附件仍归原会话。 */
 export class ComposerDraftHandle {
   private snapshot = EMPTY_DRAFT;
+  private accessMode: ComposerAccessModeChoice | null = null;
   private submitting = false;
   private browserRevision = 0;
   private readonly capturedElements = new WeakMap<BrowserContextItem, number>();
@@ -104,6 +113,15 @@ export class ComposerDraftHandle {
   constructor(private readonly notify: () => void) {}
 
   getSnapshot = (): ComposerDraft => this.snapshot;
+
+  getAccessMode = (): ComposerAccessModeChoice | null => this.accessMode;
+
+  /** 选择不启动 Runtime，也不随正文提交清空；确认生效后再移除意向。 */
+  setAccessMode = (choice: ComposerAccessModeChoice | null): void => {
+    if (this.accessMode === choice) return;
+    this.accessMode = choice;
+    this.notify();
+  };
 
   /** 记录引用采集时的导航版本，排队期间发生导航后取回也能保留过期状态。 */
   capture(): ComposerDraftContent {
@@ -390,7 +408,7 @@ export class ComposerDraftStore {
     const source = this.drafts.get(from);
     if (!source || (expected && source !== expected)) return false;
     const target = this.drafts.get(to);
-    if (target && target.getSnapshot() !== EMPTY_DRAFT) return false;
+    if (target && (target.getSnapshot() !== EMPTY_DRAFT || target.getAccessMode())) return false;
     this.drafts.set(to, source);
     this.drafts.delete(from);
     this.notify();

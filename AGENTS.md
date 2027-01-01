@@ -20,10 +20,10 @@
 
 - 分级契约集中在 `src/shared/nativeFeatures.ts` 的 `NATIVE_CAPABILITIES`；设置页按同一目录分组。层级表达职责与生命周期，不承诺每项服务独占一个 OS 进程。
 - 应用级服务：Telegram 传输与授权、技能安装管理、NewAPI 配置读取与模型发现/缓存由主进程持有；会话只注册调用这些服务的 SDK 适配器。主进程不得加载 Pi SDK。NewAPI 凭据只在主进程与对应 Runtime 间传递，不向渲染层开放；模型凭据探测使用宿主指定的隔离目录和环境。
-- 会话任务服务：Bash 作业、图片任务、子代理执行和计划文件写入由 `src/runtime/taskServices/` 承担，当前托管于所属会话的隔离 Runtime 进程。`SessionTaskScope` 由 `openRuntime` 创建，按需建立服务，跨扩展重载复用；扩展关闭只释放界面/消息绑定，不得关闭任务服务。
-- 会话退出先中断父会话，再取消/等待子代理和图片任务、完成已受理的计划写盘，最后释放 SDK 服务。Bash 保留既有退出策略与快照恢复，不承诺进程退出后继续收集输出。切页、关闭面板和扩展重载不结束后台任务。
+- 会话任务服务：Bash 作业、子代理执行和计划文件写入由 `src/runtime/taskServices/` 承担，当前托管于所属会话的隔离 Runtime 进程。`SessionTaskScope` 由 `openRuntime` 创建，按需建立服务，跨扩展重载复用；扩展关闭只释放界面/消息绑定，不得关闭任务服务。
+- 会话退出先中断父会话，再取消/等待子代理、完成已受理的计划写盘，最后释放 SDK 服务。Bash 保留既有退出策略与快照恢复，不承诺进程退出后继续收集输出。切页、关闭面板和扩展重载不结束后台任务。
 - 工具注册、进度/结果回传、繁忙重试、结构化提问、计划模式门禁与并行工作流编排留在会话 Runtime；工作流调用子代理服务，前台子代理写入仍走父会话当前的工具审核。计划文件管理与计划模式共用既有 `plan` 开关。
-- 同名扩展仍优先接管内置适配器；设置 Worker 与无会话的一次性任务不创建会话任务服务，模型短连只连接 NewAPI 应用服务。未实现 Runtime 崩溃后的子代理/图片任务恢复，不得对外承诺。验证见 `scripts/agentRuntime/README.md`。
+- 同名扩展仍优先接管内置适配器；设置 Worker 与无会话的一次性任务不创建会话任务服务，模型短连只连接 NewAPI 应用服务。未实现 Runtime 崩溃后的子代理恢复，不得对外承诺。验证见 `scripts/agentRuntime/README.md`。
 
 ## 项目概述
 
@@ -70,7 +70,7 @@ PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户�
 | 桌面框架 | Electron | 不要引入 Tauri / Wails / WebView2 原生壳 |
 | 前端框架 | React 19 + JSX | 函数组件 + Hooks，禁止 class 组件 |
 | 构建工具 | Vite | 渲染进程用 Vite；主进程用 tsc 编译 |
-| 语言 | TypeScript（strict） | 所有新文件一律 `.ts` / `.tsx`，禁止 JS |
+| 语言 | TypeScript（strict） | 应用业务与验证脚本使用 `.ts` / `.tsx`，禁止新增 JS；受限原生例外见下文 |
 | 图标 | **Phosphor Icons（`@phosphor-icons/react`）** | UI 图标唯一图标库，见下文规范；文件类型 / 命令品牌图标与 AI 厂商品牌 logo 为资源型资产，分别见对应小节 |
 | 样式 | CSS / CSS Modules | 暂不引入 Tailwind 等框架，如需变更先在本文件登记 |
 | 代码质量 | Biome | 格式化 + Lint 一体，配置沿用 pi 仓库的 `biome.json`，禁止再引入 ESLint/Prettier |
@@ -81,9 +81,24 @@ PiDesk 是 [pi](https://github.com/earendil-works/pi) 的 Windows 桌面客户�
 
 任何新增依赖（运行时或开发时）必须先在此处登记用途，再安装。
 
+- `native/computer-windows/` 是规划 151/153 的受限 Rust helper 例外：允许 Windows 单窗口捕获、UIA、受限前台点击/双击/滚动/快捷键/Unicode 输入、接管/停止与独立的仅释放守护进程；不加载 SDK、不持有模型/STT 凭据、不运行 shell、不监听网络。会话通过 `computer_observe` / `computer_locate` / `computer_demo_step` / `computer_act` / `computer_finish` 复用现有 Pi SDK 循环，宿主绑定本机来源、Runtime 实例、所选窗口、模式/计划状态和执行代次，每个动作都须本机核对实际参数后确认。后台 UIA 需本机明确选择模式，只读取和精确定位原窗口控件，并允许 Invoke 点击与可写 ValuePattern 的完整文字替换；无截图/聚焦/窗口消息或 SendInput 回退。前台授权不静默扩为后台。密码、管理员窗口、任意组合键、持续按住、后台坐标/插入/快捷键及跨窗口操作不开放。不确定结果先重新观察，不自动重放。
+- 此 helper 使用 Rust/Cargo 1.96.0、MSVC x64 构建；用户不需要 Rust。直接 crate 精确固定 `windows = 0.62.2`（微软 Windows API 投影）、`serde = 1.0.229` / `serde_json = 1.0.154`（私有窄协议）、`base64 = 0.23.1`（有界 JPEG 传输），传递版本固定于 Cargo.lock。不得引入 Freefall 完整 workspace、Python、brain 或外部 Agent CLI。抽取代码的来源、修改和许可随 native 目录保留。
+- 原生校验为 `pnpm check:computer-native`（Cargo 格式、测试与构建）和 `pnpm check:computer`（Windows fixture、真实 SDK 闭环与 Chromium 确认界面）；后者会操作专用测试窗口。`scripts/computerUse/applicationCheck.ts` 对明确选定的测试计算器验证普通应用闭环。已验证 helper 强退后的实际 Shift 松开；物理接管/双 Esc、锁屏/休眠、进程树整组终止、不同系统与显示布局、实体按键与真实麦克风的联合流程仍须按 `scripts/computerUse/README.md` 逐项验收，不以接口或单测替代真机结果，不宣称 P3 或规划 151 全部验收完成。
+- 后台 UIA 默认验证只操作专用 Win32 标准控件 fixture；显式 `scripts/computerUse/backgroundApplicationsCheck.ts` 可新建字符映射表和 Chrome/Edge 隔离档案中的回环网页表单，分别核对失焦与遮挡。开发监测窗口仅绑定本轮启动且仍存活的进程及窗口，不接管已有窗口或默认浏览器档案；独立记录前台窗口、键盘焦点、光标、字段值和执行次数。异常入口 `backgroundFaultCheck.ts` 覆盖控件重建、退出、真实 UIA 调用阻塞及确认撤权。Win32 Controls 等投影仅供 fixture 状态与只读监测，无新增 crate；fixture 不随产品分发。普通应用的值归一化、启动限制与未验收项必须随报告保留，不放宽产品授权或精确读回契约。
+- Computer Use 权限与入口已按 [规划 154](./docs/design/154-桌面操作权限与入口整合.md) 整合（2027-01-01）：设置保留一个总开关，输入栏计划模式承接仅查看、完全访问承接已实现操作权限；私有任务契约以 permission（read／write）和 technique（foreground／background）分别表达权限与方式。计划模式下前后台均可观察、定位和建议，后台无截图，禁止 Invoke 与文字替换。顶栏仅管理选窗、方式、明确共享、状态与停止，继续逐动作本机确认。权限以 Runtime 实际工具、计划门禁及已确认的 live 访问模式为准；模式切换请求在交给扩展前撤权，未解析、切换中、旧 Runtime 和迟到回包不能放行旧动作，只读升级及前后台切换须重新明确共享。沿用私有桥接和原生 v2 协议，不新增公开 SDK 权限 API；开发态与独立 Windows 归档自动回归见脚本说明，实体设备及完整桌面矩阵仍未全部验收。
+
+- Guide 首版范围见 [规划 155](./docs/design/155-Guide屏幕标注与分步引导.md)：受限 Rust helper 可新增单窗口、不激活且鼠标穿透的 Win32 标注层与本地画面失效监测，复用既有 GDI/WGC 投影，不新增 crate。屏幕标注复用 computer_demo_step 与前台窗口共享；后台 UIA 继续无截图。标注是只读建议，用户自行操作；任何变化后先清除并重新观察，不能以绘图或输入事件证明成功。原生 v2 新能力须协商，停止与清理独立于 UIA 工作队列；不引入公开 SDK 权限 API 或内置教程系统。
+  开发 fixture 可使用同一 windows crate 的 Win32_Storage_Xps::PrintWindow 投影，经目标进程和 EXE 核对后检验自有标注层的实际 GDI 绘图；该读取探针及模拟用户输入只进入开发 fixture，不进入产品工具，也不放宽产品的消息过滤或权限。
+
+- AI 自动选窗遵循 [规划 156](./docs/design/156-AI自动选窗与一次确认共享.md)：私有 computer_request_guide 只接受已受理本机原始输入中正在执行的真实 SDK 工具调用，绑定 Runtime、输入、调用与访问模式修订。确认前仅本机枚举有界应用元数据，不截图、读取 UIA 或激活窗口；候选与 choiceId 只进入主窗口顶层 frame 的临时确认卡，不进入模型、历史、日志或手机。单候选一次明确确认，多候选或枚举不完整须先选择；批准前重核目标身份及标题。新共享固定为前台 read，完全访问仅作能力上限；原工具等待继续原问题，不重发输入或另起模型循环。待确认与手动选窗、存活任务共用一个占用位，保留手动空闲检查；取消、停止与生命周期撤权优先于迟到批准，同一输入拒绝后不重弹。120 秒本机时限与仅该请求的 150 秒传输预算集中维护；旧 helper 缺少 guideWindowSearch 时明确不可用，保留手动路径。无新增依赖或公开 SDK；开发态与独立归档的验证范围和未验收项见 scripts/computerUse/README.md。
+
+- `sherpa-onnx-node@2.0.4`（runtime，精确版本）及其 Windows x64 N-API/ONNX Runtime 二进制：语音转写的应用级本地推理引擎，仅在按需启动的独立 utilityProcess 中加载，不在主进程、Renderer 或会话 Runtime 加载。Whisper small/turbo、Parakeet v3、Canary 180M 的 ONNX 导出由固定清单下载至 userData，逐文件校验长度与 SHA-256，模型不随安装包分发；引擎与模型许可、来源和改动保留于语音模块。取消/超时结束推理进程，空闲释放；不引入 Python 或 Freefall brain。原生 DLL/模块须解包，并验证开发态与 Windows 归档；不支持的模型/语言明确拒绝。
+- 语音设置与模型管理为应用级服务；普通麦克风入口仍只返回可编辑草稿。另有默认关闭的全局按住说话：保存启用后，仅在本机已授权桌面任务存在时注册受限候选快捷键，原生 hook 区分按下/松开/重复并携带独立片段代次；不上传普通按键内容。宿主锁定原会话、Runtime、任务、窗口与执行代次，松开后仅在原任务仍有效且会话空闲时按本机输入提交；忙碌、切会话或授权变化时保留原会话草稿，不排队/插队。执行中说话先停止桌面输入并撤销授权，转写仅入原草稿，重新授权后方可继续。主窗口及托盘显示状态并可独立取消，重载/隐藏/锁屏/休眠/设备失联取消；快捷键不会授予桌面权限。验证见 `scripts/voice/README.md`，实体键盘与麦克风联合验收仍未完成，不宣称 P3 全部验收通过。
+- 本机 Whisper 模式只连接字面量回环地址，不使用代理、凭据或重定向；录音实际转换为单声道 PCM16 WAV。模型下载是明确操作，转写阶段不联网下载或回退云服务。全局说话复用同一转写服务和既有桌面确认链，无新依赖、云 STT 或公开 SDK。
+
 - `typebox@1.3.27` 与 `@earendil-works/pi-ai@1.10.0`（Runtime，和内置 SDK 的传递依赖对齐）：分别用于原生工具参数 schema、可选的模型繁忙等待策略。仅会话 Runtime 加载，模型短连、一次性任务及设置 Worker 不注册桌面工具。桌面工具只复用仓库内的 `packages/view-sdk` 构建产物，不要求用户安装任何扩展。原生开关只控制内置实现；同名扩展由 SDK 的 replaceable 机制优先接管。
 
-- `build/installer/` 的 `titlebar.cpp`、`wizard.cpp`、`controls.cpp` / `ui.h` / `titlebar.def` 是 NSIS 安装/卸载程序的唯一原生代码例外：由 `scripts/build-installer-helper.ps1` 用本机安装的 Visual Studio C++ x86 工具链静态编译为临时 UI helper，负责非客户区标题栏、560×400 逻辑像素布局及原生控件的安装器配色。控件保留 Windows 类、焦点、键盘和可访问性语义；提权盾牌用系统图标，完成勾为原生状态装饰。只加载于 NSIS 安装器进程，不进入 PiDesk 应用，不引入运行时 DLL。打包入口 `pnpm dist` 会自动构建它。维护此 helper 时必须在无副作用预览 EXE 中检查双语页面、标题栏交互、详情折叠、实际进度、启动勾选、错误退出及升级跳页；不要改成应用依赖或额外运行时安装项。
+- `build/installer/` 的 `titlebar.cpp`、`wizard.cpp`、`controls.cpp` / `ui.h` / `titlebar.def` 是 NSIS 安装/卸载程序的原生代码例外：由 `scripts/build-installer-helper.ps1` 用本机安装的 Visual Studio C++ x86 工具链静态编译为临时 UI helper，负责非客户区标题栏、560×400 逻辑像素布局及原生控件的安装器配色。控件保留 Windows 类、焦点、键盘和可访问性语义；提权盾牌用系统图标，完成勾为原生状态装饰。只加载于 NSIS 安装器进程，不进入 PiDesk 应用，不引入运行时 DLL。打包入口 `pnpm dist` 会自动构建它。维护此 helper 时必须在无副作用预览 EXE 中检查双语页面、标题栏交互、详情折叠、实际进度、启动勾选、错误退出及升级跳页；不要改成应用依赖或额外运行时安装项。
 
 - `patches/app-builder-lib@26.15.3.patch` 保留非静默 NSIS 安装的日志列表与当前文件状态；electron-builder 升级后须复核并同步更新该补丁，避免「详细信息」再次为空。
 - `qrcode`、`@types/qrcode`（devDep，渲染层构建期）：手机配对邀请二维码本地生成；二维码秘密只在内存，不进入 URL、日志、剪贴板或持久设置。

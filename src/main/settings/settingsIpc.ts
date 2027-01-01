@@ -38,6 +38,7 @@ import {
 } from "../../shared/splash";
 import { isThinkingAnimation } from "../../shared/thinkingAnimation";
 import { normalizeTurnFileChangesHistory } from "../../shared/turnFileChanges";
+import { parseVoiceSettings } from "../../shared/voice";
 import { clampWallpaperDim, normalizeWallpaperPath } from "../../shared/wallpaper";
 import { envelope } from "../ipc/envelope";
 import { onPrefetchSettingChanged } from "../session/speculativePrefetch";
@@ -271,6 +272,12 @@ function sanitizePatch(patch: unknown): Partial<PideskSettings> {
       case "notification": {
         const notification = sanitizeNotification(value);
         if (notification) clean.notification = notification;
+        break;
+      }
+      case "voice": {
+        const voice = parseVoiceSettings(value);
+        if (!voice) throw new Error("VOICE_SETTINGS");
+        clean.voice = voice;
         break;
       }
       case "shortcuts": {

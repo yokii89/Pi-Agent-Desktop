@@ -1,3 +1,4 @@
+import type { ComputerServiceRequest, ComputerServiceResult } from "./computer/tasks";
 import type { NewApiRequest, NewApiResult } from "./nativeNewApi";
 
 export const NATIVE_SERVICE_IPC = {
@@ -26,10 +27,12 @@ export interface TelegramSnapshot {
   targets?: { file: string; label: string }[];
 }
 export type NativeServiceCall =
+  | { service: "computer"; request: ComputerServiceRequest }
   | { service: "newapi"; request: NewApiRequest }
   | { service: "skills"; request: SkillsRequest; loaded: { name: string; path: string }[] }
   | { service: "telegram"; action: "attach" | "disconnect"; profile?: string };
 export type NativeServiceResult =
+  | { service: "computer"; value: ComputerServiceResult }
   | SkillsSnapshot
   | { service: "newapi"; value: NewApiResult }
   | null;

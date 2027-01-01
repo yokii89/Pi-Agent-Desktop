@@ -23,11 +23,11 @@ export async function nativeExtensions(
     if (!tasks) throw new Error("Session task scope unavailable");
     return tasks;
   }
-  add("images", async (pi) => {
-    const { ImageTaskService } = await import("../taskServices/images.js");
-    (await import("./images/index.js")).register(
+  add("computer", async (pi) => {
+    const { ComputerTaskService } = await import("../taskServices/computer.js");
+    (await import("./computer/index.js")).register(
       pi,
-      taskScope().get("images", () => new ImageTaskService()),
+      taskScope().get("computer", () => new ComputerTaskService()),
     );
   });
   add("newapi", async (pi) => (await import("./newapi/index.js")).register(pi));

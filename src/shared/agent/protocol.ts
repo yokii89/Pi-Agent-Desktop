@@ -1,5 +1,6 @@
 import type { PiImageContent, QueueIntent, SessionUiRespondRequest } from "../ipc";
 import type { NativeServiceCall, NativeServiceResult } from "../nativeServices";
+import type { PromptOrigin } from "./inputOrigin";
 
 /** 仅主进程可确定启动目标；一个端口绑定一个实例，不能用请求跨会话寻址。 */
 export type AgentTarget =
@@ -25,7 +26,14 @@ export type AgentCommand =
       batch?: unknown[];
     }
   | { op: "state" | "messages" | "commands" | "stats" | "models" | "thinkingLevels" }
-  | { op: "prompt"; message: string; images?: PiImageContent[]; streamingBehavior?: QueueIntent }
+  | {
+      op: "prompt";
+      message: string;
+      images?: PiImageContent[];
+      streamingBehavior?: QueueIntent;
+      origin?: PromptOrigin;
+      requireIdle?: boolean;
+    }
   | { op: "abort" | "clearQueue" | "compact" }
   | { op: "setModel"; provider: string; modelId: string }
   | { op: "setThinking"; level: string }
@@ -47,6 +55,7 @@ export type AgentInput =
 
 /** 扩展可影响的内容在主进程用现有白名单和对话框登记表再次校验。 */
 export type AgentOutput =
+  | { kind: "computerAccessChanged" }
   | { kind: "service"; id: number; call: NativeServiceCall }
   | { kind: "result"; id: number; ok: true; data: unknown }
   | { kind: "result"; id: number; ok: false; error: string }

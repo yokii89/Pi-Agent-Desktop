@@ -1,4 +1,5 @@
 import type { AgentInput, AgentOutput } from "../../shared/agent/protocol";
+import type { ComputerServiceResult } from "../../shared/computer/tasks";
 import type {
   NativeServiceCall,
   NativeServiceResult,
@@ -17,6 +18,11 @@ export function receiveServiceResult(reply: Extract<AgentInput, { kind: "service
   pending.get(reply.id)?.(reply);
 }
 export function callNativeService(
+  call: Extract<NativeServiceCall, { service: "computer" }>,
+  signal?: AbortSignal,
+  options?: { timeoutMs: number },
+): Promise<{ service: "computer"; value: ComputerServiceResult }>;
+export function callNativeService(
   call: Extract<NativeServiceCall, { service: "skills" }>,
   signal?: AbortSignal,
 ): Promise<SkillsSnapshot>;
@@ -31,6 +37,7 @@ export function callNativeService(
 export function callNativeService(
   call: NativeServiceCall,
   signal?: AbortSignal,
+  options?: { timeoutMs: number },
 ): Promise<NativeServiceResult> {
   if (closed) return Promise.reject(new Error("Session ended"));
   signal?.throwIfAborted();
@@ -48,7 +55,7 @@ export function callNativeService(
     const timer = setTimeout(() => {
       cleanup();
       reject(new Error("Application service timeout"));
-    }, 30000);
+    }, options?.timeoutMs ?? 30000);
     pending.set(id, (reply) => {
       cleanup();
       if (reply.ok) resolve(reply.data);

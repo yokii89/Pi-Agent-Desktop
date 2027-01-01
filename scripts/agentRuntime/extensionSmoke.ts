@@ -38,25 +38,18 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ data: [{ id: "local-mock" }] }));
     return;
   }
-  if (req.url === "/v1/images/generations") {
-    assert.equal(req.headers.authorization, "Bearer local-image-key");
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(
-      JSON.stringify({
-        data: [
-          {
-            b64_json:
-              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-          },
-        ],
-      }),
-    );
-    return;
-  }
   const id = `test-${++requests}`;
   let call = pending;
   pending = undefined;
-  const { messages } = JSON.parse(body);
+  const { messages, tools } = JSON.parse(body);
+  if (!packages) {
+    assert(
+      !tools?.some(
+        (tool: { function?: { name?: string } }) => tool.function?.name === "generate_image",
+      ),
+      "Removed image generation tool is still exposed to the model",
+    );
+  }
   if (!Array.isArray(messages)) {
     res.writeHead(404);
     res.end();
@@ -130,8 +123,6 @@ async function prepareProfile() {
   assert(address && typeof address !== "string");
   endpoint = `http://127.0.0.1:${address.port}`;
   if (!packages) {
-    process.env.YOKI_IMAGE_BASE_URL = `${endpoint}/v1`;
-    process.env.YOKI_IMAGE_API_KEY = "local-image-key";
     const settings: typeof import("../../src/main/settings/settings") = require(
       main("settings/settings"),
     );
@@ -297,11 +288,17 @@ async function run() {
     "bash-jobs",
     ...(packages
       ? ["skill:skill-creator"]
-      : ["skills", "newapi", "login", "image-gen", "busy-retry", "telegram-status"]),
+      : ["skills", "newapi", "login", "busy-retry", "telegram-status"]),
   ]) {
     assert(
       commands.some((c) => c.name === name),
       `Missing ${name}; registered: ${commands.map((c) => c.name)}`,
+    );
+  }
+  if (!packages) {
+    assert(
+      !commands.some((command) => command.name === "image-gen"),
+      "Removed image generation command is still registered",
     );
   }
   async function wait(label: string, test: () => boolean) {
@@ -407,9 +404,6 @@ async function run() {
     assert(fs.existsSync(path.join(agent, "auth.json")), notices.join(" "));
     assert(!notices.join(" ").includes("fixture-key"));
     await wait("New API ready", () => notices.some((s) => s.includes("Logged in")));
-    const image = await turn("generate_image", { prompt: "A blue square" });
-    assert(JSON.stringify(image.result).includes(".png"));
-    assert.equal(fs.readdirSync(path.join(cwd, ".pi/yoki/artifacts/images")).length, 1);
     const question = turn("ask_user_question", {
       questions: [
         {
@@ -431,7 +425,7 @@ async function run() {
       values: { q0: "opt:0:0" },
     });
     assert(JSON.stringify((await question).result).includes("Blue"));
-    console.log("Native NewAPI login, image output and questionnaire: OK");
+    console.log("Native NewAPI login and questionnaire: OK");
   }
   await wait("plan view", () => !!opened("access-mode"));
   const mode = opened("access-mode");

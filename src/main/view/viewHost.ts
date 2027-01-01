@@ -52,6 +52,7 @@ import {
   VIEW_PROTOCOL_VERSION,
 } from "../../shared/view";
 import { showSystemToast } from "../notification/toastService";
+import { publishSessionActivity } from "../session/sessionActivity";
 import { getSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
 import {
@@ -96,6 +97,8 @@ interface OpenView {
   root: ViewNode;
   actions: ViewAction[];
   placementHint?: ViewPlacementHint;
+  /** A legacy mode action also requires a fresh explicit extension acknowledgement. */
+  modePending?: boolean;
   /** panel/sidebar/settings：Host 分配的稳定槽位 id。 */
   panelId?: string;
   /** Catalog 稳定 key（docs/design/16）；legacy 为 undefined。 */
@@ -242,6 +245,48 @@ export function getViewModeState(viewId: string): {
     detail: mode.detail,
     modeId: mode.id,
   };
+}
+
+/** Private host check of live registrations; labels and package names never grant access. */
+export function areSessionAccessModesConfirmed(
+  sessionId: string,
+  catalogKeys: readonly string[],
+): boolean {
+  const modes = [...views.values()].filter((view) => {
+    const conn = connections.get(view.connectionId);
+    return (
+      view.placement === "access-mode" &&
+      view.sessionId === sessionId &&
+      conn?.authenticated &&
+      conn.role !== "worker" &&
+      conn.sessionId === sessionId
+    );
+  });
+  const active = modes.filter((view) => view.placementHint?.mode?.active === true);
+  if (modes.some((view) => view.modePending)) return false;
+  if (active.length > 1) return false;
+  if (active.length === 1) return true;
+  if (modes.some((view) => typeof view.placementHint?.mode?.active !== "boolean")) return false;
+  return catalogKeys.every((key) =>
+    modes.some(
+      (view) =>
+        view.contributionKey === key && typeof view.placementHint?.mode?.active === "boolean",
+    ),
+  );
+}
+
+function invalidateModeSharing(view: OpenView): void {
+  if (view.placement === "access-mode" && view.sessionId)
+    publishSessionActivity({ sessionId: view.sessionId, kind: "access" });
+}
+
+function updatePlacementHint(view: OpenView, raw: unknown): void {
+  const hint = sanitizePlacementHint(raw);
+  const confirmed = view.modePending && typeof hint?.mode?.active === "boolean";
+  if (confirmed || JSON.stringify(view.placementHint?.mode) !== JSON.stringify(hint?.mode))
+    invalidateModeSharing(view);
+  if (confirmed) view.modePending = false;
+  view.placementHint = hint;
 }
 
 function push(message: ExtensionViewPush): void {
@@ -403,6 +448,7 @@ function destroyView(
   clearViewTimeout(view);
   removeInteractionView(view.id, result);
   views.delete(view.id);
+  invalidateModeSharing(view);
   clearContribution(view);
   const conn = connections.get(view.connectionId);
   if (conn) {
@@ -636,6 +682,7 @@ async function handleOpen(conn: ViewConnection, id: string, payload: unknown): P
   }
 
   views.set(id, view);
+  invalidateModeSharing(view);
   if (placement === "widget") conn.widgetViewId = id;
   if (placement === "access-mode") conn.accessModeViewId = id;
   if (placement === "header") {
@@ -703,7 +750,7 @@ function handleUpdate(conn: ViewConnection, id: string, payload: unknown): void 
     message.actions = view.actions;
   }
   if (update.placementHint !== undefined) {
-    view.placementHint = sanitizePlacementHint(update.placementHint);
+    updatePlacementHint(view, update.placementHint);
     message.placementHint = view.placementHint;
   }
   if (view.contributionKey) {
@@ -764,7 +811,7 @@ function handlePatch(conn: ViewConnection, id: string, payload: unknown): void {
     message.actions = view.actions;
   }
   if (patch.placementHint !== undefined) {
-    view.placementHint = sanitizePlacementHint(patch.placementHint);
+    updatePlacementHint(view, patch.placementHint);
     message.placementHint = view.placementHint;
   }
   if (view.contributionKey) {
@@ -1161,6 +1208,10 @@ export function sendViewEvent(viewId: string, event: ViewEvent): void {
 }
 
 function deliverViewEvent(view: OpenView, conn: ViewConnection, event: ViewEvent): boolean {
+  if (event.type === "action" && view.placement === "access-mode") {
+    view.modePending = true;
+    invalidateModeSharing(view);
+  }
   const sent = sendEnvelope(conn, { id: view.id, type: "event", payload: event });
   if (event.type === "dismiss") destroyView(view, "user", true);
   return sent;

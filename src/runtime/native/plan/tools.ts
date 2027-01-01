@@ -7,13 +7,13 @@
 export const PLAN_MODE_DISABLED_TOOLS = new Set<string>([
   "edit",
   "write",
-  "generate_image",
   "Agent",
   "SubagentWorkflow",
   "steer_subagent",
   "telegram_message",
   "telegram_attach",
   "bash_job_stop",
+  "computer_act",
 ]);
 
 /** Preferred tools forced on when entering plan mode. */

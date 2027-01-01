@@ -7,6 +7,7 @@ import { chromeMessages } from "./chrome";
 import { commandPaletteMessages } from "./commandPalette";
 import { commitDialogMessages } from "./commitDialog";
 import { commonMessages } from "./common";
+import { computerMessages } from "./computer";
 import { contextMessages } from "./context";
 import { extensionMessages } from "./extensions";
 import { historySearchMessages } from "./historySearch";
@@ -26,9 +27,11 @@ import { sessionMessages } from "./session";
 import { settingsMessages } from "./settings";
 import { sidenavMessages } from "./sidenav";
 import { uiMessages } from "./ui";
+import { voiceMessages } from "./voice";
 import { windowMessages } from "./window";
 
 const ALL_DEFS: MessageDefs = {
+  ...computerMessages,
   ...nativeMessages,
   ...nativeQuestionsMessages,
   ...nativeWebMessages,
@@ -57,6 +60,7 @@ const ALL_DEFS: MessageDefs = {
   ...commandPaletteMessages,
   ...scheduledMessages,
   ...windowMessages,
+  ...voiceMessages,
 };
 
 function catalogFor(locale: LocaleId): Record<string, string> {

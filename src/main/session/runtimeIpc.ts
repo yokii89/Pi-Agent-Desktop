@@ -2,6 +2,7 @@ import { ipcMain } from "electron";
 import type { SessionRuntimeSnapshot } from "../../shared/contribution";
 import { RUNTIME_IPC, type RuntimeViewingRequest } from "../../shared/contribution";
 import type { IpcResult } from "../../shared/ipc";
+import { noteComputerViewing } from "../computer/computerLifecycle";
 import { envelope } from "../ipc/envelope";
 import { getMainWindow } from "../window/createMainWindow";
 import { noteViewingSession } from "./idleReclaim";
@@ -18,8 +19,18 @@ export function registerRuntimeIpc(): void {
   // 渲染层 active 会话上报（docs/design/138）：空闲回收据此豁免「用户正在看」的会话
   ipcMain.handle(RUNTIME_IPC.noteViewing, (event, req?: RuntimeViewingRequest) =>
     envelope(() => {
-      if (event.sender !== getMainWindow()?.webContents) return null;
+      if (
+        event.sender !== getMainWindow()?.webContents ||
+        event.senderFrame !== event.sender.mainFrame
+      )
+        return null;
       noteViewingSession(req);
+      if (
+        req &&
+        typeof req.sessionPage === "boolean" &&
+        (req.sessionId === null || typeof req.sessionId === "string")
+      )
+        noteComputerViewing(req.sessionPage ? req.sessionId : null);
       return null;
     }),
   );

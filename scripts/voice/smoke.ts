@@ -1,0 +1,365 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { app, BrowserWindow, ipcMain, utilityProcess } from "electron";
+import type { VoiceAudio, VoiceModelId, VoiceSettings } from "../../src/shared/voice";
+
+const root = process.env.PIDESK_VOICE_ROOT;
+const report = process.env.PIDESK_VOICE_REPORT;
+if (!root || !report) throw new Error("Missing speech harness bindings");
+const load = (name: string) => require(path.join(root, "dist", name));
+const { getVoiceHost, disposeVoiceHost }: typeof import("../../src/main/voice/voiceHost") =
+  load("main/voice/voiceHost.js");
+const { installVoicePermissions }: typeof import("../../src/main/voice/voicePermissions") = load(
+  "main/voice/voicePermissions.js",
+);
+const { registerVoiceIpc }: typeof import("../../src/main/voice/voiceIpc") =
+  load("main/voice/voiceIpc.js");
+const { validateVoiceAudio }: typeof import("../../src/main/voice/audio") =
+  load("main/voice/audio.js");
+const { VoiceModelStore }: typeof import("../../src/main/voice/modelStore") = load(
+  "main/voice/modelStore.js",
+);
+const { VoiceService }: typeof import("../../src/main/voice/voiceService") = load(
+  "main/voice/voiceService.js",
+);
+const { getSettings, updateSettings }: typeof import("../../src/main/settings/settings") = load(
+  "main/settings/settings.js",
+);
+const { transcribeLocalWhisper }: typeof import("../../src/main/voice/localWhisper") = load(
+  "main/voice/localWhisper.js",
+);
+const { DesktopVoiceController }: typeof import("../../src/main/voice/desktopVoice") = load(
+  "main/voice/desktopVoice.js",
+);
+const { VOICE_IPC }: typeof import("../../src/shared/voice") = load("shared/voice.js");
+
+app.commandLine.appendSwitch("use-fake-device-for-media-stream");
+app.on("window-all-closed", () => {});
+const timeout = setTimeout(() => app.exit(1), 280_000);
+void app
+  .whenReady()
+  .then(async () => {
+    const results: string[] = [];
+    const probe = utilityProcess.fork(path.join(__dirname, "nativeProbe.js"), [root], {
+      stdio: "ignore",
+      serviceName: "Speech binary verification",
+    });
+    await new Promise<void>((resolve, reject) => {
+      let loaded = false;
+      const timer = setTimeout(() => {
+        probe.kill();
+        reject(new Error("Native addon probe timed out"));
+      }, 15_000);
+      probe.on("message", (value: unknown) => {
+        loaded = !!value && typeof value === "object" && "ok" in value && value.ok === true;
+        if (loaded) probe.postMessage({ done: true });
+      });
+      probe.once("exit", (code) => {
+        clearTimeout(timer);
+        if (loaded && code === 0) resolve();
+        else reject(new Error("Native addon or DLL load failed"));
+      });
+    });
+    const notices = JSON.parse(
+      await readFile(path.join(root, "assets/voice/SOURCES.json"), "utf8"),
+    ) as { file: string; sha256: string }[];
+    for (const notice of notices) {
+      assert.equal(
+        createHash("sha256")
+          .update(await readFile(path.join(root, "assets/voice", notice.file)))
+          .digest("hex"),
+        notice.sha256,
+      );
+    }
+    results.push(
+      "Native N-API/ONNX Runtime DLL load in utility process and preserved license assets: PASS",
+    );
+    let uploads = 0;
+    const server = createServer(async (request, response) => {
+      try {
+        assert.equal(request.url, "/v1/audio/transcriptions");
+        assert.equal(request.headers.authorization, undefined);
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const form = await new Request("http://127.0.0.1/", {
+          method: "POST",
+          headers: { "Content-Type": request.headers["content-type"] ?? "" },
+          body: Buffer.concat(chunks),
+        }).formData();
+        const file = form.get("file");
+        assert.ok(file instanceof File);
+        assert.equal(file.name, "clip.wav");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        assert.equal(validateVoiceAudio({ mimeType: "audio/wav", bytes }), "clip.wav");
+        assert.equal(Buffer.from(bytes).readUInt32LE(24), 16000);
+        assert.equal(form.get("model"), "whisper-1");
+        uploads++;
+        setTimeout(() => {
+          response.setHeader("Content-Type", "application/json");
+          response.end(JSON.stringify({ text: "本机转写 hello" }));
+        }, 180);
+      } catch (error) {
+        console.error(error);
+        response.writeHead(500).end();
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    updateSettings({
+      locale: "en-US",
+      voice: {
+        ...getSettings().voice,
+        provider: "whisper-local",
+        endpoint: `http://127.0.0.1:${address.port}/v1/audio/transcriptions`,
+      },
+    });
+    const win = new BrowserWindow({
+      show: true,
+      width: 960,
+      height: 1100,
+      webPreferences: {
+        preload: path.join(root, "dist/preload/index.js"),
+        contextIsolation: true,
+        sandbox: false,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    win.webContents.on("console-message", (event) => console.log(`renderer: ${event.message}`));
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    let desktopValid = true;
+    const desktopPrompts: { sessionId: string; text: string }[] = [];
+    const desktop = new DesktopVoiceController({
+      service: getVoiceHost().service,
+      owner: () => win.webContents.id,
+      binding: () => ({
+        sessionId: "original-desktop",
+        token: win,
+        taskId: "synthetic-task",
+        target: { pid: process.pid, hwnd: "1", created: "1" },
+        generation: "1",
+        title: "Isolated speech fixture",
+        interrupted: false,
+      }),
+      valid: async () => desktopValid,
+      submit: async (binding, text) => {
+        desktopPrompts.push({ sessionId: binding.sessionId, text });
+        return "started";
+      },
+      pause: () => {},
+      retain: () => () => {},
+      changed: (snapshot) => win.webContents.send(VOICE_IPC.desktopChanged, snapshot),
+    });
+    desktop.availability("Control+Shift+Space", "ready");
+    registerVoiceIpc(
+      () => win,
+      () => desktop,
+    );
+    installVoicePermissions(win);
+    ipcMain.handle("pidesk:settings:get", () => ({ ok: true, data: getSettings() }));
+    ipcMain.handle("pidesk:settings:set", (_event, patch) => ({
+      ok: true,
+      data: updateSettings(patch),
+    }));
+    ipcMain.handle("pidesk:theme:getSystemAccentColor", () => ({ ok: true, data: null }));
+    try {
+      const renderer = async (method: string) => {
+        const result = await win.webContents.executeJavaScript(
+          `VoiceProbe.${method}().then(() => ({ok:true}), error => ({ok:false, message:String(error), stack:error?.stack}))`,
+        );
+        assert.equal(result.ok, true, JSON.stringify(result));
+      };
+      await win.loadFile(path.join(__dirname, "renderer.html"));
+      win.show();
+      assert.equal(win.isVisible(), true);
+      console.log("Checking microphone permission and WAV conversion");
+      assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
+      await renderer("capture");
+      assert.equal(uploads, 1);
+      assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
+      console.log("Checking composer recording and cancellation");
+      await renderer("composer");
+      results.push(
+        "Synthetic microphone: actual Opus WebM -> mono PCM16 WAV 16 kHz; production preload/IPC/permission gate; multipart local STT; draft ownership; cancellation/Escape: PASS",
+      );
+      await renderer("settings");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await writeFile(
+        path.join(report, "settings.png"),
+        (await win.webContents.capturePage()).toPNG(),
+      );
+      console.log("Checking bound desktop voice capture using synthetic gesture edges");
+      await renderer("desktopStart");
+      desktop.press(1);
+      await renderer("desktopRecording");
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      desktop.released(1);
+      await renderer("desktopIdle");
+      assert.deepEqual(desktopPrompts, [{ sessionId: "original-desktop", text: "本机转写 hello" }]);
+      desktopValid = false;
+      desktop.press(2);
+      await renderer("desktopRecording");
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      desktop.released(2);
+      await renderer("desktopIdle");
+      assert.equal(desktopPrompts.length, 1);
+      assert.deepEqual(await win.webContents.executeJavaScript("VoiceProbe.desktopDrafts"), [
+        { sessionId: "original-desktop", text: "本机转写 hello" },
+      ]);
+      desktop.press(3);
+      desktop.released(3);
+      await renderer("desktopIdle");
+      assert.equal(desktopPrompts.length, 1);
+      desktop.press(4);
+      await renderer("desktopRecording");
+      desktop.disconnect();
+      await renderer("desktopIdle");
+      assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
+      await renderer("desktopStop");
+      results.push(
+        "Bound desktop voice: synthetic edges -> real microphone/Opus/WAV -> production desktop IPC/local STT -> exactly one original-session submission; revoked binding -> original draft; early release and disconnect cancel: PASS (physical keys and model execution are separate checks)",
+      );
+      const fixtures = process.env.PIDESK_VOICE_MODELS;
+      if (fixtures) {
+        const models = new VoiceModelStore({
+          root: path.join(fixtures, "models"),
+          changed: () => {},
+          fetch: async () => {
+            throw new Error("Inference must remain offline");
+          },
+        });
+        const runtime = getVoiceHost().runtime;
+        const english: VoiceAudio = {
+          mimeType: "audio/wav",
+          bytes: await readFile(path.join(fixtures, "english.wav")),
+        };
+        const chinese: VoiceAudio = {
+          mimeType: "audio/wav",
+          bytes: await readFile(path.join(fixtures, "chinese.wav")),
+        };
+        const ids: VoiceModelId[] = [
+          "whisper:small",
+          "whisper:turbo",
+          "parakeet:v3",
+          "canary:180m-flash",
+        ];
+        for (const id of ids) {
+          if (models.snapshot().models.find((m) => m.id === id)?.state !== "ready") continue;
+          for (const language of id.startsWith("whisper:")
+            ? (["en", "zh"] as const)
+            : (["en"] as const)) {
+            const settings: VoiceSettings = {
+              ...getSettings().voice,
+              provider: "local",
+              localModel: id,
+              language,
+            };
+            const service = new VoiceService({ settings: () => settings, models, runtime });
+            const { id: capture } = service.begin(win.webContents.id);
+            const started = Date.now();
+            const text = await service.transcribe(
+              win.webContents.id,
+              capture,
+              language === "zh" ? chinese : english,
+            );
+            assert.match(
+              text,
+              language === "zh" ? /语音|語音|测试|測試/ : /hello|local|recognition/i,
+            );
+            const result = `${id} ${language}: ${Date.now() - started} ms, ${text}`;
+            results.push(result);
+            console.log(result);
+            await service.dispose();
+          }
+        }
+        const directory = await models.ensure("whisper:small", new AbortController().signal);
+        const controller = new AbortController();
+        const cancelled = runtime.transcribe(
+          "whisper:small",
+          "en",
+          directory,
+          english,
+          controller.signal,
+        );
+        const rejected = assert.rejects(cancelled, /VOICE_CANCELLED/);
+        setTimeout(() => controller.abort(), 100);
+        await rejected;
+        await runtime.reset();
+        const local = createServer(async (request, response) => {
+          try {
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            const form = await new Request("http://127.0.0.1/", {
+              method: "POST",
+              headers: { "Content-Type": request.headers["content-type"] ?? "" },
+              body: Buffer.concat(chunks),
+            }).formData();
+            const file = form.get("file");
+            assert.ok(file instanceof File);
+            const text = await runtime.transcribe(
+              "whisper:small",
+              "zh",
+              directory,
+              { mimeType: "audio/wav", bytes: new Uint8Array(await file.arrayBuffer()) },
+              new AbortController().signal,
+            );
+            response.setHeader("Content-Type", "application/json");
+            response.end(JSON.stringify({ text }));
+          } catch {
+            response.writeHead(500).end();
+          }
+        });
+        local.listen(0, "127.0.0.1");
+        await once(local, "listening");
+        try {
+          const bound = local.address();
+          assert.ok(bound && typeof bound !== "string");
+          const text = await transcribeLocalWhisper(
+            {
+              ...getSettings().voice,
+              endpoint: `http://127.0.0.1:${bound.port}/v1/audio/transcriptions`,
+              language: "zh",
+            },
+            chinese,
+            new AbortController().signal,
+          );
+          assert.match(text, /语音|語音|测试|測試/);
+          results.push(
+            "Local Whisper-compatible HTTP endpoint backed by real offline inference, cancellation and process recovery: PASS",
+          );
+        } finally {
+          local.closeAllConnections();
+          local.close();
+          await runtime.reset();
+        }
+      }
+      if (root.endsWith("app.asar")) {
+        const native = path.join(`${root}.unpacked`, "node_modules/sherpa-onnx-win-x64");
+        assert.ok((await readdir(native)).some((name) => name.endsWith(".node")));
+        assert.ok((await readdir(native)).some((name) => name.endsWith(".dll")));
+        assert.equal(existsSync(path.join(root, "scripts/voice")), false);
+        results.push(
+          "Packaged Windows EXE/asar: native addon and DLLs unpacked; developer harness excluded: PASS",
+        );
+      }
+      await writeFile(path.join(report, "result.txt"), `${results.join("\n")}\n`, "utf8");
+    } finally {
+      await disposeVoiceHost();
+      win.destroy();
+      server.closeAllConnections();
+      server.close();
+      clearTimeout(timeout);
+    }
+    app.exit(0);
+  })
+  .catch((error: unknown) => {
+    console.error(error);
+    app.exit(1);
+  });

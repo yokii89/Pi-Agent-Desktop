@@ -11,6 +11,7 @@ files:
   - packages/view-sdk/package.json
   - packages/view-sdk/dist/*.js
   - assets/native-tools/**/*
+  - assets/voice/**/*
   # electron-builder 使用经典 build/icon.ico 嵌入安装 EXE；运行时可选变体由 build/app-icons 提供。
   - build/icon.ico
   - build/icon.png
@@ -27,6 +28,7 @@ files:
   - "!**/node_modules/@earendil-works/pi-tui/native/win32/prebuilds/win32-arm64/**"
   - "!**/node_modules/node-pty/prebuilds/{darwin-*,win32-arm64}/**"
   - "!**/node_modules/node-pty/{build,deps,third_party,src,scripts}/**"
+  - "!**/node_modules/sherpa-onnx-{darwin-*,linux-*,win-ia32,win-arm64}/**"
 # 运行时 Windows 任务栏与系统通知图标需要真实磁盘路径：解包内置变体 ICO / PNG；其余应用资源仍留在 asar。
 # node-pty 的 prebuilds 含 PE 文件：Windows 无法从 asar 加载原生模块、也无法拉起归档内 agent 进程，必须解包。
 # Electron 会把归档内已解包路径的 dlopen / 子进程启动透明重定向到 app.asar.unpacked；
@@ -35,7 +37,16 @@ asarUnpack:
   - "build/app-icons/*.ico"
   - "build/app-icons/*.png"
   - "**/node_modules/node-pty/prebuilds/**"
+  - "**/node_modules/sherpa-onnx-win-x64/*.node"
+  - "**/node_modules/sherpa-onnx-win-x64/*.dll"
   - "**/node_modules/@earendil-works/pi-tui/native/win32/prebuilds/win32-x64/*.node"
+# The helper starts only for explicitly authorized local Computer Use.
+# Never copy the fixture, Cargo workspace, source tree or developer toolchain.
+extraResources:
+  - from: native/computer-windows/target/release/pidesk-computer.exe
+    to: computer/pidesk-computer.exe
+  - from: native/computer-windows/target/distribution/THIRD-PARTY-NOTICES.txt
+    to: computer/THIRD-PARTY-NOTICES.txt
 # node-pty 1.1.0 自带的 prebuilds 是 N-API（跨 Node / Electron ABI 通用，打包前由 scripts/package.mjs 预检在位），
 # 不需要 electron-builder 再按 Electron ABI 重编 node-gyp——那一步在 pnpm 布局下既慢又容易失败。
 npmRebuild: false

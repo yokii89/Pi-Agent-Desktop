@@ -164,6 +164,8 @@ import type { WindowCloseDecision, WindowCloseRequest } from "../shared/windowCl
 
 /** 渲染层可用的预加载白名单 API（与 src/preload/index.ts 保持同步）。 */
 export interface PideskGlobalApi {
+  voice: import("../shared/voice").VoiceApi;
+  computer: import("../shared/computer/tasks").ComputerApi;
   remote: import("../shared/remoteDesktop").RemoteApi;
   window: {
     minimize(): Promise<IpcResult<null>>;
@@ -317,6 +319,7 @@ export interface PideskGlobalApi {
     /** 导出会话记录为 HTML 文件（pi 原生导出；系统保存对话框；取消返回 null）。 */
     exportHtml(req: SessionExportRequest): Promise<IpcResult<{ path: string } | null>>;
     getCommands(sessionId: SessionId): Promise<IpcResult<PiSlashCommand[]>>;
+    getStaticCommands(cwd: string | null): Promise<IpcResult<PiSlashCommand[]>>;
     setThinkingLevel(req: SessionSetThinkingLevelRequest): Promise<IpcResult<null>>;
     getModelState(sessionId: SessionId): Promise<IpcResult<PiModelState>>;
     setModel(req: SessionSetModelRequest): Promise<IpcResult<PiModelOption>>;

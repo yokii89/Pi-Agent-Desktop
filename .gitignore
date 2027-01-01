@@ -11,6 +11,7 @@ release/
 .workbuddy/
 .cross-*.json
 packages/view-sdk/dist/
+native/computer-windows/target/
 .zcode/
 
 # Mobile local environment

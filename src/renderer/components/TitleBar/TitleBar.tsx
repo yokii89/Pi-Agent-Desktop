@@ -4,6 +4,7 @@ import { windowService } from "../../services/windowService";
 import { useExtensionViewStore } from "../../stores/extensionViewStore";
 import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
+import { ComputerControl } from "../ComputerUse/ComputerControl";
 import { HeaderMount } from "../ExtensionView/HeaderMount";
 import { SessionHeader } from "../SessionArea/SessionHeader";
 import { IconButton } from "../ui/IconButton";
@@ -60,6 +61,7 @@ function TitleBarCenter() {
     <div className={className} onDoubleClick={toggleMaximizeSelf}>
       {showSessionMeta && <SessionHeader />}
       {headerCenter ? <HeaderMount entry={headerCenter} /> : null}
+      {page === "session" && <ComputerControl />}
     </div>
   );
 }
