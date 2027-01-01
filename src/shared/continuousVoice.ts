@@ -7,6 +7,7 @@ export const CONTINUOUS_VOICE_LIMITS = {
   inFlightBatches: 2,
   captureTimeoutMs: 5_000,
   sentenceMs: 25_000,
+  sentenceWarningMs: 5_000,
   waitingSegments: 2,
   inboxItems: 16,
   minSpeechSeconds: 0.25,
@@ -20,6 +21,7 @@ export interface ContinuousVoiceItem {
   text: string;
   destination: "waiting" | "sending" | "sent" | "feedback" | "draft" | "saved";
   error?: string;
+  canSend?: boolean;
   canInterrupt?: boolean;
 }
 /** Local main-frame state only. Never forwarded as session events or remote notifications. */
@@ -32,6 +34,7 @@ export interface ContinuousVoiceSnapshot {
     context: ContinuousVoiceContext;
     transcribing: boolean;
     pending: number;
+    longPhrase?: boolean;
   };
   ended?: { sessionId: string; reason: string };
   items: ContinuousVoiceItem[];
@@ -41,13 +44,23 @@ export interface ContinuousVoiceBatch {
   sequence: number;
   samples: Float32Array;
 }
-export type ContinuousVoiceAction = "save" | "acknowledge" | "discard" | "interrupt";
+export type ContinuousVoiceAction =
+  | "save"
+  | "acknowledge"
+  | "discard"
+  | "interrupt"
+  | "send"
+  | "edit";
 export interface ContinuousVoiceApi {
   snapshot(): Promise<IpcResult<ContinuousVoiceSnapshot>>;
   start(sessionId: string): Promise<IpcResult<ContinuousVoiceSnapshot>>;
   stop(id: string, error?: "VOICE_MICROPHONE" | "VOICE_BACKPRESSURE"): Promise<IpcResult<void>>;
   batch(request: ContinuousVoiceBatch): Promise<IpcResult<void>>;
-  action(request: { id: string; action: ContinuousVoiceAction }): Promise<IpcResult<void>>;
+  action(request: {
+    id: string;
+    action: ContinuousVoiceAction;
+    text?: string;
+  }): Promise<IpcResult<void>>;
   onChanged(listener: (snapshot: ContinuousVoiceSnapshot) => void): () => void;
 }
 export const CONTINUOUS_VOICE_IPC = {

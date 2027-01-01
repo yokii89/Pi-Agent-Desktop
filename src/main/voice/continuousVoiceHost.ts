@@ -127,21 +127,18 @@ export function getContinuousVoiceHost() {
   powerMonitor.on("suspend", stop);
   powerMonitor.on("lock-screen", stop);
   const unactivity = subscribeSessionActivity((event) => {
-    if (controller.snapshot().listening?.sessionId !== event.sessionId) return;
+    if (!controller.tracks(event.sessionId)) return;
     if (["access", "reload", "exit", "model"].includes(event.kind))
-      controller.stop("VOICE_IDENTITY");
+      controller.invalidate(event.sessionId);
     else controller.reconcile();
   });
   const unvoice = subscribeVoiceSettings(() => controller.stop("VOICE_SETTINGS"));
   const unnative = subscribeNativeFeatureSettings(() => controller.stop("VOICE_IDENTITY"));
   const unlife = registerContinuousVoiceLifecycle({
-    viewing: (id) => {
-      const active = controller.snapshot().listening;
-      if (active && active.sessionId !== id) controller.stop("VOICE_IDENTITY");
-    },
+    viewing: (id) => controller.viewing(id),
     holds: (id) => controller.snapshot().listening?.sessionId === id,
     contextChanged: (id) => {
-      if (controller.snapshot().listening?.sessionId === id) controller.reconcile();
+      if (controller.tracks(id)) controller.reconcile();
     },
     dispose: () => dispose(),
   });

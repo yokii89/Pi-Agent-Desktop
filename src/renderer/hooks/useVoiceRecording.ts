@@ -11,13 +11,16 @@ interface Recording {
   deliver: (text: string) => void;
   capture: VoiceCapture;
   controller: AbortController;
+  finishing: boolean;
   timer?: ReturnType<typeof setTimeout>;
+  warning?: ReturnType<typeof setTimeout>;
 }
 
-export function useVoiceRecording(onTranscript: (text: string) => void) {
+export function useVoiceRecording(onTranscript: (text: string) => void, onSetup?: () => void) {
   const t = useT();
   const { showToast } = useUiStore();
   const [phase, setPhase] = useState<"idle" | "preparing" | "recording" | "transcribing">("idle");
+  const [endingSoon, setEndingSoon] = useState(false);
   const [stream, setStream] = useState<MediaStream>();
   const active = useRef<Recording | undefined>(undefined);
   const mounted = useRef(true);
@@ -28,9 +31,11 @@ export function useVoiceRecording(onTranscript: (text: string) => void) {
     recording?.controller.abort();
     recording?.capture.cancel();
     clearTimeout(recording?.timer);
+    clearTimeout(recording?.warning);
     if (recording?.id) void voiceService.cancel(recording.id).catch(() => {});
     if (mounted.current) {
       setStream(undefined);
+      setEndingSoon(false);
       setPhase("idle");
     }
   }, []);
@@ -59,16 +64,58 @@ export function useVoiceRecording(onTranscript: (text: string) => void) {
     };
   }, [cancel]);
 
+  const finish = async (recording: Recording, automatic = false) => {
+    if (!recording.id || recording.finishing || active.current !== recording) return;
+    recording.finishing = true;
+    clearTimeout(recording.timer);
+    clearTimeout(recording.warning);
+    setStream(undefined);
+    setEndingSoon(false);
+    setPhase("transcribing");
+    if (automatic) showToast(t("voice.capture.limitReached"));
+    recording.timer = setTimeout(() => {
+      if (active.current !== recording) return;
+      showToast(t("voice.error.VOICE_TIMEOUT"));
+      cancel();
+    }, VOICE_LIMITS.encodingMs);
+    try {
+      const audio = await voiceWav(await recording.capture.stop(), recording.controller.signal);
+      clearTimeout(recording.timer);
+      const text = cleanVoiceTranscript(await voiceService.transcribe(recording.id, audio));
+      if (active.current === recording && !recording.controller.signal.aborted) {
+        if (text) recording.deliver(text);
+        else showToast(t("voice.empty"));
+      }
+    } catch (error) {
+      if (active.current === recording && !recording.controller.signal.aborted)
+        showToast(voiceErrorText(t, error));
+    } finally {
+      if (active.current === recording) cancel();
+    }
+  };
+
   const start = async () => {
     if (active.current) return;
     const recording: Recording = {
       deliver: onTranscript,
-      capture: new VoiceCapture(),
+      capture: new VoiceCapture(
+        () => {
+          if (active.current !== recording) return;
+          showToast(t("voice.error.VOICE_MICROPHONE"));
+          cancel();
+        },
+        () => void finish(recording, true),
+      ),
       controller: new AbortController(),
+      finishing: false,
     };
     active.current = recording;
     setPhase("preparing");
-    recording.timer = setTimeout(cancel, VOICE_LIMITS.recordingMs);
+    recording.timer = setTimeout(() => {
+      if (active.current !== recording) return;
+      showToast(t("voice.error.VOICE_TIMEOUT"));
+      cancel();
+    }, VOICE_LIMITS.preparationMs);
     try {
       const { id } = await voiceService.begin();
       recording.id = id;
@@ -82,34 +129,24 @@ export function useVoiceRecording(onTranscript: (text: string) => void) {
       } catch {
         throw new Error("VOICE_MICROPHONE");
       }
-      if (active.current === recording) setPhase("recording");
+      if (active.current === recording) {
+        clearTimeout(recording.timer);
+        setPhase("recording");
+        recording.warning = setTimeout(() => {
+          if (active.current === recording && !recording.finishing) setEndingSoon(true);
+        }, VOICE_LIMITS.recordingMs - VOICE_LIMITS.recordingWarningMs);
+      }
     } catch (error) {
       if (!recording.controller.signal.aborted && active.current === recording) {
-        showToast(voiceErrorText(t, error));
         cancel();
+        if (error instanceof Error && error.message === "VOICE_MODEL_MISSING" && onSetup) onSetup();
+        else showToast(voiceErrorText(t, error));
       }
     }
   };
-
   const stop = async () => {
     const recording = active.current;
-    if (!recording?.id || phase !== "recording") return;
-    clearTimeout(recording.timer);
-    setStream(undefined);
-    setPhase("transcribing");
-    try {
-      const audio = await voiceWav(await recording.capture.stop(), recording.controller.signal);
-      const text = cleanVoiceTranscript(await voiceService.transcribe(recording.id, audio));
-      if (active.current === recording && !recording.controller.signal.aborted) {
-        if (text) recording.deliver(text);
-        else showToast(t("voice.empty"));
-      }
-    } catch (error) {
-      if (active.current === recording && !recording.controller.signal.aborted)
-        showToast(voiceErrorText(t, error));
-    } finally {
-      if (active.current === recording) cancel();
-    }
+    if (recording && phase === "recording") await finish(recording);
   };
-  return { phase, stream, start, stop, cancel };
+  return { phase, stream, endingSoon, start, stop, cancel };
 }

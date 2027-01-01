@@ -179,3 +179,73 @@ it("leaving the session or changing its access mode stops local input without gr
   expect(f.prompt).not.toHaveBeenCalled();
   expect(f.feedback).not.toHaveBeenCalled();
 });
+it("activity after microphone closure updates the send action without automatically submitting", async () => {
+  const host = getContinuousVoiceHost();
+  f.state = "running";
+  await host.controller.start(17, "session");
+  await host.controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
+  await tick();
+  host.controller.stop();
+  expect(host.controller.snapshot().items[0].canInterrupt).toBe(true);
+  f.state = "idle";
+  f.activity?.({ kind: "settled", sessionId: "session", token: f.token as object });
+  const snapshot = f.win.webContents.send.mock.lastCall?.[1];
+  expect(snapshot.items[0]).toMatchObject({ canSend: true, canInterrupt: false });
+  expect(f.prompt).not.toHaveBeenCalled();
+  await host.controller.action(snapshot.items[0].id, "send", "edited local words");
+  expect(f.prompt).toHaveBeenCalledExactlyOnceWith("session", "edited local words", {
+    source: "local",
+    requireIdle: true,
+    timeoutMs: 10000,
+  });
+  expect(f.broker.stop).not.toHaveBeenCalled();
+});
+it("a retained item's session cannot stop listening in another session when its permissions change", async () => {
+  const host = getContinuousVoiceHost();
+  f.state = "running";
+  await host.controller.start(17, "session");
+  await host.controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
+  await tick();
+  host.controller.stop();
+  f.watched = "another";
+  await host.controller.start(17, "another");
+  f.activity?.({ kind: "access", sessionId: "session" });
+  expect(host.controller.snapshot().listening?.sessionId).toBe("another");
+  expect(f.prompt).not.toHaveBeenCalled();
+});
+it.each(["hide", "access", "viewing"])(
+  "%s during a stopped-listener abort cannot start a new input",
+  async (reason) => {
+    const host = getContinuousVoiceHost();
+    f.state = "running";
+    await host.controller.start(17, "session");
+    await host.controller.batch(17, { id: "listen", sequence: 1, samples: new Float32Array(2560) });
+    await tick();
+    host.controller.stop();
+    let finish!: () => void;
+    f.abort.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const sending = host.controller.action(
+      host.controller.snapshot().items[0].id,
+      "interrupt",
+      "correction",
+    );
+    if (reason === "hide") f.windowEvents.get("hide")?.();
+    else if (reason === "access") f.activity?.({ kind: "access", sessionId: "session" });
+    else {
+      noteContinuousVoiceViewing(null);
+      noteContinuousVoiceViewing("session");
+    }
+    finish();
+    await sending;
+    expect(f.prompt).not.toHaveBeenCalled();
+    expect(host.controller.snapshot().items[0]).toMatchObject({
+      destination: "waiting",
+      text: "correction",
+    });
+  },
+);

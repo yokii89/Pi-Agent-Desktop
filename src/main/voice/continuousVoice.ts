@@ -39,13 +39,13 @@ interface Listening {
   queue: Sentence[];
   processing: boolean;
   displayedContext: ContinuousVoiceContext;
+  speechSamples: number;
   utterance?: ContinuousVoiceState;
   timer?: ReturnType<typeof setTimeout>;
 }
 interface Item {
   snapshot: ContinuousVoiceItem;
   binding: ContinuousVoiceBinding;
-  listeningId: string;
 }
 interface Dependencies {
   service: Pick<VoiceService, "reserveContinuous" | "releaseContinuous" | "begin" | "transcribe">;
@@ -71,11 +71,15 @@ export class ContinuousVoiceController {
   private revision = 0;
   private ended?: ContinuousVoiceSnapshot["ended"];
   private retiring: Promise<void> = Promise.resolve();
-  private starting = false;
+  private starting?: ContinuousVoiceBinding;
+  private startEpoch = 0;
+  private actionEpoch = 0;
+  private delivery?: ContinuousVoiceBinding;
   constructor(private readonly deps: Dependencies) {}
 
   snapshot(): ContinuousVoiceSnapshot {
     const active = this.active;
+    const sending = this.sending();
     return {
       revision: this.revision,
       ...(active
@@ -87,23 +91,29 @@ export class ContinuousVoiceController {
               context: this.deps.context(active.binding).kind,
               transcribing: active.processing,
               pending: active.queue.length,
+              longPhrase: this.longPhrase(active),
             },
           }
         : {}),
       ...(this.ended ? { ended: { ...this.ended } } : {}),
-      items: this.items.map((item) => ({
-        ...item.snapshot,
-        canInterrupt: item.snapshot.destination === "waiting" && active?.id === item.listeningId,
-      })),
+      items: this.items.map((item) => {
+        const available =
+          item.snapshot.destination === "waiting" && !sending && this.deps.current(item.binding);
+        const idle = available && this.deps.context(item.binding).kind === "idle";
+        return { ...item.snapshot, canSend: !!idle, canInterrupt: !!available && !idle };
+      }),
     };
   }
   async start(owner: number, sessionId: string): Promise<ContinuousVoiceSnapshot> {
     if (this.active || this.starting) throw new Error("VOICE_BUSY");
-    this.starting = true;
+    const binding = this.deps.bind(sessionId);
+    this.starting = binding;
+    const epoch = this.startEpoch;
     let active: Listening | undefined;
     try {
       await this.retiring;
-      const binding = this.deps.bind(sessionId);
+      if (epoch !== this.startEpoch || !this.deps.current(binding))
+        throw new Error("VOICE_CANCELLED");
       const { id } = this.deps.service.reserveContinuous(owner);
       active = {
         id,
@@ -117,6 +127,7 @@ export class ContinuousVoiceController {
         queue: [],
         processing: false,
         displayedContext: this.deps.context(binding).kind,
+        speechSamples: 0,
       };
       this.active = active;
       this.ended = undefined;
@@ -134,7 +145,7 @@ export class ContinuousVoiceController {
       if (active && this.active === active) this.stop("VOICE_VAD");
       throw error;
     } finally {
-      this.starting = false;
+      this.starting = undefined;
     }
   }
   /** Duplicated acknowledged batches never create a second segment. Gaps fail closed. */
@@ -166,7 +177,9 @@ export class ContinuousVoiceController {
       if (!this.live(active)) return;
       if (result.speech && !active.utterance) active.utterance = this.deps.context(active.binding);
       const before = active.phase;
+      const wasLong = this.longPhrase(active);
       active.phase = result.speech ? "speaking" : "listening";
+      active.speechSamples = result.speech ? active.speechSamples + request.samples.length : 0;
       for (const samples of result.segments) {
         if (active.queue.length >= LIMIT.waitingSegments || !this.room()) {
           this.stop("VOICE_BACKPRESSURE");
@@ -184,9 +197,11 @@ export class ContinuousVoiceController {
           context: active.utterance ?? this.deps.context(active.binding),
         });
         active.utterance = undefined;
+        active.speechSamples = 0;
       }
       if (
         before !== active.phase ||
+        wasLong !== this.longPhrase(active) ||
         result.segments.length ||
         active.displayedContext !== this.deps.context(active.binding).kind
       )
@@ -207,6 +222,8 @@ export class ContinuousVoiceController {
     if (this.active?.owner === owner && this.active.id === id) this.stop(reason);
   }
   stop(reason = "stopped"): void {
+    this.startEpoch++;
+    this.actionEpoch++;
     const active = this.active;
     if (!active) return;
     this.active = undefined;
@@ -225,34 +242,88 @@ export class ContinuousVoiceController {
   /** Session/OS lifecycle callers never resume a previous listener, even after switching back. */
   reconcile(reason = "VOICE_IDENTITY"): void {
     const active = this.active;
+    if (this.starting && !this.deps.current(this.starting)) this.startEpoch++;
+    if (this.delivery && !this.deps.current(this.delivery)) this.actionEpoch++;
     if (active && !this.deps.current(active.binding)) this.stop(reason);
-    else if (active) this.emit();
+    else if (active || this.items.length) this.emit();
   }
-  async action(id: string, action: ContinuousVoiceAction): Promise<void> {
+  viewing(sessionId: string | null): void {
+    if (
+      (this.starting && this.starting.sessionId !== sessionId) ||
+      (this.active && this.active.binding.sessionId !== sessionId) ||
+      (this.delivery && this.delivery.sessionId !== sessionId)
+    )
+      this.stop("VOICE_IDENTITY");
+    this.reconcile();
+  }
+  tracks(sessionId: string): boolean {
+    return (
+      this.starting?.sessionId === sessionId ||
+      this.active?.binding.sessionId === sessionId ||
+      this.delivery?.sessionId === sessionId ||
+      this.items.some((item) => item.binding.sessionId === sessionId)
+    );
+  }
+  invalidate(sessionId: string, reason = "VOICE_IDENTITY"): void {
+    if (this.starting?.sessionId === sessionId || this.active?.binding.sessionId === sessionId) {
+      this.stop(reason);
+    } else {
+      if (this.delivery?.sessionId === sessionId) this.actionEpoch++;
+      this.emit();
+    }
+  }
+  async action(id: string, action: ContinuousVoiceAction, text?: string): Promise<void> {
     const item = this.items.find((entry) => entry.snapshot.id === id);
     if (!item) return;
     const value = item.snapshot;
+    if (
+      text !== undefined &&
+      (typeof text !== "string" || text.length > VOICE_LIMITS.textCharacters)
+    )
+      throw new Error("VOICE_RESPONSE");
     if (action === "discard") {
       if (value.destination === "sending") throw new Error("VOICE_BUSY");
       this.items = this.items.filter((entry) => entry !== item);
-    } else if (action === "save" && value.destination === "waiting") {
-      value.destination = "draft";
     } else if (action === "acknowledge" && value.destination === "draft") {
       value.destination = "saved";
-    } else if (action === "interrupt" && value.destination === "waiting") {
-      const active = this.active;
-      if (!active || active.id !== item.listeningId || !this.live(active))
-        throw new Error("VOICE_IDENTITY");
+    } else if (
+      value.destination === "waiting" &&
+      ["edit", "save", "send", "interrupt"].includes(action)
+    ) {
+      const deliver = action === "send" || action === "interrupt";
+      if (deliver) {
+        if (this.sending()) throw new Error("VOICE_BUSY");
+        if (!this.deps.current(item.binding)) throw new Error("VOICE_IDENTITY");
+      }
+      if (action !== "edit" && !(text ?? value.text).trim()) throw new Error("VOICE_RESPONSE");
+      if (text !== undefined) value.text = text;
+      value.error = undefined;
+      if (!deliver) {
+        if (action === "save") value.destination = "draft";
+        this.emit();
+        return;
+      }
+      const idle = this.deps.context(item.binding).kind === "idle";
+      if (action === "send" && !idle) {
+        value.error = "VOICE_SESSION_BUSY";
+        this.emit();
+        return;
+      }
+      const epoch = this.actionEpoch;
+      this.delivery = item.binding;
       value.destination = "sending";
       this.emit();
       try {
-        await this.deps.interrupt(item.binding);
-        if (!this.live(active)) throw new Error("VOICE_IDENTITY");
-        await this.deps.submit(item.binding, value.text);
+        if (!idle) await this.deps.interrupt(item.binding);
+        if (this.actionEpoch !== epoch || !this.deps.current(item.binding))
+          throw new Error("VOICE_IDENTITY");
+        await this.deps.submit(item.binding, value.text.trim());
         value.destination = "sent";
       } catch (error) {
         value.destination = "waiting";
         value.error = this.code(error);
+      } finally {
+        this.delivery = undefined;
       }
     }
     this.emit();
@@ -273,6 +344,9 @@ export class ContinuousVoiceController {
     if (complete < 0) return false;
     this.items.splice(complete, 1);
     return true;
+  }
+  private sending(): boolean {
+    return !!this.delivery || this.items.some((item) => item.snapshot.destination === "sending");
   }
   private async pump(active: Listening): Promise<void> {
     if (active.processing || !active.queue.length || !this.live(active)) return;
@@ -297,7 +371,6 @@ export class ContinuousVoiceController {
         if (!this.room()) throw new Error("VOICE_BACKPRESSURE");
         const item: Item = {
           binding: active.binding,
-          listeningId: active.id,
           snapshot: {
             id: randomUUID(),
             sessionId: active.binding.sessionId,
@@ -314,10 +387,12 @@ export class ContinuousVoiceController {
           sentence.context.inputId === current.inputId;
         const idle = sentence.context.kind === "idle" && current.kind === "idle";
         this.emit();
-        if (!guide && !idle) continue;
+        if (this.sending() || (!guide && !idle)) continue;
+        this.delivery = active.binding;
         item.snapshot.destination = "sending";
         this.emit();
         try {
+          if (!this.live(active)) throw new Error("VOICE_IDENTITY");
           if (guide && current.kind === "guide")
             await this.deps.feedback(active.binding, current, text);
           else await this.deps.submit(active.binding, text);
@@ -325,6 +400,8 @@ export class ContinuousVoiceController {
         } catch (error) {
           item.snapshot.destination = "waiting";
           item.snapshot.error = this.code(error);
+        } finally {
+          this.delivery = undefined;
         }
         this.emit();
       }
@@ -341,6 +418,12 @@ export class ContinuousVoiceController {
       if (this.active === active) this.stop("VOICE_CAPTURE_LOST");
     }, LIMIT.captureTimeoutMs);
     active.timer.unref?.();
+  }
+  private longPhrase(active: Listening): boolean {
+    return (
+      active.speechSamples >=
+      (LIMIT.sampleRate * (LIMIT.sentenceMs - LIMIT.sentenceWarningMs)) / 1000
+    );
   }
   private code(error: unknown): string {
     return error instanceof Error && /^VOICE_[A-Z_]+$/.test(error.message)

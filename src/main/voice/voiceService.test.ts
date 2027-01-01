@@ -166,13 +166,21 @@ describe("voice capture ownership and provider routing", () => {
     await service.cancel(1, id);
   });
 
-  it("expires microphone grants and cancels on disposal", async () => {
+  it("keeps the capture lease through recording and encoding, then expires it and cancels on disposal", async () => {
     vi.useFakeTimers();
     const { service, runtime } = setup();
     const { id } = service.begin(1);
     await vi.advanceTimersByTimeAsync(VOICE_LIMITS.recordingMs);
+    expect(service.recordingFor(1)).toBe(true);
+    await expect(service.transcribe(1, id, audio)).resolves.toBe("text");
+    const expiring = service.begin(1);
+    await vi.advanceTimersByTimeAsync(
+      VOICE_LIMITS.preparationMs + VOICE_LIMITS.recordingMs + VOICE_LIMITS.encodingMs - 1,
+    );
+    expect(service.recordingFor(1)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
     expect(service.recordingFor(1)).toBe(false);
-    await expect(service.transcribe(1, id, audio)).rejects.toThrow("VOICE_CANCELLED");
+    await expect(service.transcribe(1, expiring.id, audio)).rejects.toThrow("VOICE_CANCELLED");
     service.begin(1);
     await service.dispose();
     expect(service.recordingFor(1)).toBe(false);

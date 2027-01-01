@@ -156,7 +156,7 @@ try {
           resolveId(source, importer) {
             if (
               importer &&
-              /\/(?:DesktopVoiceInput|ContinuousVoiceInput|SessionVoiceControls|ComputerControl|ComputerGuideRequest|TitleBar|SessionHeader|TaskInputToolbar|ContextUsageChip|NavHistory|useT)\.tsx?$/.test(
+              /\/(?:DesktopVoiceInput|ContinuousVoiceInput|ContinuousVoiceStatus|SessionVoiceControls|ComputerControl|ComputerGuideRequest|TitleBar|SessionHeader|TaskInputToolbar|ContextUsageChip|NavHistory|useT|useVoiceRecording)\.tsx?$/.test(
                 importer.replace(/\\/g, "/"),
               ) &&
               /^(?:\.\.\/)+stores\/(?:sessionStore|uiStore|composerStore|extensionViewStore)$/.test(

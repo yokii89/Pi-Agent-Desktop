@@ -27,6 +27,21 @@
   color: var(--color-text-muted);
   cursor: default;
 }
+.heading {
+  flex-wrap: wrap;
+}
+.listeningButton {
+  composes: icon;
+  gap: var(--spacing-xs);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+}
+.modeChoices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
 .consent {
   max-width: min(380px, calc(100vw - var(--spacing-xl)));
   padding: var(--spacing-md);
@@ -34,20 +49,14 @@
   color: var(--color-text);
 }
 .status {
-  position: fixed;
-  top: calc(var(--titlebar-height) + var(--spacing-sm));
-  right: var(--spacing-md);
-  z-index: var(--z-float);
-  width: min(360px, calc(100vw - var(--spacing-xl)));
-  max-height: calc(100vh - var(--titlebar-height) - var(--spacing-xl));
+  min-width: 0;
+  max-height: 30vh;
   overflow: auto;
   display: flex;
   flex-direction: column;
   gap: var(--spacing-sm);
-  padding: var(--spacing-md);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-bottom: 1px solid var(--color-border);
   color: var(--color-text);
   font-size: var(--font-size-sm);
 }
@@ -81,4 +90,64 @@
 }
 .actions {
   flex-wrap: wrap;
+}
+.target {
+  composes: note;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: calc(var(--spacing-xl) * 2);
+  max-height: 20vh;
+  padding: var(--spacing-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+  resize: vertical;
+}
+.editor:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.warning {
+  composes: note;
+  color: var(--color-warning);
+}
+.history {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+.history > summary {
+  cursor: pointer;
+}
+.history[open] > summary {
+  margin-bottom: var(--spacing-xs);
+}
+.setup {
+  width: min(700px, calc(100vw - var(--spacing-xl)));
+  max-height: 80vh;
+  overflow: auto;
+  padding: var(--spacing-lg);
+}
+.setupContent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+.setup h2 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--font-size-lg);
+}
+.setup p {
+  margin: 0;
+}
+.progress {
+  width: 100%;
+  accent-color: var(--color-accent);
 }

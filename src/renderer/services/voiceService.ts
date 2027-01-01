@@ -68,9 +68,15 @@ export async function voiceWav(audio: VoiceAudio, signal: AbortSignal): Promise<
   const context = new OfflineAudioContext(1, 1, 16000);
   const decoded = await context.decodeAudioData(new Uint8Array(audio.bytes).buffer);
   signal.throwIfAborted();
-  if (decoded.duration * 1000 > VOICE_LIMITS.recordingMs || decoded.numberOfChannels > 8)
+  if (
+    decoded.duration * 1000 > VOICE_LIMITS.recordingMs + VOICE_LIMITS.encodingMs ||
+    decoded.numberOfChannels > 8
+  )
     throw new Error("VOICE_AUDIO");
-  const samples = new Float32Array(decoded.length);
+  // The final Opus packet may extend past the timer; retain the bounded recording.
+  const samples = new Float32Array(
+    Math.min(decoded.length, Math.floor((decoded.sampleRate * VOICE_LIMITS.recordingMs) / 1000)),
+  );
   for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
     const data = decoded.getChannelData(channel);
     for (let i = 0; i < samples.length; i++) samples[i] += data[i] / decoded.numberOfChannels;

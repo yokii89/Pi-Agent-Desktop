@@ -88,9 +88,12 @@ export class VoiceService {
       settings,
       controller: new AbortController(),
       phase: "recording",
-      timer: setTimeout(() => {
-        void this.cancel(owner, id).catch(() => {});
-      }, VOICE_LIMITS.recordingMs),
+      timer: setTimeout(
+        () => {
+          void this.cancel(owner, id).catch(() => {});
+        },
+        VOICE_LIMITS.preparationMs + VOICE_LIMITS.recordingMs + VOICE_LIMITS.encodingMs,
+      ),
     };
     return { id };
   }

@@ -2,7 +2,7 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  flex-shrink: 0;
+  flex-shrink: 1;
   margin-left: auto;
   margin-right: var(--spacing-sm);
   -webkit-app-region: no-drag;
@@ -26,15 +26,30 @@
 }
 .trigger[data-sharing] {
   color: var(--color-accent);
+  min-width: 0;
+  max-width: min(240px, 28vw);
 }
 .trigger:focus-visible {
   outline: 1px solid var(--color-accent-border);
   outline-offset: 1px;
 }
-.trigger span {
-  max-width: 140px;
+.trigger > svg {
+  flex-shrink: 0;
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  font-size: var(--font-size-sm);
+}
+.scope {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.target {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--font-size-sm);
 }

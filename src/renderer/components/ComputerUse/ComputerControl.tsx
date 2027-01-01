@@ -31,7 +31,6 @@ export function ComputerControl() {
   const [busy, setBusy] = useState(false);
   const [choices, setChoices] = useState<ComputerChoice[]>([]);
   const [choice, setChoice] = useState("");
-  const [consent, setConsent] = useState(false);
   const [technique, setTechnique] = useState<ComputerTechnique>("foreground");
   const [permission, setPermission] = useState<ComputerPermission | null>(null);
   const [foregroundAvailable, setForegroundAvailable] = useState(false);
@@ -53,7 +52,6 @@ export function ComputerControl() {
     setBusy(false);
     setChoices([]);
     setChoice("");
-    setConsent(false);
     setPermission(null);
     setSnapshot(null);
     let live = true;
@@ -72,7 +70,6 @@ export function ComputerControl() {
         if (value.state === "stopped" || value.state === "finished") {
           revision.current++;
           setBusy(false);
-          setConsent(false);
           setPermission(null);
           setChoices([]);
           setChoice("");
@@ -105,14 +102,13 @@ export function ComputerControl() {
       setBusy(true);
       setChoices([]);
       setChoice("");
-      setConsent(false);
       setPermission(null);
       setError("");
       try {
         const values = await computerService.choices(sessionId);
         if (current !== revision.current || activeRef.current !== sessionId) return;
         setChoices(values.choices);
-        setChoice(values.choices[0]?.id ?? "");
+        setChoice(values.choices.length === 1 ? values.choices[0].id : "");
         setPermission(values.permission);
         setForegroundAvailable(values.foregroundAvailable);
       } catch (error) {
@@ -125,10 +121,9 @@ export function ComputerControl() {
   );
 
   useEffect(() => {
-    // Invalidate consent immediately when a live mode registration or transaction changes.
+    // Invalidate the displayed scope when a live mode registration or transaction changes.
     void accessIdentity;
     revision.current++;
-    setConsent(false);
     setPermission(null);
     setBusy(false);
   }, [accessIdentity]);
@@ -151,7 +146,18 @@ export function ComputerControl() {
 
   async function begin() {
     const sessionId = activeSessionId;
-    if (!sessionId || !consent || !choice || busy || !permission || !accessReady) return;
+    if (
+      !sessionId ||
+      !open ||
+      sharing ||
+      !choice ||
+      busy ||
+      !permission ||
+      !accessReady ||
+      phase === "running" ||
+      (technique === "foreground" && !foregroundAvailable)
+    )
+      return;
     const current = ++revision.current;
     setBusy(true);
     setError("");
@@ -164,7 +170,6 @@ export function ComputerControl() {
     } catch (error) {
       if (current === revision.current) {
         setError(t(computerErrorKey(error)));
-        setConsent(false);
         setPermission(null);
       }
     } finally {
@@ -183,7 +188,6 @@ export function ComputerControl() {
       setSnapshot((value) => (value?.id === taskId ? null : value));
       if (current !== opening.current) return;
       setPanelSession(null);
-      setConsent(false);
       setChoice("");
     } catch {
       if (current === opening.current && activeRef.current === sessionId)
@@ -191,11 +195,10 @@ export function ComputerControl() {
     }
   }
   async function changeTechnique(value: ComputerTechnique) {
-    if (value === technique || busy) return;
+    if (value === (sharing ? snapshot.technique : technique) || busy) return;
     const sessionId = activeSessionId;
     const current = ++opening.current;
     revision.current++;
-    setConsent(false);
     if (sharing && sessionId) {
       setBusy(true);
       try {
@@ -220,6 +223,24 @@ export function ComputerControl() {
     if (!sharing && activeSessionId) void computerService.stop(activeSessionId).catch(() => {});
   }
 
+  const permissionKey = !accessReady
+    ? "computer.permissionPending"
+    : snapshot?.permission === "read"
+      ? "computer.readPermission"
+      : "computer.writePermission";
+  const sharingTitle = sharing
+    ? [
+        `${t("computer.sharing")} ${snapshot.title}`,
+        t(permissionKey),
+        t(
+          snapshot.technique === "background"
+            ? "computer.backgroundMode"
+            : "computer.foregroundMode",
+        ),
+        ...(snapshot.guide?.state === "waiting" ? [t("computer.guideWaiting")] : []),
+      ].join("\n")
+    : t("computer.title");
+
   return (
     <div className={styles.control}>
       <button
@@ -229,26 +250,23 @@ export function ComputerControl() {
         aria-label={t("computer.title")}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={sharing ? `${t("computer.sharing")} ${snapshot.title}` : t("computer.title")}
+        title={sharingTitle}
         onClick={() => void openPanel()}
       >
         <Desktop size={20} weight={sharing ? "fill" : "regular"} />
         {sharing && (
-          <span role="status">
-            {t(
-              !accessReady
-                ? "computer.permissionPending"
-                : snapshot.permission === "read"
-                  ? "computer.readPermission"
-                  : "computer.writePermission",
-            )}{" "}
-            ·{" "}
-            {t(
-              snapshot.technique === "background"
-                ? "computer.backgroundMode"
-                : "computer.foregroundMode",
-            )}{" "}
-            · {snapshot.guide?.state === "waiting" ? t("computer.guideWaiting") : snapshot.title}
+          <span role="status" className={styles.status}>
+            <span className={styles.scope}>
+              {t(
+                !accessReady
+                  ? "computer.compactPending"
+                  : snapshot.permission === "read"
+                    ? "computer.compactRead"
+                    : "computer.compactWrite",
+              )}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className={styles.target}>{snapshot.title}</span>
           </span>
         )}
       </button>
@@ -271,7 +289,6 @@ export function ComputerControl() {
         modelLabel={modelLabel}
         choices={choices}
         choice={choice}
-        consent={consent}
         error={error}
         technique={technique}
         permission={accessReady ? permission : null}
@@ -279,11 +296,7 @@ export function ComputerControl() {
         accessReady={accessReady}
         onTechniqueChange={(value) => void changeTechnique(value)}
         onClose={close}
-        onChoiceChange={(value) => {
-          setChoice(value);
-          setConsent(false);
-        }}
-        onConsentChange={setConsent}
+        onChoiceChange={setChoice}
         onRefresh={() => activeSessionId && void loadTargets(activeSessionId)}
         onBegin={() => void begin()}
         onStop={() => void stop()}

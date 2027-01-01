@@ -1,45 +1,101 @@
 import { defineMessages } from "../types";
 
 export const voiceMessages = defineMessages({
-  "voice.continuous.title": { "zh-CN": "连续语音", "en-US": "Continuous voice" },
+  "voice.mode.title": { "zh-CN": "语音输入方式", "en-US": "Voice input options" },
+  "voice.mode.dictation": { "zh-CN": "语音输入", "en-US": "Dictation" },
+  "voice.mode.dictation.description": {
+    "zh-CN": "点击麦克风说话，再次点击结束；文字进入草稿，检查后发送。",
+    "en-US":
+      "Click the microphone to speak and again to finish. Review the text in your draft before sending.",
+  },
+  "voice.setup.title": { "zh-CN": "准备语音输入", "en-US": "Set up voice input" },
+  "voice.setup.description": {
+    "zh-CN": "先下载语音模型。安装后可在本机离线识别，普通录音和连续输入共用。",
+    "en-US":
+      "Download a speech model for offline transcription. Dictation and continuous input share this model.",
+  },
+  "voice.setup.prepare": { "zh-CN": "下载并启用", "en-US": "Download and enable" },
+  "voice.setup.ready": {
+    "zh-CN": "已准备好，关闭后点击麦克风即可使用。",
+    "en-US": "Ready. Close this window, then click the microphone to begin.",
+  },
+  "voice.setup.done": { "zh-CN": "完成", "en-US": "Done" },
+  "voice.setup.advanced": {
+    "zh-CN": "其他模型与高级设置",
+    "en-US": "Other models and advanced settings",
+  },
+  "voice.advanced": { "zh-CN": "高级：全局按住说话", "en-US": "Advanced: global hold to talk" },
+  "voice.capture.endingSoon": {
+    "zh-CN": "即将自动结束并转写到草稿",
+    "en-US": "Finishing soon; text will go to your draft",
+  },
+  "voice.capture.finishing": { "zh-CN": "即将转写", "en-US": "Finishing soon" },
+  "voice.capture.limitReached": {
+    "zh-CN": "录音已到时，正在转写到草稿。",
+    "en-US": "Recording limit reached. Transcribing to your draft.",
+  },
+  "voice.continuous.title": { "zh-CN": "连续语音输入", "en-US": "Continuous voice input" },
+  "voice.continuous.edit": { "zh-CN": "编辑待发送补充", "en-US": "Edit unsent supplement" },
+  "voice.continuous.send": { "zh-CN": "发送", "en-US": "Send" },
+  "voice.continuous.readyToSend": {
+    "zh-CN": "AI 已空闲 · 尚未发送",
+    "en-US": "AI ready · Not sent",
+  },
+  "voice.continuous.pending": {
+    "zh-CN": "待发送补充 {count} 条",
+    "en-US": "{count} unsent supplements",
+  },
+  "voice.continuous.history": {
+    "zh-CN": "已处理 {count} 条",
+    "en-US": "{count} processed transcripts",
+  },
+  "voice.continuous.currentSession": { "zh-CN": "当前会话", "en-US": "Current conversation" },
+  "voice.continuous.target": { "zh-CN": "发送到：{title}", "en-US": "Send to: {title}" },
+  "voice.continuous.longPhrase": {
+    "zh-CN": "这句话较长，请稍作停顿，等待识别后继续。",
+    "en-US": "This phrase is getting long. Pause briefly to let it transcribe before continuing.",
+  },
   "voice.continuous.consent": {
     "zh-CN":
-      "开启后持续使用麦克风，根据说话和停顿分句，在本机转写。空闲时文字自动发送到此会话；普通生成中保留在语音收件箱，由你决定。请避免录入旁人或不想发送的声音。",
+      "持续使用麦克风，在本机识别。停顿后，AI 空闲时自动发送；忙碌时保留为待发送补充，由你决定。请避免录入旁人或不想发送的声音。",
     "en-US":
-      "Keep the microphone on and transcribe completed phrases locally. Text is sent to this session while idle; during normal generation it stays in the voice inbox for your review. Avoid capturing other people or audio you do not want to send.",
+      "Keep the microphone on for local transcription. After a pause, text sends automatically while AI is idle; while busy, it stays as an unsent supplement. Avoid capturing other people or unwanted audio.",
   },
   "voice.continuous.sharing": {
     "zh-CN":
-      "Guide 等待时，反馈会结束当前等待并交给同一 AI 会话。语音不授予窗口权限，仍须确认共享；回合结束需重新共享。切会话、隐藏或失联会结束监听，回来后不会自动恢复。",
+      "Guide 等待时，说话可让 AI 继续引导。窗口共享需另外确认，每轮结束后重新共享。切会话或隐藏窗口会关闭麦克风，返回后需手动开启。",
     "en-US":
-      "Feedback during a Guide wait ends that wait and continues the same AI session. Voice grants no window access: confirm sharing, and share again after the run ends. Switching sessions, hiding the window or losing capture ends listening without automatic restart.",
+      "Speaking during a Guide wait continues the guidance. Confirm window sharing separately for each run. Switching conversations or hiding the window closes the microphone; start again manually when you return.",
   },
-  "voice.continuous.start": { "zh-CN": "开启连续监听", "en-US": "Start listening" },
-  "voice.continuous.stop": { "zh-CN": "立即停止监听", "en-US": "Stop listening now" },
-  "voice.continuous.stopAll": {
-    "zh-CN": "停止监听与引导／执行",
-    "en-US": "Stop listening and Guide / execution",
+  "voice.continuous.start": {
+    "zh-CN": "开始监听 · 空闲时自动发送",
+    "en-US": "Start listening · Auto-send while idle",
+  },
+  "voice.continuous.stop": { "zh-CN": "关闭麦克风", "en-US": "Close microphone" },
+  "voice.continuous.stopTask": {
+    "zh-CN": "停止 AI／桌面任务",
+    "en-US": "Stop AI / desktop task",
   },
   "voice.continuous.preparing": {
     "zh-CN": "正在准备连续语音",
     "en-US": "Preparing continuous voice",
   },
   "voice.continuous.listening": {
-    "zh-CN": "连续语音 · 正在监听",
-    "en-US": "Continuous voice · Listening",
+    "zh-CN": "正在听",
+    "en-US": "Listening",
   },
   "voice.continuous.speaking": {
-    "zh-CN": "连续语音 · 正在说话",
-    "en-US": "Continuous voice · Speech detected",
+    "zh-CN": "正在收音",
+    "en-US": "Hearing speech",
   },
   "voice.continuous.paused": {
-    "zh-CN": "连续语音已停止／暂停",
-    "en-US": "Continuous voice stopped / paused",
+    "zh-CN": "麦克风已关闭",
+    "en-US": "Microphone closed",
   },
   "voice.continuous.stopped": {
-    "zh-CN": "麦克风已释放。已转写文字保留在原会话收件箱；需手动重新开启监听。",
+    "zh-CN": "待发送文字仍可编辑和发送。继续说话时，请重新开启麦克风。",
     "en-US":
-      "Microphone released. Completed text stays in the original session inbox. Start listening again manually.",
+      "Unsent text can still be edited and sent. Open the microphone again to continue speaking.",
   },
   "voice.continuous.ready": { "zh-CN": "等待下一句话", "en-US": "Ready for the next phrase" },
   "voice.continuous.work": {
@@ -51,8 +107,8 @@ export const voiceMessages = defineMessages({
     "en-US": "AI idle: completed text will be sent to this session.",
   },
   "voice.continuous.context.generating": {
-    "zh-CN": "AI 正在生成：转写将留在收件箱，不自动排队。",
-    "en-US": "AI generating: text stays in the inbox for review.",
+    "zh-CN": "AI 正在回复，说的话会保留为待发送补充。",
+    "en-US": "AI is replying. Your words will stay as unsent supplements.",
   },
   "voice.continuous.context.guide": {
     "zh-CN": "Guide 等待操作：语音反馈可结束等待，让 AI 重新观察和讲解。",
@@ -60,13 +116,13 @@ export const voiceMessages = defineMessages({
       "Guide awaiting your action: voice feedback can end the wait so the AI can observe and explain again.",
   },
   "voice.continuous.context.executing": {
-    "zh-CN": "桌面执行／确认中：转写留在收件箱。需要立即停下时请使用停止入口。",
+    "zh-CN": "桌面正在执行或等待确认。说话会暂存文字；立即停下请点击「停止 AI／桌面任务」。",
     "en-US":
       "Desktop execution / confirmation: text stays in the inbox. Use Stop when you need to stop immediately.",
   },
   "voice.continuous.destination.waiting": {
-    "zh-CN": "留在本会话语音收件箱 · 尚未发送",
-    "en-US": "In this session’s voice inbox · Not sent",
+    "zh-CN": "待发送补充 · 尚未发送",
+    "en-US": "Unsent supplement · Not sent",
   },
   "voice.continuous.destination.sending": {
     "zh-CN": "正在交给原会话",
@@ -112,9 +168,9 @@ export const voiceMessages = defineMessages({
       "Capture or window state changed. Listening stopped and the microphone was released. Start again manually.",
   },
   "voice.error.VOICE_IDENTITY": {
-    "zh-CN": "原会话、Runtime 或权限状态已变化。文字仍留在原会话，旧监听不能继续提交。",
+    "zh-CN": "会话或访问状态已变化。文字保留在原会话，可先保存到草稿后再发送。",
     "en-US":
-      "The original session, Runtime or access state changed. Text stays with its original session; the previous listener cannot submit.",
+      "The conversation or its access changed. Text stays in the original conversation; save it to the draft before sending again.",
   },
   "voice.error.VOICE_GUIDE_CHANGED": {
     "zh-CN": "Guide 等待已变化，未自动重发。请核对会话与收件箱后决定是否发送。",

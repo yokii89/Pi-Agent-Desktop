@@ -4,12 +4,13 @@ import {
   type ContinuousVoiceBatch,
   CONTINUOUS_VOICE_IPC as IPC,
 } from "../../shared/continuousVoice";
+import { VOICE_LIMITS } from "../../shared/voice";
 import { envelopeAsync } from "../ipc/envelope";
 import { getMainWindow } from "../window/createMainWindow";
 import type { ContinuousVoiceController } from "./continuousVoice";
 import { getContinuousVoiceHost } from "./continuousVoiceHost";
 
-/** Only the local main frame supplies capture/control; text and provenance are generated in the host. */
+/** Only the local main frame can edit or explicitly send an existing host-owned transcript. */
 export function registerContinuousVoiceIpc(
   getWindow: () => BrowserWindow | null = getMainWindow,
   controller: () => ContinuousVoiceController = () => getContinuousVoiceHost().controller,
@@ -57,9 +58,23 @@ export function registerContinuousVoiceIpc(
       typeof value !== "object" ||
       !("id" in value) ||
       !("action" in value) ||
-      !["save", "acknowledge", "discard", "interrupt"].includes(String(value.action))
+      !["save", "acknowledge", "discard", "interrupt", "send", "edit"].includes(
+        String(value.action),
+      )
     )
       throw new Error("VOICE_IDENTITY");
-    return controller().action(id(value.id), value.action as ContinuousVoiceAction);
+    const text = "text" in value ? value.text : undefined;
+    if (
+      text !== undefined &&
+      (typeof text !== "string" ||
+        text.length > VOICE_LIMITS.textCharacters ||
+        !["edit", "save", "send", "interrupt"].includes(String(value.action)))
+    )
+      throw new Error("VOICE_RESPONSE");
+    return controller().action(
+      id(value.id),
+      value.action as ContinuousVoiceAction,
+      text as string | undefined,
+    );
   });
 }

@@ -23,6 +23,7 @@ import { TerminalPanel } from "./components/TerminalPanel/TerminalPanel";
 import { TitleBar } from "./components/TitleBar/TitleBar";
 import { Toast } from "./components/ui/Toast";
 import { ContinuousVoiceInput } from "./components/Voice/ContinuousVoiceInput";
+import { VoiceSetupHost } from "./components/Voice/VoiceSetupDialog";
 import { WallpaperBackground } from "./components/Wallpaper/WallpaperBackground";
 import { CloseRequestDialogHost } from "./components/Window/CloseRequestDialog";
 import { useContextSidebarCollapse } from "./hooks/useContextSidebarCollapse";
@@ -210,6 +211,7 @@ function AppLayout() {
       <TitleBar />
       <DesktopVoiceInput />
       <ContinuousVoiceInput />
+      <VoiceSetupHost />
       <SideNav />
       <main className={styles.main}>
         <div className={styles.pageArea}>

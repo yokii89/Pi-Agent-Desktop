@@ -235,6 +235,8 @@ void app
       data: updateSettings(patch),
     }));
     ipcMain.handle("pidesk:theme:getSystemAccentColor", () => ({ ok: true, data: null }));
+    // The fixture has no embedded browser, but the shared model-setup Modal suppresses overlays.
+    ipcMain.handle("pidesk:browser:setOverlaySuppressed", () => ({ ok: true, data: undefined }));
     try {
       const renderer = async (method: string) => {
         const result = await win.webContents.executeJavaScript(
@@ -251,15 +253,23 @@ void app
       assert.equal(uploads, 1);
       assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
       console.log("Checking composer recording and cancellation");
+      await renderer("transcriptEditing");
+      results.push(
+        "Transcript editing: delayed and successive save acknowledgements, reverting before acknowledgement and focused unmount preserve the latest local text: PASS",
+      );
       await renderer("composer");
       results.push(
-        "Synthetic microphone: actual Opus WebM -> mono PCM16 WAV 16 kHz; production preload/IPC/permission gate; multipart local STT; draft ownership; cancellation/Escape: PASS",
+        "Synthetic microphone: actual Opus WebM -> mono PCM16 WAV 16 kHz; production preload/IPC/permission gate; multipart local STT; draft ownership; cancellation/Escape; real 30-second automatic finish with advance warning and exactly one draft: PASS",
       );
       await renderer("settings");
       await new Promise((resolve) => setTimeout(resolve, 200));
       await writeFile(
         path.join(report, "settings.png"),
         (await win.webContents.capturePage()).toPNG(),
+      );
+      await renderer("setup");
+      results.push(
+        "First-use model preparation: real missing-model entry, explicit download action, progress/completion UI with mocked download snapshots, no microphone permission or automatic recording: PASS (no model downloaded)",
       );
       console.log("Checking bound desktop voice capture using synthetic gesture edges");
       await renderer("desktopStart");
@@ -310,11 +320,33 @@ void app
         path.join(report, "continuous-zh.png"),
         (await win.webContents.capturePage()).toPNG(),
       );
+      await renderer("continuousStopTask");
       await renderer("continuousStop");
       assert.equal(continuous.snapshot().listening, undefined);
       assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
+      await renderer("continuousEdit");
+      continuousBusy = false;
+      continuous.reconcile();
+      await renderer("continuousSend");
+      assert.deepEqual(continuousPrompts, ["本机转写 hello", "校正后的补充 edited supplement"]);
+      await renderer("continuousSave");
+      assert.ok(
+        continuous
+          .snapshot()
+          .items.some(
+            (item) =>
+              item.destination === "draft" &&
+              item.text === "留在原会话的草稿 corrected draft" &&
+              item.sessionId === "continuous-session",
+          ),
+      );
+      await writeFile(
+        path.join(report, "continuous-stopped.png"),
+        (await win.webContents.capturePage()).toPNG(),
+      );
+      await renderer("continuousComplete");
       results.push(
-        "Continuous input: production AudioWorklet -> real bundled VAD -> local STT -> one idle submission and visible ordinary-busy inbox; bilingual destinations, explicit stop and microphone permission revocation: PASS (synthetic microphone)",
+        "Continuous input: production AudioWorklet -> real bundled VAD -> local STT -> one idle submission and visible ordinary-busy inbox; bilingual destinations; separate task-stop callback and microphone closure; edit preservation across focused composer unmount; explicit idle send after closure; atomic edited draft action; immediate dismissal without pending items: PASS (synthetic microphone)",
       );
       const fixtures = process.env.PIDESK_VOICE_MODELS;
       if (fixtures) {

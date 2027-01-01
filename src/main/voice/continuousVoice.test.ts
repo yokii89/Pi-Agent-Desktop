@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { CONTINUOUS_VOICE_LIMITS as LIMIT } from "../../shared/continuousVoice";
+import { VOICE_LIMITS } from "../../shared/voice";
 import { ContinuousVoiceController, type ContinuousVoiceState } from "./continuousVoice";
 import type { VoiceVadResult } from "./vadRuntime";
 
@@ -36,10 +37,11 @@ async function setup() {
     accept: vi.fn(async () => results.shift() ?? { speech: false, segments: [] }),
     stop: vi.fn(async () => {}),
   };
-  const submit = vi.fn(async () => {});
+  const submit = vi.fn(async (_binding: unknown, _text: string) => {});
   const feedback = vi.fn(async () => {});
   const interrupt = vi.fn(async () => {});
   const token = {};
+  const changed = vi.fn();
   const controller = new ContinuousVoiceController({
     service,
     vad,
@@ -50,7 +52,7 @@ async function setup() {
     bind: (sessionId) => ({ sessionId, token }),
     current: () => current,
     context: () => state,
-    changed: vi.fn(),
+    changed,
   });
   controllers.push(controller);
   await controller.start(17, "original");
@@ -72,6 +74,7 @@ async function setup() {
     submit,
     feedback,
     interrupt,
+    changed,
     feed,
     sentence,
     setCurrent: (value: boolean) => {
@@ -216,6 +219,30 @@ it("cancellation discards late STT and cannot populate a new listener", async ()
   expect(f.submit).not.toHaveBeenCalled();
   expect(f.controller.snapshot().listening?.sessionId).toBe("another");
 });
+it.each(["navigation", "stop", "runtime"])(
+  "%s while old workers retire cancels a pending start without acquiring a new reservation",
+  async (reason) => {
+    const f = await setup();
+    const retiring = deferred<void>();
+    f.service.releaseContinuous.mockReturnValueOnce(retiring.promise);
+    f.controller.stop();
+    const starting = f.controller.start(17, "original");
+    const rejected = expect(starting).rejects.toThrow("VOICE_CANCELLED");
+    expect(f.controller.tracks("original")).toBe(true);
+    if (reason === "navigation") {
+      f.controller.viewing(null);
+      f.controller.viewing("original");
+    } else if (reason === "runtime") {
+      f.setCurrent(false);
+      f.controller.reconcile();
+      f.setCurrent(true);
+    } else f.controller.stop();
+    retiring.resolve();
+    await rejected;
+    expect(f.service.reserveContinuous).toHaveBeenCalledOnce();
+    expect(f.controller.snapshot().listening).toBeUndefined();
+  },
+);
 it("Runtime identity loss discards late STT even if the logical session ID is unchanged", async () => {
   const f = await setup();
   const pending = deferred<string>();
@@ -251,7 +278,7 @@ it("waiting text is never evicted when the bounded inbox fills", async () => {
   const first = f.controller.snapshot().items[0];
   await f.sentence();
   expect(f.controller.snapshot().items).toHaveLength(16);
-  expect(f.controller.snapshot().items[0]).toEqual({ ...first, canInterrupt: false });
+  expect(f.controller.snapshot().items[0]).toEqual(first);
   expect(f.controller.snapshot().ended?.reason).toBe("VOICE_BACKPRESSURE");
 });
 it("explicit interrupt waits for SDK abort, then submits once with the original binding", async () => {
@@ -301,4 +328,185 @@ it("saving stopped-listener text remains tied to the original draft and acknowle
   expect(f.controller.snapshot().items[0].destination).toBe("saved");
   await f.controller.action(id, "discard");
   expect(f.controller.snapshot().items).toEqual([]);
+});
+it("explicitly sends the final edited text once after microphone closure", async () => {
+  const f = await setup();
+  f.setState({ kind: "generating" });
+  await f.sentence();
+  f.controller.stop();
+  const id = f.controller.snapshot().items[0].id;
+  await f.controller.action(id, "edit", "first correction");
+  expect(f.changed.mock.lastCall?.[0].items[0].text).toBe("first correction");
+  expect(f.controller.snapshot().items[0]).toMatchObject({ canSend: false, canInterrupt: true });
+  f.setState({ kind: "idle" });
+  f.controller.reconcile();
+  expect(f.changed.mock.lastCall?.[0].items[0]).toMatchObject({
+    canSend: true,
+    canInterrupt: false,
+  });
+  expect(f.submit).not.toHaveBeenCalled();
+  await f.controller.action(id, "send", "  final correction  ");
+  await f.controller.action(id, "send", "duplicate must not replace text");
+  expect(f.submit).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ sessionId: "original" }),
+    "final correction",
+  );
+  expect(f.interrupt).not.toHaveBeenCalled();
+  expect(f.controller.snapshot().items[0]).toMatchObject({
+    destination: "sent",
+    text: "  final correction  ",
+  });
+});
+it("busy send retains edited text with a visible error and never schedules a retry", async () => {
+  const f = await setup();
+  f.setState({ kind: "generating" });
+  await f.sentence();
+  f.controller.stop();
+  const id = f.controller.snapshot().items[0].id;
+  await f.controller.action(id, "send", "edited while busy");
+  expect(f.controller.snapshot().items[0]).toMatchObject({
+    destination: "waiting",
+    text: "edited while busy",
+    error: "VOICE_SESSION_BUSY",
+  });
+  f.setState({ kind: "idle" });
+  f.controller.reconcile();
+  await tick();
+  expect(f.submit).not.toHaveBeenCalled();
+  expect(f.interrupt).not.toHaveBeenCalled();
+  await f.controller.action(id, "save", "final draft edit");
+  expect(f.controller.snapshot().items[0]).toMatchObject({
+    destination: "draft",
+    sessionId: "original",
+    text: "final draft edit",
+    error: undefined,
+  });
+});
+it("rejects cross-item delivery before changing its text and blocks automatic delivery during manual send", async () => {
+  const f = await setup();
+  f.setState({ kind: "generating" });
+  await f.sentence();
+  await f.sentence();
+  const [first, second] = f.controller.snapshot().items;
+  f.setState({ kind: "idle" });
+  const submitted = deferred<void>();
+  f.submit.mockReturnValueOnce(submitted.promise);
+  const sending = f.controller.action(first.id, "send", "manual send");
+  expect(f.controller.snapshot().items[1]).toMatchObject({ canSend: false, canInterrupt: false });
+  await expect(f.controller.action(second.id, "interrupt", "rejected edit")).rejects.toThrow(
+    "VOICE_BUSY",
+  );
+  expect(f.controller.snapshot().items[1].text).toBe(second.text);
+  expect(f.interrupt).not.toHaveBeenCalled();
+  await f.sentence();
+  expect(f.submit).toHaveBeenCalledOnce();
+  expect(f.controller.snapshot().items[2].destination).toBe("waiting");
+  submitted.resolve();
+  await sending;
+  await tick();
+  expect(f.submit).toHaveBeenCalledOnce();
+});
+it("automatic submission holds the same lock until completion even after closing the microphone", async () => {
+  const f = await setup();
+  f.setState({ kind: "generating" });
+  await f.sentence();
+  const first = f.controller.snapshot().items[0];
+  f.setState({ kind: "idle" });
+  const submitted = deferred<void>();
+  f.submit.mockReturnValueOnce(submitted.promise);
+  await f.sentence();
+  f.controller.stop();
+  expect(f.controller.snapshot().items[0].canSend).toBe(false);
+  await expect(f.controller.action(first.id, "send", "rejected edit")).rejects.toThrow(
+    "VOICE_BUSY",
+  );
+  expect(f.controller.snapshot().items[0].text).toBe(first.text);
+  submitted.resolve();
+  await tick();
+  expect(f.controller.snapshot().items[0].canSend).toBe(true);
+  expect(f.controller.snapshot().items[1].destination).toBe("sent");
+  expect(f.submit).toHaveBeenCalledOnce();
+});
+it.each(["navigation", "hidden", "runtime", "access"])(
+  "%s during a stopped-listener interrupt invalidates delivery even if the session becomes current again",
+  async (reason) => {
+    const f = await setup();
+    f.setState({ kind: "generating" });
+    await f.sentence();
+    f.controller.stop();
+    const abort = deferred<void>();
+    f.interrupt.mockReturnValueOnce(abort.promise);
+    const action = f.controller.action(
+      f.controller.snapshot().items[0].id,
+      "interrupt",
+      "correction",
+    );
+    if (reason === "navigation") {
+      f.controller.viewing(null);
+      f.controller.viewing("original");
+    } else if (reason === "runtime") {
+      f.setCurrent(false);
+      f.controller.reconcile();
+      f.setCurrent(true);
+    } else f.controller.stop(reason === "hidden" ? "VOICE_CAPTURE_LOST" : "VOICE_IDENTITY");
+    abort.resolve();
+    await action;
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.controller.snapshot().items[0]).toMatchObject({
+      destination: "waiting",
+      text: "correction",
+      error: "VOICE_IDENTITY",
+    });
+  },
+);
+it("a replaced Runtime cannot receive old text, which can still be saved to the original draft", async () => {
+  const f = await setup();
+  f.setState({ kind: "generating" });
+  await f.sentence();
+  f.controller.stop();
+  f.setCurrent(false);
+  f.controller.reconcile();
+  const item = f.controller.snapshot().items[0];
+  expect(item).toMatchObject({ canSend: false, canInterrupt: false });
+  await expect(f.controller.action(item.id, "interrupt", "rejected edit")).rejects.toThrow(
+    "VOICE_IDENTITY",
+  );
+  expect(f.controller.snapshot().items[0].text).toBe(item.text);
+  await f.controller.action(item.id, "save", "retained correction");
+  expect(f.controller.snapshot().items[0]).toMatchObject({
+    destination: "draft",
+    sessionId: "original",
+    text: "retained correction",
+  });
+  expect(f.submit).not.toHaveBeenCalled();
+  expect(f.interrupt).not.toHaveBeenCalled();
+});
+it("bounds edits and rejects empty deliveries without allowing text to create a new item", async () => {
+  const f = await setup();
+  f.setState({ kind: "generating" });
+  await f.sentence();
+  const item = f.controller.snapshot().items[0];
+  await f.controller.action("forged", "send", "new words");
+  expect(f.controller.snapshot().items).toHaveLength(1);
+  await expect(
+    f.controller.action(item.id, "edit", "x".repeat(VOICE_LIMITS.textCharacters + 1)),
+  ).rejects.toThrow("VOICE_RESPONSE");
+  await expect(f.controller.action(item.id, "save", "  ")).rejects.toThrow("VOICE_RESPONSE");
+  expect(f.controller.snapshot().items[0]).toEqual(item);
+  await f.controller.action(item.id, "edit", "");
+  expect(f.controller.snapshot().items[0].text).toBe("");
+  expect(f.submit).not.toHaveBeenCalled();
+});
+it("warns near the phrase limit and resets after VAD finalizes the phrase", async () => {
+  const f = await setup();
+  const batches = Math.ceil(
+    (LIMIT.sampleRate * (LIMIT.sentenceMs - LIMIT.sentenceWarningMs)) / 1000 / LIMIT.batchSamples,
+  );
+  for (let i = 0; i < batches - 1; i++) await f.feed({ speech: true, segments: [] });
+  expect(f.controller.snapshot().listening?.longPhrase).toBe(false);
+  await f.feed({ speech: true, segments: [] });
+  expect(f.changed.mock.lastCall?.[0].listening.longPhrase).toBe(true);
+  expect(f.service.transcribe).not.toHaveBeenCalled();
+  await f.sentence();
+  expect(f.controller.snapshot().listening?.longPhrase).toBe(false);
 });

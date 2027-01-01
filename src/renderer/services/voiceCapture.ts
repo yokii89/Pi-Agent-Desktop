@@ -13,7 +13,10 @@ interface Recording {
 
 /** Capture starts only after host authorization, never on import or component mount. */
 export class VoiceCapture {
-  constructor(private readonly interrupted?: () => void) {}
+  constructor(
+    private readonly interrupted?: () => void,
+    private readonly limitReached?: () => void,
+  ) {}
   private generation = 0;
   private recording: Recording | undefined;
   private preparing = false;
@@ -34,7 +37,7 @@ export class VoiceCapture {
     };
     signal?.addEventListener("abort", abort, { once: true });
     window.addEventListener("pagehide", abort, { once: true });
-    const permissionTimer = setTimeout(abort, VOICE_LIMITS.recordingMs);
+    const permissionTimer = setTimeout(abort, VOICE_LIMITS.preparationMs);
     let stream: MediaStream | undefined;
     try {
       if (signal?.aborted) throw new Error("Recording cancelled");
@@ -62,7 +65,11 @@ export class VoiceCapture {
         bytes: 0,
         done,
         reject,
-        timer: setTimeout(abort, VOICE_LIMITS.recordingMs),
+        timer: setTimeout(() => {
+          if (generation !== this.generation) return;
+          if (this.limitReached) this.limitReached();
+          else abort();
+        }, VOICE_LIMITS.recordingMs),
         cleanup: () => {
           clearTimeout(recording.timer);
           signal?.removeEventListener("abort", abort);

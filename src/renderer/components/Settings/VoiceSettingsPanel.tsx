@@ -109,28 +109,6 @@ export function VoiceSettingsPanel() {
         }
       >
         <div className={styles.configuration}>
-          <SettingRow
-            label={t("voice.desktop.enable")}
-            description={t("voice.desktop.consent")}
-            control={
-              <Toggle
-                aria-label={t("voice.desktop.enable")}
-                checked={draft.holdToTalk}
-                disabled={!saved || busy}
-                onChange={(holdToTalk) => patch({ holdToTalk })}
-              />
-            }
-          />
-          <Select
-            ariaLabel={t("voice.desktop.shortcut")}
-            value={draft.shortcut}
-            disabled={!saved || busy || !draft.holdToTalk}
-            options={VOICE_SHORTCUTS.map((shortcut) => ({
-              value: shortcut,
-              label: shortcut.replaceAll("Control", "Ctrl"),
-            }))}
-            onChange={(shortcut) => patch({ shortcut: shortcut as VoiceSettings["shortcut"] })}
-          />
           <Select
             ariaLabel={t("voice.provider")}
             className={styles.select}
@@ -311,6 +289,33 @@ export function VoiceSettingsPanel() {
           />
         )}
       </SettingsSection>
+      <details>
+        <summary className={common.sectionTitle}>{t("voice.advanced")}</summary>
+        <div className={styles.configuration}>
+          <SettingRow
+            label={t("voice.desktop.enable")}
+            description={t("voice.desktop.consent")}
+            control={
+              <Toggle
+                aria-label={t("voice.desktop.enable")}
+                checked={draft.holdToTalk}
+                disabled={!saved || busy}
+                onChange={(holdToTalk) => patch({ holdToTalk })}
+              />
+            }
+          />
+          <Select
+            ariaLabel={t("voice.desktop.shortcut")}
+            value={draft.shortcut}
+            disabled={!saved || busy || !draft.holdToTalk}
+            options={VOICE_SHORTCUTS.map((shortcut) => ({
+              value: shortcut,
+              label: shortcut.replaceAll("Control", "Ctrl"),
+            }))}
+            onChange={(shortcut) => patch({ shortcut: shortcut as VoiceSettings["shortcut"] })}
+          />
+        </div>
+      </details>
     </div>
   );
 }

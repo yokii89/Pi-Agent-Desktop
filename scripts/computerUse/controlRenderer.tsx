@@ -5,7 +5,11 @@ import { TaskInputToolbar } from "../../src/renderer/components/SessionArea/Task
 import { TitleBar } from "../../src/renderer/components/TitleBar/TitleBar";
 import "../../src/renderer/styles/tokens.css";
 import "../../src/renderer/styles/global.css";
-import type { ComputerApi, ComputerTaskSnapshot } from "../../src/shared/computer/tasks";
+import type {
+  ComputerApi,
+  ComputerChoice,
+  ComputerTaskSnapshot,
+} from "../../src/shared/computer/tasks";
 import type { DesktopVoiceSnapshot, VoiceApi } from "../../src/shared/voice";
 import {
   bindVoiceDraft,
@@ -125,6 +129,19 @@ const button = (label: string) => {
   check(element, `Missing button: ${label}`);
   return element;
 };
+const findOption = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("[data-glide-label]")].find(
+    (item) => item.dataset.glideLabel === label,
+  );
+async function chooseSharingContent(label: string) {
+  button("More sharing options").click();
+  await waitFor(() => findOption(label) !== undefined);
+  const option = findOption(label);
+  check(option, `Missing sharing option: ${label}`);
+  option.focus();
+  option.click();
+  await waitFor(() => document.querySelector('[role="menu"]') === null);
+}
 
 function ControlScene({ composerKey }: { composerKey: string }) {
   const { rightSidebarOpen } = useUiStore();
@@ -166,6 +183,9 @@ export async function run(): Promise<void> {
   let beginPending: (() => void) | undefined;
   let delayBegin = false;
   let foregroundAvailable = true;
+  let targetChoices: ComputerChoice[] = [{ id: "opaque", title: "PiDesk Computer Fixture" }];
+  let delayChoices = false;
+  const pendingChoices: (() => void)[] = [];
   let begins = 0;
   const api: ComputerApi = {
     guideSnapshot: async () => ({ ok: true, data: null }),
@@ -181,20 +201,26 @@ export async function run(): Promise<void> {
       for (const listener of listeners) listener(granted);
       return { ok: true, data: undefined };
     },
-    choices: async () => ({
-      ok: true,
-      data: {
-        choices: [{ id: "opaque", title: "PiDesk Computer Fixture" }],
+    choices: async () => {
+      const data = {
+        choices: targetChoices,
         permission: controlPermission() ?? "read",
         foregroundAvailable,
-      },
-    }),
+      };
+      if (delayChoices)
+        await new Promise<void>((resolve) => {
+          pendingChoices.push(resolve);
+        });
+      return { ok: true, data };
+    },
     snapshot: async () =>
       new Promise((resolve) => {
         staleSnapshot = resolve;
       }),
-    begin: async ({ sessionId, consent, permission, technique }) => {
+    begin: async ({ sessionId, choiceId, consent, permission, technique }) => {
       check(consent === true, "consent must reach the host API");
+      const selected = targetChoices.find((target) => target.id === choiceId);
+      check(selected, "only the explicitly selected target can be shared");
       begins++;
       if (delayBegin)
         await new Promise<void>((resolve) => {
@@ -206,7 +232,7 @@ export async function run(): Promise<void> {
         permission,
         technique,
         state: "armed",
-        title: "PiDesk Computer Fixture",
+        title: selected.title,
         modelLabel: "Fixture vision",
         observations: 0,
         steps: [],
@@ -243,36 +269,40 @@ export async function run(): Promise<void> {
   document.body.append(container);
   const root = createRoot(container);
   root.render(<ControlScene composerKey="first" />);
-  await waitFor(() => document.querySelector('[aria-label="桌面操作"]') !== null);
+  await waitFor(() => document.querySelector('[aria-label="窗口共享"]') !== null);
   const composer = document.querySelector("[data-control-composer]");
   check(composer, "the production composer toolbar must render");
   check(
-    !composer.querySelector('[aria-label="桌面操作"], [data-sharing]'),
+    !composer.querySelector('[aria-label="窗口共享"], [data-sharing]'),
     "the composer must not expose desktop controls",
   );
   check(begins < 1, "mounting the titlebar must not grant sharing");
   check(
-    button("桌面操作").getBoundingClientRect().top < 40,
+    button("窗口共享").getBoundingClientRect().top < 40,
     "the desktop manager must be reachable from the titlebar even before the first session",
   );
-  button("桌面操作").click();
-  await waitFor(() => document.querySelector('input[type="checkbox"]') !== null);
-  await waitFor(() => button("应用窗口").textContent?.includes("Fixture") === true);
-  check(button("开始共享").disabled, "first use must require consent");
+  button("窗口共享").click();
+  await waitFor(() => findButton("应用窗口")?.textContent?.includes("Fixture") === true);
+  await waitFor(() => !button("确认共享").disabled);
+  check(
+    !document.querySelector('input[type="checkbox"], [role="menu"]') &&
+      !findOption("仅共享控件文字"),
+    "first use presents one confirmation and keeps other sharing methods secondary",
+  );
+  check(begins < 1, "opening the panel and selecting its only candidate must not grant sharing");
   check(document.body.textContent?.includes("会话历史"), "history disclosure must be visible");
-  (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  await waitFor(() => !button("开始共享").disabled);
-  button("开始共享").click();
+  check(document.body.textContent?.includes("Fixture vision"), "show the receiving model");
+  button("确认共享").click();
   await waitFor(() => granted !== null && document.querySelector('[role="dialog"]') === null);
   staleSnapshot?.({ ok: true, data: null });
   await pause();
   check(button("停止桌面共享"), "a stale snapshot cannot hide a newer grant");
-  const titlebarTrigger = button("桌面操作");
+  const titlebarTrigger = button("窗口共享");
   const stopCount = stopped.length;
   root.render(<ControlScene composerKey="remounted" />);
   await pause();
   check(
-    button("桌面操作") === titlebarTrigger && granted !== null && stopped.length === stopCount,
+    button("窗口共享") === titlebarTrigger && granted !== null && stopped.length === stopCount,
     "remounting the composer must preserve the titlebar and the active grant",
   );
   check(
@@ -285,6 +315,11 @@ export async function run(): Promise<void> {
       ?.textContent?.includes("PiDesk Computer Fixture"),
     "the selected target must remain visible while the panel is closed",
   );
+  check(
+    titlebarTrigger.querySelector('[role="status"]')?.textContent ===
+      "仅查看·PiDesk Computer Fixture" && titlebarTrigger.title.includes("前台窗口"),
+    "the titlebar keeps scope and target compact and exposes method details on hover",
+  );
   for (const rightSidebarOpen of [true, false]) {
     setControlFixture("first-session", "zh-CN", { rightSidebarOpen });
     await pause();
@@ -294,7 +329,7 @@ export async function run(): Promise<void> {
       "the titlebar stop action must remain visible with either sidebar layout",
     );
   }
-  button("桌面操作").click();
+  button("窗口共享").click();
   await waitFor(() => document.querySelector('[role="dialog"]') !== null);
   button("关闭面板").click();
   await pause();
@@ -302,11 +337,9 @@ export async function run(): Promise<void> {
   button("停止桌面共享").click();
   await waitFor(() => granted === null);
   delayBegin = true;
-  button("桌面操作").click();
-  await waitFor(() => document.querySelector('input[type="checkbox"]') !== null);
-  (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  await waitFor(() => !button("开始共享").disabled);
-  button("开始共享").click();
+  button("窗口共享").click();
+  await waitFor(() => findButton("确认共享")?.disabled === false);
+  button("确认共享").click();
   await waitFor(() => beginPending !== undefined);
   button("关闭面板").click();
   beginPending?.();
@@ -317,37 +350,76 @@ export async function run(): Promise<void> {
     "stop and cancelled selection must reach the host",
   );
   setControlFixture("another-session", "en-US");
-  await waitFor(() => document.querySelector('[aria-label="Computer use"]') !== null);
-  button("Computer use").click();
-  await waitFor(() => document.querySelector('input[type="checkbox"]') !== null);
-  check(button("Start sharing").disabled, "session changes must clear consent");
+  await waitFor(() => document.querySelector('[aria-label="Window sharing"]') !== null);
+  button("Window sharing").click();
+  await waitFor(() => findButton("Confirm sharing")?.disabled === false);
+  check(!granted && begins === 2, "a new session cannot inherit or automatically renew sharing");
   check(
     document.body.textContent?.includes("Selected frames remain in session history"),
     "English disclosure must render",
   );
   check(
-    !composer.querySelector('[aria-label="Computer use"]'),
+    !composer.querySelector('[aria-label="Window sharing"]'),
     "the English composer must not expose the removed desktop entry",
   );
   button("Close panel").click();
   await waitFor(() => document.querySelector('[role="dialog"]') === null);
   delayBegin = false;
-  button("Computer use").click();
-  await waitFor(() => document.querySelector('input[type="checkbox"]') !== null);
-  (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+  button("Window sharing").click();
+  await waitFor(() => findButton("Confirm sharing")?.disabled === false);
   check(
     !findButton("View only") && !findButton("Allow control"),
     "the titlebar must not duplicate access-mode permission choices",
   );
-  setControlAccess("write");
-  await waitFor(() => findButton("Start sharing")?.disabled === true);
-  check(
-    !(document.querySelector('input[type="checkbox"]') as HTMLInputElement).checked,
-    "switching execution mode must clear earlier demonstration consent",
+  targetChoices = [
+    { id: "opaque", title: "PiDesk Computer Fixture" },
+    { id: "second", title: "Second Computer Fixture" },
+  ];
+  button("Refresh windows").click();
+  await waitFor(() => button("Application window").textContent === "Choose a window to share");
+  check(button("Confirm sharing").disabled, "multiple windows require an explicit choice");
+  button("Application window").dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
   );
-  (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  await waitFor(() => !button("Start sharing").disabled);
-  button("Start sharing").click();
+  await waitFor(() => findOption("Second Computer Fixture") !== undefined);
+  findOption("Second Computer Fixture")?.click();
+  await waitFor(() => !button("Confirm sharing").disabled);
+  check(
+    button("Application window").textContent === "Second Computer Fixture" && begins === 2,
+    "choosing a window alone cannot establish sharing",
+  );
+  await waitFor(
+    () => findButton("Application window")?.getAttribute("aria-expanded") === "false",
+    "choosing a candidate closes its window picker",
+  );
+  await waitFor(
+    () => document.querySelector('[role="listbox"][aria-label="Application window"]') === null,
+    "the window picker finishes its exit animation",
+  );
+  delayChoices = true;
+  button("Refresh windows").click();
+  await waitFor(() => pendingChoices.length === 1);
+  setControlAccess("write");
+  await waitFor(() => pendingChoices.length === 2);
+  check(button("Confirm sharing").disabled, "access changes invalidate the displayed scope");
+  pendingChoices[0]();
+  await pause();
+  check(
+    button("Confirm sharing").disabled && !findButton("Share and allow control"),
+    "a stale read-only selection response cannot confirm changed access",
+  );
+  pendingChoices[1]();
+  delayChoices = false;
+  await waitFor(() => findButton("Share and allow control") !== undefined);
+  check(
+    button("Share and allow control").disabled && begins === 2,
+    "changing access must refresh the target and never grant control automatically",
+  );
+  button("Application window").click();
+  await waitFor(() => findOption("PiDesk Computer Fixture") !== undefined);
+  findOption("PiDesk Computer Fixture")?.click();
+  await waitFor(() => !button("Share and allow control").disabled);
+  button("Share and allow control").click();
   await waitFor(
     () =>
       granted?.technique === "foreground" &&
@@ -357,6 +429,7 @@ export async function run(): Promise<void> {
   );
   const authorized = granted as ComputerTaskSnapshot | null;
   check(authorized, "a foreground task must be authorized explicitly");
+  targetChoices = [targetChoices[0]];
   const confirmation: NonNullable<ComputerTaskSnapshot["confirmation"]> = {
     id: "exact-action",
     targetLabel: "Name (1)",
@@ -404,22 +477,33 @@ export async function run(): Promise<void> {
   publish({ ...authorized, state: "stopped", reason: "stopped" });
   await waitFor(() => document.querySelector('[aria-label="Confirm desktop action"]') === null);
   check(Number(approved.length) === 1, "host stop dismisses the request without approving it");
-  button("Computer use").click();
-  await waitFor(() => document.querySelector('input[type="checkbox"]') !== null);
-  (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  button("Background controls").click();
-  await waitFor(() => findButton("Start sharing")?.disabled === true);
-  check(
-    !(document.querySelector('input[type="checkbox"]') as HTMLInputElement).checked,
-    "background requires new consent after a mode switch",
+  button("Window sharing").click();
+  await waitFor(() => findButton("Share and allow control")?.disabled === false);
+  const beforeBackground = begins;
+  const moreOptions = button("More sharing options");
+  moreOptions.focus();
+  moreOptions.click();
+  await waitFor(() => findOption("Control text only") !== undefined);
+  findOption("Control text only")?.focus();
+  document.activeElement?.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
   );
+  await waitFor(() => document.querySelector('[role="menu"]') === null);
+  check(
+    document.querySelector('[role="dialog"]') && document.activeElement === moreOptions,
+    "Escape closes only the sharing-options menu and returns focus to its trigger",
+  );
+  await chooseSharingContent("Control text only");
   check(
     document.body.textContent?.includes("This mode sends no screenshots"),
     "background privacy must describe controls-only observation",
   );
-  (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  await waitFor(() => !button("Start sharing").disabled);
-  button("Start sharing").click();
+  check(
+    !document.querySelector("[data-sharing]") && begins === beforeBackground,
+    "selecting a sharing method cannot grant background access",
+  );
+  await waitFor(() => !button("Share and allow control").disabled);
+  button("Share and allow control").click();
   await waitFor(
     () => granted?.technique === "background" && document.querySelector('[role="dialog"]') === null,
   );
@@ -440,36 +524,26 @@ export async function run(): Promise<void> {
   await waitFor(() => document.querySelector('[aria-label="Confirm desktop action"]') === null);
   foregroundAvailable = false;
   setControlAccess("read");
-  button("Computer use").click();
-  await waitFor(
-    () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled === false,
-  );
-  check(
-    !button("Background controls").disabled,
-    "background remains selectable with read permission",
-  );
+  button("Window sharing").click();
+  await waitFor(() => findButton("Confirm sharing")?.disabled === false);
   check(
     document.body.textContent?.includes("Current access is read-only"),
     "background read-only scope must be disclosed",
   );
-  (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+  const beforeReadSharing = begins;
   setControlAccess(null);
-  await waitFor(() => button("Start sharing").disabled);
+  await waitFor(() => button("Confirm sharing").disabled);
   check(
     !document.body.textContent?.includes("Desktop access: control with confirmation"),
     "unresolved access must never appear as confirmed write access",
   );
   setControlAccess("read");
-  await waitFor(
-    () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled === false,
-  );
+  await waitFor(() => !button("Confirm sharing").disabled);
   check(
-    !(document.querySelector('input[type="checkbox"]') as HTMLInputElement).checked,
-    "resolving access cannot reuse old consent",
+    begins === beforeReadSharing && !document.querySelector("[data-sharing]"),
+    "resolving access requires another explicit share click",
   );
-  (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-  await waitFor(() => !button("Start sharing").disabled);
-  button("Start sharing").click();
+  button("Confirm sharing").click();
   await waitFor(
     () =>
       granted?.permission === "read" &&
@@ -478,31 +552,24 @@ export async function run(): Promise<void> {
   );
   const readShare = granted as ComputerTaskSnapshot | null;
   check(readShare, "background read-only sharing must be explicitly created");
-  button("Computer use").click();
+  button("Window sharing").click();
   await waitFor(() => document.querySelector('[role="dialog"]') !== null);
   const beforeTechniqueStop = stopped.length;
-  button("Foreground window").click();
-  await waitFor(
-    () => granted === null && document.querySelector('input[type="checkbox"]') !== null,
-  );
+  await chooseSharingContent("Window content");
+  await waitFor(() => granted === null && findButton("Confirm sharing") !== undefined);
   check(stopped.length > beforeTechniqueStop, "changing technique must stop the active share");
-  check(button("Start sharing").disabled, "a new technique cannot reuse old consent");
+  check(button("Confirm sharing").disabled, "unsupported foreground sharing stays unavailable");
   await waitFor(
-    () =>
-      document.body.textContent?.includes("Foreground sharing requires a vision model") === true,
+    () => document.body.textContent?.includes("Window content requires a vision model") === true,
   );
-  button("Background controls").click();
-  await waitFor(
-    () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled === false,
-  );
-  const renewedConsent = document.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  const beforeRenewal = begins;
+  await chooseSharingContent("Control text only");
+  await waitFor(() => !button("Confirm sharing").disabled);
   check(
-    renewedConsent && !renewedConsent.checked,
-    "returning to background also requires fresh consent",
+    !granted && begins === beforeRenewal,
+    "returning to background cannot reuse the previous task's authorization",
   );
-  renewedConsent.click();
-  await waitFor(() => !button("Start sharing").disabled);
-  button("Start sharing").click();
+  button("Confirm sharing").click();
   await waitFor(
     () => granted?.permission === "read" && document.querySelector('[role="dialog"]') === null,
   );
@@ -515,25 +582,25 @@ export async function run(): Promise<void> {
   publish({ ...renewedReadShare, state: "stopped", reason: "access_changed" });
   await waitFor(() => document.querySelector("[data-sharing]") === null);
   setControlFixture("another-session", "zh-CN");
-  await waitFor(() => document.querySelector('[aria-label="桌面操作"]') !== null);
-  button("桌面操作").click();
-  await waitFor(() => findButton("开始共享") !== undefined);
+  await waitFor(() => document.querySelector('[aria-label="窗口共享"]') !== null);
+  button("窗口共享").click();
+  await waitFor(() => findButton("共享并允许操作") !== undefined);
   check(
     document.body.textContent?.includes("此模式不发送截图"),
     "Chinese background notice renders",
   );
   button("关闭面板").click();
   setControlFixture("another-session", "en-US");
-  await waitFor(() => document.querySelector('[aria-label="Computer use"]') !== null);
+  await waitFor(() => document.querySelector('[aria-label="Window sharing"]') !== null);
   const pageStopCount = stopped.length;
   setControlFixture("another-session", "en-US", { page: "extensions" });
   await pause();
   check(
-    !document.querySelector('[aria-label="Computer use"]') && stopped.length > pageStopCount,
+    !document.querySelector('[aria-label="Window sharing"]') && stopped.length > pageStopCount,
     "leaving the session page must retain the original cleanup behavior",
   );
   setControlFixture("another-session", "en-US", { page: "session" });
-  await waitFor(() => document.querySelector('[aria-label="Computer use"]') !== null);
+  await waitFor(() => document.querySelector('[aria-label="Window sharing"]') !== null);
   root.unmount();
   container.remove();
 }

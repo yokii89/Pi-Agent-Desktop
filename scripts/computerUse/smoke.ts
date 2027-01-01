@@ -129,6 +129,8 @@ void app
           session: media,
           preload: path.join(__dirname, "preload.js"),
           contextIsolation: true,
+          // Overlay exit/focus checks must advance even when another fixture occludes Chromium.
+          backgroundThrottling: false,
           sandbox: true,
           nodeIntegration: false,
         },
@@ -201,6 +203,9 @@ void app
         "ComputerControlProbe.run().then(() => ({ ok: true }), error => ({ ok: false, error: error instanceof Error ? error.stack : String(error) }))",
       );
       assert.deepEqual(control, { ok: true });
+      console.log(
+        "Window sharing UI: compact titlebar/stop, one-click consent, explicit multi-window choice, secondary sharing methods/keyboard focus, stale access/snapshot, panel cancellation, session/page cleanup, Chinese/English and exact action confirmation/default reject/host cancellation: OK",
+      );
       const voiceControl = await win.webContents.executeJavaScript(
         "ComputerControlProbe.runVoice().then(() => ({ ok: true }), error => ({ ok: false, error: error instanceof Error ? error.stack : String(error) }))",
       );
@@ -214,13 +219,10 @@ void app
       );
       assert.deepEqual(continuousControl, { ok: true });
       console.log(
-        "Continuous voice UI: explicit consent, first-session remount, four contexts, original draft deduplication, navigation/privacy and startup cancellation: OK",
+        "Continuous voice UI: explicit consent, first-session remount, missing-model setup after remount without capture, selectable setup text, four contexts, original draft deduplication, navigation/privacy and startup cancellation: OK",
       );
       console.log(
         "Guide request UI: one-click consent, candidate keyboard focus, incomplete/weak matches, refresh, cancellation during startup, expiry, late push/snapshot, unavailable entries and titlebar stop: OK",
-      );
-      console.log(
-        "Computer control: titlebar/composer separation, draft remount, sidebar layouts, first session, consent, stale snapshot, panel/stop, late cancellation, session/page change, Chinese/English, foreground consent reset, exact action confirmation/default reject/host cancellation: OK",
       );
       await writeFile(
         resultFile,

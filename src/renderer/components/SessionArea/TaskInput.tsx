@@ -40,6 +40,7 @@ import {
 } from "../../utils/imageCapability";
 import { Button } from "../ui/Button";
 import glideStyles from "../ui/GlideList.module.css";
+import { SessionContinuousVoice } from "../Voice/ContinuousVoiceStatus";
 import { SessionVoiceControls } from "../Voice/SessionVoiceControls";
 import { Composer, type ComposerHandle } from "./Composer";
 import { FileAttachStrip } from "./FileAttachStrip";
@@ -922,6 +923,7 @@ export function TaskInput({
         )}
 
         <div className={styles.surface}>
+          <SessionContinuousVoice />
           <ImageAttachStrip
             images={imageAttachments}
             onRemove={removeImageAttachment}

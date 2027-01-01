@@ -1,6 +1,8 @@
 /** P0 budgets, pending real microphone/STT measurements before first release. */
 export const VOICE_LIMITS = {
+  preparationMs: 15_000,
   recordingMs: 30_000,
+  recordingWarningMs: 5_000,
   encodingMs: 5_000,
   audioBytes: 8 * 1024 * 1024,
   transcriptionMs: 30_000,

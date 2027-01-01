@@ -34,7 +34,8 @@ export const continuousVoiceService = {
   stop: (id: string, error?: "VOICE_MICROPHONE" | "VOICE_BACKPRESSURE") =>
     unwrap(api().stop(id, error)),
   batch: (request: ContinuousVoiceBatch) => unwrap(api().batch(request)),
-  action: (id: string, action: ContinuousVoiceAction) => unwrap(api().action({ id, action })),
+  action: (id: string, action: ContinuousVoiceAction, text?: string) =>
+    unwrap(api().action({ id, action, ...(text === undefined ? {} : { text }) })),
   onChanged: (listener: (next: ContinuousVoiceSnapshot) => void) =>
     pideskApi()?.continuousVoice?.onChanged(listener) ?? (() => {}),
 };

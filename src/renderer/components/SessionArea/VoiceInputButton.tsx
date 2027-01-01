@@ -1,5 +1,5 @@
 import { Hourglass, Microphone, Stop, X } from "@phosphor-icons/react";
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useT } from "../../hooks/useT";
 import { useVoiceRecording } from "../../hooks/useVoiceRecording";
 import { type Gsap, loadGsap, prefersReducedMotion } from "../../utils/animation";
@@ -14,15 +14,23 @@ export function VoiceInputButton({
   onTranscript,
   disabled = false,
   labelled = false,
+  onPhaseChange,
+  onSetup,
 }: {
   onTranscript: (text: string) => void;
   disabled?: boolean;
   labelled?: boolean;
+  onPhaseChange?: (phase: CapturePhase) => void;
+  onSetup?: () => void;
 }) {
   const t = useT();
-  const { phase, stream, start, stop, cancel } = useVoiceRecording(onTranscript);
+  const { phase, stream, endingSoon, start, stop, cancel } = useVoiceRecording(
+    onTranscript,
+    onSetup,
+  );
+  useEffect(() => onPhaseChange?.(phase), [onPhaseChange, phase]);
   const buttonRef = useVoicePillMotion(phase);
-  const label = t(`voice.capture.${phase}`);
+  const label = t(endingSoon ? "voice.capture.endingSoon" : `voice.capture.${phase}`);
   const active = phase !== "idle";
   return (
     <div className={styles.control}>
@@ -45,7 +53,11 @@ export function VoiceInputButton({
           data-visible={labelled || phase === "recording" || phase === "transcribing"}
           aria-hidden="true"
         >
-          {phase === "recording" ? <VoiceRecordingVisual stream={stream} /> : <span>{label}</span>}
+          {phase === "recording" ? (
+            <VoiceRecordingVisual stream={stream} endingSoon={endingSoon} />
+          ) : (
+            <span>{label}</span>
+          )}
         </span>
         <span className={styles.glyph} aria-hidden="true">
           <span className={styles.mic}>

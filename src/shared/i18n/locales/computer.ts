@@ -123,7 +123,34 @@ export const computerMessages = defineMessages({
     "en-US":
       "A sharing request was already handled for this input. Continue with text help or request sharing in a new input.",
   },
-  "computer.title": { "zh-CN": "桌面操作", "en-US": "Computer use" },
+  "computer.title": { "zh-CN": "窗口共享", "en-US": "Window sharing" },
+  "computer.compactRead": { "zh-CN": "仅查看", "en-US": "View only" },
+  "computer.compactWrite": { "zh-CN": "可操作", "en-US": "Control" },
+  "computer.compactPending": { "zh-CN": "权限待确认", "en-US": "Access pending" },
+  "computer.manualHint": {
+    "zh-CN": "共享后，在当前会话输入任务。也可以直接描述需求，让 AI 帮你找窗。",
+    "en-US":
+      "After sharing, enter your task in this conversation. You can also ask the AI to find a window for you.",
+  },
+  "computer.chooseWindow": {
+    "zh-CN": "请选择要共享的窗口",
+    "en-US": "Choose a window to share",
+  },
+  "computer.moreSharingOptions": {
+    "zh-CN": "更多共享方式",
+    "en-US": "More sharing options",
+  },
+  "computer.windowSharing": { "zh-CN": "窗口画面", "en-US": "Window content" },
+  "computer.controlsSharing": {
+    "zh-CN": "仅共享控件文字",
+    "en-US": "Control text only",
+  },
+  "computer.defaultSharing": { "zh-CN": "默认", "en-US": "Default" },
+  "computer.noScreenshots": { "zh-CN": "无截图", "en-US": "No screenshots" },
+  "computer.sharingContent": {
+    "zh-CN": "共享内容：{content}",
+    "en-US": "Shared content: {content}",
+  },
   "computer.foregroundMode": { "zh-CN": "前台窗口", "en-US": "Foreground window" },
   "computer.technique": { "zh-CN": "操作方式", "en-US": "Interaction method" },
   "computer.readPermission": { "zh-CN": "桌面权限：仅查看", "en-US": "Desktop access: view only" },
@@ -131,7 +158,11 @@ export const computerMessages = defineMessages({
     "zh-CN": "桌面权限：可操作，逐动作确认",
     "en-US": "Desktop access: control with confirmation",
   },
-  "computer.beginSharing": { "zh-CN": "开始共享", "en-US": "Start sharing" },
+  "computer.beginSharing": { "zh-CN": "确认共享", "en-US": "Confirm sharing" },
+  "computer.beginControlSharing": {
+    "zh-CN": "共享并允许操作",
+    "en-US": "Share and allow control",
+  },
   "computer.permissionPending": {
     "zh-CN": "桌面权限尚未确认",
     "en-US": "Desktop permissions are not confirmed",
@@ -172,21 +203,15 @@ export const computerMessages = defineMessages({
     "en-US": "Desktop permissions changed. Refresh windows and confirm sharing again.",
   },
   "computer.visionRequired": {
-    "zh-CN": "前台窗口需要支持图片的模型。可选择后台控件，只共享控件文字。",
+    "zh-CN": "窗口画面需要支持图片的模型，也可在“更多共享方式”中选择仅共享控件文字。",
     "en-US":
-      "Foreground sharing requires a vision model. Choose Background controls to share control text only.",
+      "Window content requires a vision model. You can choose Control text only under More sharing options.",
   },
   "computer.backgroundReadNotice": {
     "zh-CN":
       "目标窗口失去焦点或被遮挡时，助手仍可读取标准控件、精确定位、分析界面并提供建议。当前权限仅供查看，不会点击或替换文字。PiDesk 须保持可见并停留在本会话。",
     "en-US":
       "Inspect and locate standard controls, analyze the interface and suggest steps while the target is unfocused or covered. Current access is read-only; it cannot click or replace text. Keep PiDesk visible in this session.",
-  },
-  "computer.backgroundReadConsent": {
-    "zh-CN":
-      "我同意为下一轮本机任务共享所选窗口的控件名称和非密码文字，仅供查看与建议，不发送截图；内容会发送给当前模型并保留在会话历史中。",
-    "en-US":
-      "Share this window's control names and non-password text for my next local task, for inspection and suggestions only, without screenshots. Content goes to the current model and remains in session history.",
   },
   "computer.backgroundMode": { "zh-CN": "后台控件", "en-US": "Background controls" },
   "computer.backgroundNotice": {
@@ -201,12 +226,6 @@ export const computerMessages = defineMessages({
     "en-US":
       "Control names and non-password text from the selected window go to this session's model and remain in history. This mode sends no screenshots. Control content may still contain sensitive information.",
   },
-  "computer.backgroundConsent": {
-    "zh-CN":
-      "我同意为下一轮本机任务共享所选窗口的控件内容，允许在窗口失去焦点时逐次确认控件点击和全文替换，并了解内容会保留在会话历史中。",
-    "en-US":
-      "Share this window's controls for my next local task and allow individually confirmed control clicks and complete text replacement while it is unfocused. Control content remains in session history.",
-  },
   "computer.backgroundConfirmation": {
     "zh-CN": "后台控件操作：仅调用所选控件，不主动激活窗口。",
     "en-US":
@@ -218,12 +237,6 @@ export const computerMessages = defineMessages({
       "允许操作后，助手会激活所选窗口。每个动作都需要你核对控件与参数后确认；执行期间使用键鼠会停止操作，需要重新授权。",
     "en-US":
       "The assistant can control the selected window and will activate it. Review and confirm each control and action. Using your keyboard or mouse during execution stops control and requires new authorization.",
-  },
-  "computer.executionConsent": {
-    "zh-CN":
-      "我同意为下一轮本机任务共享所选窗口并允许助手操作，每个动作仍需我确认；选帧会保留在会话历史中。",
-    "en-US":
-      "Share this window for my next local task and allow the assistant to control it, with confirmation for each action. Selected frames remain in session history.",
   },
   "computer.act": { "zh-CN": "执行桌面动作", "en-US": "Execute desktop action" },
   "computer.finish": { "zh-CN": "验证桌面结果", "en-US": "Verify desktop result" },
@@ -270,12 +283,6 @@ export const computerMessages = defineMessages({
   },
   "computer.model": { "zh-CN": "当前模型：{model}", "en-US": "Current model: {model}" },
   "computer.target": { "zh-CN": "应用窗口", "en-US": "Application window" },
-  "computer.consent": {
-    "zh-CN":
-      "我同意为下一轮本机任务共享所选窗口，仅供助手查看和提供建议，并了解选帧会保留在会话历史中。",
-    "en-US":
-      "Share this window for my next local task so the assistant can view it and offer guidance. Selected frames remain in session history.",
-  },
   "computer.refresh": { "zh-CN": "刷新窗口", "en-US": "Refresh windows" },
   "computer.stop": { "zh-CN": "停止桌面共享", "en-US": "Stop desktop sharing" },
   "computer.close": { "zh-CN": "关闭面板", "en-US": "Close panel" },
@@ -283,8 +290,8 @@ export const computerMessages = defineMessages({
   "computer.empty": { "zh-CN": "没有可用窗口", "en-US": "No available windows" },
   "computer.sharing": { "zh-CN": "正在共享：", "en-US": "Sharing:" },
   "computer.armed": {
-    "zh-CN": "已准备好。关闭面板后，在当前会话输入任务即可开始。",
-    "en-US": "Ready. Close this panel and enter a task in this session to begin.",
+    "zh-CN": "窗口已准备好。回到当前会话输入任务即可开始。",
+    "en-US": "The window is ready. Return to this conversation and enter your task to begin.",
   },
   "computer.active": {
     "zh-CN": "桌面任务已绑定当前轮次。",
