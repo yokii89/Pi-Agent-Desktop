@@ -11,7 +11,7 @@ const f = vi.hoisted(() => ({
   settingsChanged: undefined as (() => void) | undefined,
   retain: undefined as (() => () => void) | undefined,
   helper: {
-    ready: Promise.resolve({ fixtureInput: false }),
+    ready: Promise.resolve({ fixtureInput: false, capabilities: ["continuousDesktop"] }),
     stop: vi.fn(async () => ({ epoch: 1, stoppedAtMs: 1 })),
     dispose: vi.fn(),
     request: vi.fn(async () => [
@@ -27,6 +27,8 @@ const f = vi.hoisted(() => ({
     on: vi.fn(),
     off: vi.fn(),
     focus: vi.fn(),
+    show: vi.fn(),
+    restore: vi.fn(),
     webContents: {
       isDestroyed: () => false,
       on: vi.fn(),
@@ -34,9 +36,18 @@ const f = vi.hoisted(() => ({
       send: vi.fn(),
     },
   },
+  tray: vi.fn<
+    (status?: {
+      title: string;
+      pause?: () => void;
+      resume?: () => void;
+      reveal?: () => void;
+      stop: () => void;
+    }) => void
+  >(),
 }));
 vi.mock("electron", () => ({
-  app: { isPackaged: false, getAppPath: () => "fixture" },
+  app: { isPackaged: false, getAppPath: () => "fixture", getPath: () => "fixture" },
   powerMonitor: { on: vi.fn(), off: vi.fn() },
 }));
 vi.mock("./helperClient", () => ({ startComputerHelper: () => f.helper }));
@@ -57,9 +68,12 @@ vi.mock("../extension/contributionCatalog", () => ({
   getCatalogSnapshot: () => ({ entries: [] }),
 }));
 vi.mock("../session/sessionCwdRegistry", () => ({ getSessionCwd: () => undefined }));
-vi.mock("../session/sessionActivity", () => ({ subscribeSessionActivity: () => () => {} }));
+vi.mock("../session/sessionActivity", () => ({
+  subscribeSessionActivity: () => () => {},
+  revokeSessionComputerInput: vi.fn(),
+}));
 vi.mock("../settings/settings", () => ({
-  getSettings: () => ({ nativeFeatures: { computer: f.enabled } }),
+  getSettings: () => ({ nativeFeatures: { computer: f.enabled }, computerConsentVersion: 1 }),
   subscribeNativeFeatureSettings: (listener: () => void) => {
     f.settingsChanged = listener;
     return () => {
@@ -68,7 +82,7 @@ vi.mock("../settings/settings", () => ({
   },
 }));
 vi.mock("../window/createMainWindow", () => ({ getMainWindow: () => f.window }));
-vi.mock("../window/tray", () => ({ setComputerTrayStatus: vi.fn() }));
+vi.mock("../window/tray", () => ({ setComputerTrayStatus: f.tray }));
 vi.mock("../voice/desktopVoiceHost", () => ({
   createDesktopVoiceHost: (deps: { retain: () => () => void }) => {
     f.retain = deps.retain;
@@ -119,6 +133,34 @@ async function begin() {
   if (!f.retain) throw new Error("Missing voice retention");
   return { host, release: f.retain() };
 }
+it("reveals the original task when tray resume fails and ignores callbacks from an ended task", async () => {
+  const { host } = await begin();
+  host.broker.pause("user_paused");
+  const callbacks = f.tray.mock.lastCall?.[0];
+  expect(callbacks).toBeTruthy();
+  f.state.model = { input: [], name: "Text only" };
+  callbacks?.resume?.();
+  await vi.waitFor(() =>
+    expect(f.window.webContents.send).toHaveBeenCalledWith(
+      "pidesk:computer:reveal",
+      expect.objectContaining({ sessionId: f.sessionId, error: "COMPUTER_VISION" }),
+    ),
+  );
+  expect(host.broker.active()?.state).toBe("paused");
+  expect(f.window.show).toHaveBeenCalled();
+  f.state.model = { input: ["image"], name: "Fixture" };
+  host.broker.stop(f.sessionId);
+  await begin();
+  const replacement = host.broker.active();
+  const sends = f.window.webContents.send.mock.calls.length;
+  callbacks?.pause?.();
+  callbacks?.stop();
+  callbacks?.reveal?.();
+  callbacks?.resume?.();
+  expect(host.broker.active()?.id).toBe(replacement?.id);
+  expect(host.broker.active()?.state).toBe("armed");
+  expect(f.window.webContents.send.mock.calls.length).toBe(sends);
+});
 
 it.each(["unresolved", "transition"])(
   "rejects %s access before enumerating windows",
@@ -215,11 +257,12 @@ it.each(["foreground", "background"] as const)(
     await broker.begin(f.sessionId, choice.id, technique, "read");
     f.enabled = false;
     f.settingsChanged?.();
-    expect(broker.snapshot(f.sessionId)).toBeNull();
+    expect(broker.active()).toBeNull();
+    expect(broker.snapshot(f.sessionId)).toMatchObject({ state: "stopped", reason: "disabled" });
     expect(f.helper.stop).toHaveBeenCalled();
     f.enabled = true;
     f.settingsChanged?.();
-    expect(broker.snapshot(f.sessionId)).toBeNull();
+    expect(broker.active()).toBeNull();
     await expect(broker.begin(f.sessionId, choice.id, technique, "read")).rejects.toThrow(
       "COMPUTER_SELECTION",
     );
@@ -242,6 +285,8 @@ it.each([false, true])(
     const { host, release } = await begin();
     f.sessionId = "second";
     host.broker.viewing(f.sessionId);
+    await expect(host.broker.choices(f.sessionId)).rejects.toThrow("COMPUTER_BUSY");
+    host.broker.stop("first");
     const {
       choices: [choice],
     } = await host.broker.choices(f.sessionId);

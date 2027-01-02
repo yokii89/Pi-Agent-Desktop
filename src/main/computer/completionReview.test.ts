@@ -199,9 +199,11 @@ it("hides internal review evidence and binds completion to the original input ac
         inputId: "local-input",
         reviewId: f.r.id,
         decision: { status: "reviewed", verdict },
+        callId: undefined,
       },
     },
     undefined,
+    { timeoutMs: null },
   );
   expect(f.service.activeCount).toBe(0);
 });
@@ -219,9 +221,11 @@ it("does not invent a goal when the original input is unavailable or too long", 
           inputId: "local-input",
           reviewId: f.r.id,
           decision: { status: "unavailable" },
+          callId: undefined,
         },
       },
       undefined,
+      { timeoutMs: null },
     );
   }
 });

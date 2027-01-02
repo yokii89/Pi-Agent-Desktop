@@ -3,9 +3,9 @@ export const nativeMessages = defineMessages({
   "native.computer": { "zh-CN": "桌面操作", "en-US": "Computer use" },
   "native.computer.description": {
     "zh-CN":
-      "启用前台窗口与后台控件能力。输入栏计划模式仅供查看，完全访问可执行已支持的动作；在顶栏选窗并明确共享，每个动作仍需确认。关闭后停止全部桌面共享与待执行动作。",
+      "首次同意后，可按你的任务跨应用连续操作。计划模式提供只读观察和文字建议；可随时从顶栏或托盘停止。关闭此开关会停止桌面任务。",
     "en-US":
-      "Enable foreground window and background control access. Plan mode is read-only; Full access allows supported actions. Select and share a window in the titlebar, then confirm each action. Turning this off stops all desktop sharing and pending actions.",
+      "After first-use consent, tasks can run across applications. Plan mode provides read-only observations and written advice. Stop from the titlebar or tray at any time. Turning this off stops desktop tasks.",
   },
   "native.voice": { "zh-CN": "语音输入", "en-US": "Voice input" },
   "native.voice.description": {
@@ -45,16 +45,6 @@ export const nativeMessages = defineMessages({
   "native.serviceError": {
     "zh-CN": "操作失败，请刷新后重试。",
     "en-US": "Operation failed. Refresh and retry.",
-  },
-  "native.skills.install": { "zh-CN": "安装", "en-US": "Install" },
-  "native.skills.update": { "zh-CN": "更新", "en-US": "Update" },
-  "native.skills.repair": { "zh-CN": "修复", "en-US": "Repair" },
-  "native.skills.uninstall": { "zh-CN": "卸载", "en-US": "Uninstall" },
-  "native.skills.doctor": { "zh-CN": "检查技能", "en-US": "Check skills" },
-  "native.skills.files": { "zh-CN": "{count} 个文件", "en-US": "{count} files" },
-  "native.skills.saved": {
-    "zh-CN": "已处理。已有会话可用 /reload 刷新技能。",
-    "en-US": "Done. Use /reload in open sessions to refresh skills.",
   },
   "native.telegram.error": {
     "zh-CN": "连接失败，请检查机器人配置、网络和会话权限。",
@@ -111,10 +101,6 @@ export const nativeMessages = defineMessages({
   "native.questions.description": {
     "zh-CN": "助手需要确认细节时，你可以单选、多选或自由回答。",
     "en-US": "Pick one or more options or write your own answer.",
-  },
-  "native.skills.description": {
-    "zh-CN": "浏览可用技能，安装、更新或修复内置技能包。",
-    "en-US": "Browse, install, update or repair bundled skills.",
   },
   "native.jobs.description": {
     "zh-CN": "让耗时命令在后台运行，随时查看输出或停止作业。",
@@ -215,10 +201,6 @@ export const nativeMessages = defineMessages({
   "native.plan": {
     "zh-CN": "计划模式",
     "en-US": "Plan mode",
-  },
-  "native.skills": {
-    "zh-CN": "技能管理",
-    "en-US": "Skill management",
   },
   "native.agents": {
     "zh-CN": "子代理",

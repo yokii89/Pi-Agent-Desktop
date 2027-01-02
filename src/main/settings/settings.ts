@@ -2,6 +2,7 @@ import path from "node:path";
 import { app } from "electron";
 import { normalizeAccentColor } from "../../shared/accentColor";
 import { normalizeAppIconId } from "../../shared/appIcon";
+import { computerConsentVersion } from "../../shared/computer/access";
 import { normalizeFontMonoPreset, normalizeFontUiPreset } from "../../shared/fontPresets";
 import { normalizeLocalePreference, resolveLocale, setI18nLocale } from "../../shared/i18n";
 import { normalizeInputBuddy } from "../../shared/inputBuddy";
@@ -220,6 +221,7 @@ export function getSettings(): PideskSettings {
         : DEFAULT_SETTINGS.maxParallelSessions,
     // 手改设置文件时把空闲回收阈值夹回合法区间（0 = 关闭，非法回退默认）
     nativeFeatures: nativeFeatures(loaded.nativeFeatures),
+    computerConsentVersion: computerConsentVersion(loaded.computerConsentVersion),
     voice: parseVoiceSettings(loaded.voice) ?? { ...DEFAULT_VOICE_SETTINGS },
     sessionIdleReclaimMinutes: normalizeSessionIdleReclaimMinutes(loaded.sessionIdleReclaimMinutes),
     notification: normalizeNotificationSettings(loaded.notification),
@@ -288,6 +290,7 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
   next.sessionOrder = sanitizeSessionOrder(next.sessionOrder) ?? DEFAULT_SETTINGS.sessionOrder;
   next.turnFileChangesHistory = normalizeTurnFileChangesHistory(next.turnFileChangesHistory);
   next.nativeFeatures = nativeFeatures(next.nativeFeatures);
+  next.computerConsentVersion = computerConsentVersion(next.computerConsentVersion);
   next.sessionIdleReclaimMinutes = normalizeSessionIdleReclaimMinutes(
     next.sessionIdleReclaimMinutes,
   );
@@ -315,7 +318,10 @@ export function updateSettings(patch: Partial<PideskSettings>): PideskSettings {
       }
     }
   }
-  if (nativeFeatureKeys.some((key) => current.nativeFeatures[key] !== next.nativeFeatures[key])) {
+  if (
+    current.computerConsentVersion !== next.computerConsentVersion ||
+    nativeFeatureKeys.some((key) => current.nativeFeatures[key] !== next.nativeFeatures[key])
+  ) {
     for (const listener of nativeSettingsListeners) {
       try {
         listener();

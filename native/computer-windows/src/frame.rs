@@ -1,6 +1,5 @@
 //! Single-window pixel conversion, adapted from Freefall frame.rs (see NOTICE.md).
 
-#[derive(Clone)]
 pub struct Bgra {
     pub width: u32,
     pub height: u32,

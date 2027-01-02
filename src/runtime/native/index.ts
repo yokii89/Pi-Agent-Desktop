@@ -48,7 +48,6 @@ export async function nativeExtensions(
       taskScope().get("plans", () => new PlanFileService()),
     );
   });
-  add("skills", async (pi) => (await import("./skills/index.js")).register(pi));
   add("agents", async (pi) => {
     const { AgentTaskService } = await import("../taskServices/agents/service.js");
     (await import("./agents/index.js")).agents(

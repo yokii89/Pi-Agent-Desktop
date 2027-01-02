@@ -86,6 +86,11 @@ export function useSessionMeta() {
     readNavigationRevision,
     isSessionInputTarget,
     bindVoiceDraft,
+    getSessionFileById: (id: string) => `fixture:${id}`,
+    openSessionFile: async (file: string) => {
+      const prefix = file.startsWith("fixture:") ? "fixture:" : "pending:";
+      setControlFixture(file.slice(prefix.length));
+    },
   };
 }
 export function useUiStore() {
@@ -98,6 +103,8 @@ export function useUiStore() {
     thinkingAnimation: "pi",
     shortcuts: {},
     showToast,
+    navigate: (page: ControlFixtureState["page"]) =>
+      setControlFixture(state.sessionId, state.locale, { page }),
     openSettings: () => {
       settingsOpens++;
     },

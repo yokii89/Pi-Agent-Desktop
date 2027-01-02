@@ -2,10 +2,11 @@ import { Info } from "@phosphor-icons/react";
 import { useCallback, useEffect, useId, useState } from "react";
 import type { NativeFeature, NativeFeatures } from "../../../shared/nativeFeatures";
 import { useT } from "../../hooks/useT";
+import { computerService } from "../../services/computerService";
 import { settingsService } from "../../services/settingsService";
 import { Button } from "../ui/Button";
 import { Toggle } from "../ui/Toggle";
-import { ManagedSkills } from "./ManagedSkills";
+import { ComputerTechniqueSetting } from "./ComputerTechniqueSetting";
 import styles from "./NativeFeaturesPanel.module.css";
 import { nativeFeatureGroups } from "./nativeFeatureOptions";
 import settingsStyles from "./Settings.module.css";
@@ -28,11 +29,29 @@ export function NativeFeaturesPanel() {
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(
+    () =>
+      computerService.onConsentChanged((value) => {
+        setFeatures((current) => (current ? { ...current, computer: value.enabled } : current));
+      }),
+    [],
+  );
 
   async function change(key: NativeFeature, enabled: boolean) {
     if (!features || pending) return;
     setPending(true);
     setFailed(undefined);
+    if (key === "computer" && enabled) {
+      try {
+        const value = await computerService.requestConsent();
+        setFeatures((current) => (current ? { ...current, computer: value.enabled } : current));
+      } catch {
+        setFailed(key);
+      } finally {
+        setPending(false);
+      }
+      return;
+    }
     const result = await settingsService.set({ nativeFeatures: { ...features, [key]: enabled } });
     if (result) setFeatures(result.nativeFeatures);
     else setFailed(key);
@@ -95,8 +114,18 @@ export function NativeFeaturesPanel() {
                     )}
                   </p>
                   {commands && <code className={styles.commands}>{commands}</code>}
-                  {enabled && key === "skills" && <ManagedSkills />}
                   {enabled && key === "telegram" && <TelegramControls />}
+                  {enabled && key === "computer" && <ComputerTechniqueSetting />}
+                  {key === "computer" && (
+                    <Button
+                      disabled={pending}
+                      onClick={() => {
+                        void computerService.resetConsent().catch(() => setFailed("computer"));
+                      }}
+                    >
+                      {t("computer.consent.reset")}
+                    </Button>
+                  )}
                   {failed === feature && (
                     <p className={styles.error} role="alert">
                       {t("native.failed")}

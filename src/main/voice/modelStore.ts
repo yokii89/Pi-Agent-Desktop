@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, lstatSync } from "node:fs";
+import { createWriteStream, lstatSync } from "node:fs";
 import { lstat, mkdir, rename, rmdir, statfs, unlink } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -10,6 +10,9 @@ import {
   type VoiceModelStatus,
   type VoiceSnapshot,
 } from "../../shared/voice";
+import { VoiceArtifactVerifier } from "./artifactIntegrity";
+import { CUDA_RUNTIME_ARCHIVES } from "./cudaCatalog";
+import { CUDA_EXPANDED_BYTES, CudaRuntimeFiles } from "./cudaRuntime";
 import { VOICE_MODEL_CATALOG, type VoiceModelFile, type VoiceModelManifest } from "./modelCatalog";
 
 interface DownloadJob {
@@ -28,7 +31,8 @@ interface ModelStoreOptions {
 export class VoiceModelStore {
   private readonly catalog;
   private readonly fetcher;
-  private readonly verified = new Map<string, string>();
+  private readonly verifier = new VoiceArtifactVerifier();
+  private readonly cuda = new CudaRuntimeFiles();
   private readonly states = new Map<VoiceModelId, VoiceModelStatus>();
   private job?: DownloadJob;
 
@@ -42,6 +46,11 @@ export class VoiceModelStore {
     return path.join(this.options.root, id.replace(":", "-"));
   }
 
+  private files(id: VoiceModelId): readonly VoiceModelFile[] {
+    const manifest = this.catalog[id];
+    return manifest.cuda ? [...manifest.files, ...CUDA_RUNTIME_ARCHIVES] : manifest.files;
+  }
+
   private present(id: VoiceModelId, file: VoiceModelFile): boolean {
     try {
       if (
@@ -49,8 +58,7 @@ export class VoiceModelStore {
         !lstatSync(this.directory(id)).isDirectory()
       )
         return false;
-      const stat = lstatSync(path.join(this.directory(id), file.name));
-      return stat.isFile() && stat.size === file.bytes;
+      return this.verifier.present(this.directory(id), file);
     } catch {
       return false;
     }
@@ -61,12 +69,14 @@ export class VoiceModelStore {
       models: VOICE_MODEL_IDS.map((id) => {
         const current = this.states.get(id);
         if (current) return { ...current };
-        const files = this.catalog[id].files;
+        const files = this.files(id);
         const total = files.reduce((n, f) => n + f.bytes, 0);
         const downloaded = files
           .filter((f) => this.present(id, f))
           .reduce((n, f) => n + f.bytes, 0);
-        return { id, state: downloaded === total ? "ready" : "missing", downloaded, total };
+        const ready =
+          downloaded === total && (!this.catalog[id].cuda || this.cuda.present(this.directory(id)));
+        return { id, state: ready ? "ready" : "missing", downloaded, total };
       }),
     };
   }
@@ -84,7 +94,7 @@ export class VoiceModelStore {
       id,
       state,
       downloaded,
-      total: this.catalog[id].files.reduce((n, f) => n + f.bytes, 0),
+      total: this.files(id).reduce((n, f) => n + f.bytes, 0),
       ...(error ? { error } : {}),
     });
     this.notify();
@@ -105,36 +115,15 @@ export class VoiceModelStore {
     signal: AbortSignal,
   ): Promise<boolean> {
     signal.throwIfAborted();
-    if (!this.present(id, file)) return false;
-    const filename = path.join(this.directory(id), file.name);
-    const before = await lstat(filename);
-    const fingerprint = `${before.size}:${before.mtimeMs}:${before.ctimeMs}`;
-    if (this.verified.get(filename) === fingerprint) return true;
-    const hash = createHash("sha256");
-    let length = 0;
-    for await (const chunk of createReadStream(filename, { signal })) {
-      signal.throwIfAborted();
-      length += chunk.length;
-      if (length > file.bytes) return false;
-      hash.update(chunk);
-    }
-    const after = await lstat(filename);
-    if (
-      length !== file.bytes ||
-      hash.digest("hex") !== file.sha256 ||
-      !after.isFile() ||
-      `${after.size}:${after.mtimeMs}:${after.ctimeMs}` !== fingerprint
-    )
-      return false;
-    this.verified.set(filename, fingerprint);
-    return true;
+    return this.present(id, file) && this.verifier.verify(this.directory(id), file, signal);
   }
 
   async ensure(id: VoiceModelId, signal: AbortSignal): Promise<string> {
     if (this.job?.id === id) throw new Error("VOICE_DOWNLOAD_BUSY");
-    for (const file of this.catalog[id].files) {
+    for (const file of this.files(id)) {
       if (!(await this.verify(id, file, signal))) throw new Error("VOICE_MODEL_MISSING");
     }
+    if (this.catalog[id].cuda) await this.cuda.ensure(this.directory(id), signal);
     signal.throwIfAborted();
     return this.directory(id);
   }
@@ -168,7 +157,7 @@ export class VoiceModelStore {
     const { id } = job;
     const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(30 * 60_000)]);
     const directory = await this.prepareDirectory(id);
-    const files = this.catalog[id].files;
+    const files = this.files(id);
     const missing: VoiceModelFile[] = [];
     let completed = 0;
     for (const file of files) {
@@ -176,13 +165,17 @@ export class VoiceModelStore {
       else missing.push(file);
     }
     const disk = await statfs(directory);
-    if (disk.bavail * disk.bsize < missing.reduce((n, f) => n + f.bytes, 0) + 16 * 1024 * 1024)
+    const expanded = this.catalog[id].cuda ? CUDA_EXPANDED_BYTES : 0;
+    if (
+      disk.bavail * disk.bsize <
+      missing.reduce((n, f) => n + f.bytes, 0) + expanded + 16 * 1024 * 1024
+    )
       throw new Error("VOICE_DISK_SPACE");
     for (const file of missing) {
       signal.throwIfAborted();
       const partial = path.join(directory, `${file.name}.part`);
       const target = path.join(directory, file.name);
-      this.verified.delete(target);
+      this.verifier.forget(directory, file);
       await unlink(partial).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
@@ -252,6 +245,10 @@ export class VoiceModelStore {
       }
     }
     signal.throwIfAborted();
+    if (this.catalog[id].cuda) {
+      this.progress(id, "verifying", completed);
+      await this.cuda.install(directory, signal);
+    }
     this.states.delete(id);
   }
 
@@ -278,9 +275,10 @@ export class VoiceModelStore {
       this.notify();
       return this.snapshot();
     }
-    for (const file of this.catalog[id].files) {
+    if (this.catalog[id].cuda) await this.cuda.remove(directory);
+    for (const file of this.files(id)) {
       const filename = path.join(directory, file.name);
-      this.verified.delete(filename);
+      this.verifier.forget(directory, file);
       await unlink(filename).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });

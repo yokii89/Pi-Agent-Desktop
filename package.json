@@ -16,6 +16,7 @@
     "check:computer-native": "node scripts/buildComputer.ts --check",
     "check:computer": "pnpm run build:computer && pnpm run build:view-sdk && tsc -p tsconfig.main.json && node scripts/computerUse/check.ts",
     "check:voice": "pnpm run build:view-sdk && tsc -p tsconfig.main.json && node scripts/voice/check.ts",
+    "check:voice-gpu": "pnpm run build:view-sdk && tsc -p tsconfig.main.json && node scripts/voice/gpuCheck.ts",
     "typecheck": "pnpm run build:view-sdk && tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.json --noEmit",
     "lint": "biome check .",
     "format": "biome format --write .",

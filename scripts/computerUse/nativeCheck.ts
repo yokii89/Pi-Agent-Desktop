@@ -76,12 +76,13 @@ try {
   try {
     const hello = await readonlyHelper.ready;
     assert.equal(hello.fixtureInput, false);
-    assert.ok(hello.capabilities.includes("guideWindowSearch"));
-    const search = await readonlyHelper.request("guideWindows", undefined);
-    assert.equal(typeof search.complete, "boolean");
+    assert.ok(hello.capabilities.includes("continuousDesktop"));
+    const search = await readonlyHelper.request("desktopWindows", {
+      query: "PiDesk Computer Fixture",
+    });
     assert.ok(search.windows.length <= 128);
     const candidate = search.windows.find((w) => w.target.pid === fixturePid);
-    assert.ok(candidate, "the metadata-only search must include the exact disposable target");
+    assert.ok(candidate, "metadata-only discovery must include the disposable target");
     assert.equal(candidate.application?.executable, "pidesk-computer-fixture.exe");
     assert.ok(
       search.windows.every((w) => !["image", "elements", "base64"].some((key) => key in w)),

@@ -505,19 +505,25 @@ pub fn execute(
         || action.task_id.len() > 64
         || action.generation.is_empty()
         || action.generation.len() > 64
-        || !(1..=32).contains(&action.sequence)
+        || action.sequence == 0
+        || action.sequence > 9_007_199_254_740_991
     {
         return Err("invalid_action".into());
     }
-    let key = format!(
-        "{}/{}/{}",
-        action.task_id, action.generation, action.sequence
-    );
-    if let Some(receipt) = desktop.receipts.get(&key) {
-        return Ok(receipt.clone());
-    }
-    if desktop.receipts.len() >= 32 {
-        return Err("action_budget".into());
+    let signature = format!("{action:?}");
+    if let Some(previous) = &desktop.receipt
+        && previous.epoch == request.epoch
+    {
+        if previous.task != action.task_id || previous.generation != action.generation {
+            return Err("stale_generation".into());
+        }
+        if action.sequence <= previous.sequence {
+            return if action.sequence == previous.sequence && signature == previous.signature {
+                Ok(previous.value.clone())
+            } else {
+                Err("stale_action".into())
+            };
+        }
     }
     let started = now_ms();
     let mut attempted = false;
@@ -577,7 +583,14 @@ pub fn execute(
     if reason.is_none() {
         receipt.as_object_mut().unwrap().remove("reason");
     }
-    desktop.receipts.insert(key, receipt.clone());
+    desktop.receipt = Some(crate::windows::ActionReceipt {
+        epoch: request.epoch,
+        task: action.task_id.clone(),
+        generation: action.generation.clone(),
+        sequence: action.sequence,
+        signature,
+        value: receipt.clone(),
+    });
     Ok(receipt)
 }
 

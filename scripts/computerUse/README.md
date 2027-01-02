@@ -1,70 +1,202 @@
-# 桌面操作：Guide 引导、前台执行、后台控件与全局按住说话
+# 桌面操作：前台执行、后台控件与语音输入
 
-当前工作区已接通 AI 自动选窗与一次确认、单窗口 Guide、前台执行、后台标准控件操作及默认关闭的全局按住说话，编排仍由 Pi SDK 会话承担。自动选窗以 156 节为准，屏幕标注以 155 节为准，权限以 154 节为准，手动共享界面以 158 节为准；更早记录按阶段保留，其旧界面和未实现清单不覆盖最新实现。规划 151 的完整桌面矩阵与实体按键/麦克风联合验收尚未完成。
+> 2027-01-02：Guide 已移除。当前工具清单为 computer_windows、computer_select_window、computer_observe、computer_locate、computer_finish，以及完全访问下的 computer_act。教学用普通文字回答，必要时使用只读观察／定位。专用自动找窗与确认卡、屏幕标注、画面变化等待、Guide 语音反馈及对应脚本已删除。顶栏的手动起始窗口入口随后移除，窗口由 AI 在已授权任务中按需发现和选择；前台截图、后台 UIA、停止／接管、动作后观察和独立完成复核保留。下方所有既有通过／失败记录均为各历史阶段证据，本次验证结果另列。
 
-## 窗口共享交互简化（规划 158，2027-01-01）
+当前桌面操作以 [规划 162](../../docs/design/162-桌面操作一次授权与跨应用长任务.md) 为准：本机首次同意后，可在用户发起的任务内跨应用连续操作，无累计任务时长、动作数或观察次数预算。编排继续使用真实 Pi SDK。下方 161／158／156 等章节均为历史记录，其中的逐轮共享、固定授权窗口、重复确认和旧预算不覆盖当前实现；实体设备与完整桌面矩阵仍未全部验收。
 
-顶栏入口改为“窗口共享”，常驻简短权限与窗口标题，完整信息留在悬停说明和面板；停止入口独立保留。手动共享移除额外同意复选框，由展示具体范围后的“确认共享”或“共享并允许操作”按钮承接同意，多个候选必须明确选择。默认共享窗口画面，后台控件置于“更多共享方式”，选择后持续显示仅共享控件文字和无截图的范围。手动共享仍为下一次本机输入准备窗口，不宣称自动开始引导。
+## 顶栏仅显示存活任务（2027-01-02）
 
-controlRenderer.tsx 复用真实 Chromium 组件验证单次同意、多候选选择、模式变化与迟到选窗响应、方式菜单键盘焦点、前后台读写、切换停止与重新确认、逐动作参数及取消；协议测试继续使用现有 Vitest。node scripts/computerUse/check.ts --guide-requests 包含该界面回归及原自动 Guide／语音界面回归，不等于完整原生或归档验收。
+空闲时不显示桌面操作入口，也不提供前往对话的中转面板。用户直接在对话中描述任务；首次同意由工具请求或设置触发，拒绝或保存失败不会建立任务。有任务时，顶栏在各页面显示真实状态、目标和暂停／继续／停止；停止或完成后立即收起并关闭详情，结果仍在原会话。详情绑定任务与当前导航，旧面板不会在新任务或返回页面时重开。
 
-本轮已通过类型检查、渲染层生产构建、相关 Biome 检查、桌面协议 Vitest（12 个文件、195 项）及上述 Chromium／真实 SDK Guide／语音回归，并检查中英文、深浅主题和次级菜单截图。验证宿主补齐 useVoiceRecording 的测试上下文，并禁用测试窗口后台节流，保证被遮挡时浮层退出和焦点归还仍能完成；这些调整仅作用于验证脚本。
+屏幕操作／控件操作（无截图）移至设置 → 内置能力 → 桌面操作，在任务开始前即可选择。继续沿用主进程当前应用运行期间的偏好，不新增持久设置；切换会暂停存活任务。既有私有 technique IPC 省略参数时只返回当前偏好，传入有效枚举时设置并返回宿主值；保持主窗口顶层 frame 校验，不授予桌面权限、不读取候选或预建任务，无公开 SDK 变化或旧协议迁移。
 
-## AI 自动选窗与一次确认共享（规划 156，2027-01-01）
+本次验证通过：pnpm typecheck、pnpm build:renderer、13 个改动 TypeScript／CSS 文件的 Biome 检查、3 个主进程文件共 50 项 Vitest，以及 node scripts/computerUse/check.ts --ui-only。界面核对双语独立首次同意、保存失败／拒绝、空闲及结束隐藏、设置中的方式选择／重开读回／失败保留、64 次更新、跨页继续与停止、旧详情不带入新任务、原会话结果及补充草稿，并运行既有合成语音专项。证据见[类型日志](../../temp/desktop-task-controls-typecheck.log)、[构建日志](../../temp/desktop-task-controls-build.log)、[主进程日志](../../temp/desktop-task-controls-tests.log)和[界面日志](../../temp/desktop-task-controls-ui.log)。本次不更新原生动作、实体设备矩阵或归档验收结论。
 
-开启桌面操作、重启会话进程并选用图片模型后，可在计划模式直接请求“教我在 Excel 中导出 PDF”。AI 通过私有 computer_request_guide 发起查找，宿主仅在本机使用已打开窗口的有界元数据。一个候选显示具体窗口并提供“共享并开始引导”；多个候选或枚举不完整时先明确选择，再用同一按钮确认。卡片说明实际接收模型、会话留存及只读范围，确认前不截图、不读 UIA、不生成缩略图或激活目标。没有匹配可在原卡片重新查找；手动选窗、共享状态和停止仍在顶栏。
+## 顶栏起始窗口入口移除（早轮记录，2027-01-02）
 
-新请求即使来自完全访问会话也只建立前台 read 任务，直接绑定原始本机输入和正在等待的真实 SDK 工具调用。工具成功返回后沿原问题观察和标注，用户自行操作，无需补发问题；不启动第二套模型循环。会话能力上限与本次只读授权分开核对。远程／未知来源、SDK 生成的后续输入、旧 Runtime、未确认或切换中的访问模式不能获得授权；已有明确授权的手动共享继续按其原范围使用。
+删除手动起始窗口折叠项及对应候选加载、选择状态、预建任务逻辑和中英文文案。窗口由 AI 在已授权任务中通过现有发现／选择工具确定；保留操作方式、当前任务状态和暂停／继续／停止。
 
-待确认、手动选窗和活动任务共用一个全局占用位，手动路径仍要求空闲。请求最多等待 120 秒，仅该请求的各层传输预算为 150 秒。查找和启动中仍可取消；停止、来源或模式变化及既有生命周期事件会撤销等待，迟到候选、批准或清理不能恢复旧请求或影响新任务。同一输入的拒绝按会话保留，不因其他会话请求而重新弹卡。候选和 choiceId 不进入模型结果、会话持久化或手机投影。原生仍为 v2，通过 guideWindowSearch 协商新增元数据能力；缺少能力时提示自动查找不可用，保留手动路径，无新增依赖或公开 SDK API。
+`pnpm typecheck`、相关 6 个 TypeScript／CSS 文件的 Biome 检查及 `node scripts/computerUse/check.ts --ui-only` 通过。界面专项核对中英文统一对话入口、草稿保留与聚焦、前后台方式切换均不枚举窗口或预建任务，并继续覆盖 64 次进度更新、原会话返回、暂停／继续／停止、补充要求、历史结果及既有连续语音上下文；[日志](../../temp/computer-start-window-ui.log)。本次未修改原生执行和模型工具链，也未重新验收归档或实体设备矩阵。
+
+## Guide 移除与本次验证（2027-01-02）
+
+已删除 `computer_request_guide`、`computer_demo_step` 及其 Runtime 注册／提示词、私有服务、IPC／preload、快照和 UI／翻译；删除 Rust 标注层、持续画面监测、原生 Guide 命令／事件／能力协商、探针、专属测试和脚本；连续语音删除 Guide 等待状态、guideFeedback 命令与专用 SDK steer 豁免。教学由普通文字回答承接，代为操作和询问步骤均通过统一的对话入口表达。通用任务窗口发现／切换仍用于已授权桌面任务，不恢复教学确认卡。
+
+观察、定位、动作、checkpoint／完成隔离复核，以及手动共享、前台截图、后台 UIA、实体接管、停止与原会话语音绑定均保留。远程／历史原本通过 `computer_` 前缀与 `desktopPrivate` 统一隔离，没有放宽该规则；旧历史中的桌面证据仍保持本机隐私。逐项审核关键词后保留无关树状导航线、通用工具载荷测试、语音合成样本文字和第三方许可。也已清理 tsc 不会自动删除的旧 Guide 编译产物。没有新增依赖、测试框架、公开 SDK API 或兼容开关；原工作区其他未提交工作保留。
+
+| 检查 | 本次结果与证据 |
+| --- | --- |
+| `pnpm typecheck` | 通过；[日志](../../temp/guide-cleanup-typecheck.log)。 |
+| `pnpm lint` | 无错误，保留 47 条既有警告、7 条提示；[日志](../../temp/guide-cleanup-lint.log)。 |
+| `pnpm test:view` | SDK 268、主进程／共享逻辑 2183、渲染纯逻辑 1483 项通过，另 4 项既有跳过；[日志](../../temp/guide-cleanup-tests.log)。随后扩展普通 RPC／扩展输入撤权和历史工具前缀隐私用例，相关两文件 16 项另行通过；未把这次定向结果写成重跑全量。 |
+| `pnpm build` | 完整构建通过，保留既有模块指令与大 chunk 提示；[日志](../../temp/guide-cleanup-build.log)。 |
+| `pnpm check:computer-native` | fmt、Clippy、11 项 Rust 测试及 release 构建通过；[日志](../../temp/guide-cleanup-native.log)。 |
+| `pnpm check:computer`（开发态完整入口） | 通过。包括原生截图／密码排除／中英文输入／去重／接管／停止／守护释放，后台 UIA 6 组及故障 9 组，真实 SDK 前后台各八步动作与独立完成复核、跨应用发现／切换／checkpoint／四次隔离复核及最终 verified，以及双语手动共享／首用同意／64 次状态更新／暂停继续／停止／连续语音三个上下文；[完整日志](../../temp/guide-cleanup-computer.log)、[后台结果](../../artifacts/computer-background/development-nQtvXa/result.json)、[故障结果](../../artifacts/computer-background-acceptance/faults-E5T96g/result.json)。 |
+| `pnpm check:voice`（开发态） | 三个入口的合成麦克风／快捷键边沿、真实 VAD、超过 30 秒收音、尾句排空、草稿／光标与原会话投递通过；[日志](../../temp/guide-cleanup-voice.log)、[语音报告](../../temp/voice-report/development/result.txt)。未下载 STT 模型。 |
+| `pnpm check:agent-runtime`（开发态） | SDK、MCP／包管理／Worker、凭据目录隔离、调度、Mobile v2、OAuth 续期、模型切换／压缩／重开通过；[日志](../../temp/guide-cleanup-runtime.log)。 |
+| Windows 解包产物 | `electron-builder --dir` 通过，独立输出到 `temp/guide-cleanup-win/win-unpacked`，未安装或发布；[打包日志](../../temp/guide-cleanup-package.log)。归档中 1572 个应用构建文件与当前构建逐字节一致，helper 和许可文件一致，无已删除 Guide 模块／命令；[一致性报告](../../temp/guide-cleanup-archive-audit.json)。 |
+| 归档完整 Computer Use | 未通过：原生 fixture 在成对输入前由 `focus_changed` 拒绝，尚未进入后续 SDK／界面阶段；[日志](../../temp/guide-cleanup-computer-packaged.log)。 |
+| 归档 `--sdk-only` | 未通过：`SDK desktop round must settle` 的 40 秒期限耗尽，未记录足够信息定位具体原因；[日志](../../temp/guide-cleanup-sdk-packaged.log)、[失败报告](../../artifacts/computer-completion/win-unpacked-9pOJeg/failure.txt)。不将其归因为已经证实的焦点问题。 |
+| 归档 `--observe-only` | 真实 SDK 前台／后台只读观察与定位、文字建议、来源拒绝、JSONL／隐私、隐藏保留与停止通过；同时通过双语首用／手动共享／教学草稿／64 次更新／暂停继续／任务结果及连续语音三个上下文界面；[日志](../../temp/guide-cleanup-observe-packaged.log)。 |
+| 归档 `--cross-app-only` | 两个同名独立进程完成真实 SDK 发现／选择、后台独立读回、checkpoint、四次隔离复核及最终 verified；权限、隐藏保留、停止和 JSONL／隐私检查通过；[日志](../../temp/guide-cleanup-cross-app-packaged.log)、[报告](../../artifacts/computer-completion/win-unpacked-gwvefN/result.txt)。 |
+| 归档语音 | 与开发态相同的三入口合成链路、真实 VAD、原生 N-API／DLL、许可及开发脚本未入包检查通过；[日志](../../temp/guide-cleanup-voice-packaged.log)、[报告](../../temp/voice-report/packaged/result.txt)。未下载或运行真实 STT 模型。 |
+| 归档 SDK Runtime | MCP／包管理／Worker、凭据隔离、调度、Mobile v2、OAuth 续期、模型切换／压缩／重开通过；[日志](../../temp/guide-cleanup-runtime-packaged.log)。 |
+
+较早清理过程中，完整入口曾因旧 Guide 模拟点击计数断言失败；该断言现只统计保留的一次按钮调用。之后的开发态焦点失败、只读／跨应用／界面专项及失败日志继续留在 `temp/guide-removal-*`，仅作为较早证据。本次开发态完整入口已通过；归档完整入口与 SDK 专项仍按上表记为失败。未降低焦点、权限、观察或完成验证，也未自动重放不确定动作。
+
+归档桌面失败的环境条件和轮次未结束原因仍待独立排查。本次未生成或安装 NSIS，未验收真实供应商准确率、实体键鼠与麦克风联合流程、锁屏／休眠、多屏／混合 DPI 或广泛第三方应用。解包构建和各专项通过不等同于完整归档 Computer Use 或实体设备矩阵通过。
+
+可复现专项在主进程编译后顺序运行，避免窗口互相干扰：
+
+```powershell
+pnpm check:computer-native
+pnpm typecheck
+pnpm lint
+pnpm test:view
+pnpm build
+pnpm check:computer
+node scripts/computerUse/check.ts --observe-only
+node scripts/computerUse/check.ts --cross-app-only
+node scripts/computerUse/check.ts --ui-only
+pnpm check:voice
+pnpm check:agent-runtime
+pnpm exec electron-builder --win --x64 --dir --publish=never -c.directories.output=temp/guide-cleanup-win
+node scripts/computerUse/check.ts --packaged temp/guide-cleanup-win/win-unpacked
+node scripts/computerUse/check.ts --packaged temp/guide-cleanup-win/win-unpacked --sdk-only
+node scripts/computerUse/check.ts --packaged temp/guide-cleanup-win/win-unpacked --observe-only
+node scripts/computerUse/check.ts --packaged temp/guide-cleanup-win/win-unpacked --cross-app-only
+node scripts/voice/check.ts --packaged temp/guide-cleanup-win/win-unpacked
+node scripts/agentRuntime/check.ts --packaged temp/guide-cleanup-win/win-unpacked
+```
+
+## 长任务状态与结果体验（规划 163，2027-01-02）
+
+本轮在 162 的执行契约上实现 [163](../../docs/design/163-桌面长任务状态与结果体验.md)。原会话、顶栏详情和托盘统一显示真实状态与当前目标，暂停解释原因，继续先重新观察，跨页可返回原会话。用户直接在对话中描述任务，由 AI 按需发现和选择窗口；顶栏只在任务存活时出现，结束结果留在原会话。代为操作与询问操作步骤均在对话中表达，实际能力仍由现有访问权限约束。设置中的操作方式使用“屏幕操作”与“控件操作（无截图）”。打开任务详情和设置不读取窗口候选或预建任务。
+
+2027-01-02 早轮顶栏入口简化复核（交互已被本次任务状态入口替代）：已移除两张示例卡片及自动填充逻辑，更新中英文提示与既有界面脚本。`pnpm typecheck`、改动代码的 Biome 检查、`pnpm build:renderer` 和 `node scripts/computerUse/check.ts --ui-only` 通过。界面脚本验证双语统一入口、原草稿保留与聚焦、操作方式切换、面板不读取窗口候选或预建任务，以及既有首用同意、进度、跨页返回、暂停／继续和停止；见[界面日志](../../temp/desktop-entry-ui.log)。自动选窗版本的首轮复核在方式回切处超时，脚本补充菜单退出及控件可用状态等待后复测通过；[早轮日志](../../temp/desktop-entry-ui-method-race.log)保留。本次只验证入口和界面，不更新原生动作或归档验收结论。
+
+任务卡按窗口汇总实际写入和独立检查，阶段不等同于整件任务完成，不显示预测百分比。暂停清除显示核对标记，再次动作使对应窗口待核对；阶段成功只更新本次实际复核的窗口，最终完成仍检查原始完整目标。快照最多包含最近 50 个窗口阶段及累计计数，最近 20 个会话的结束摘要仅保留于本次应用内存。完成／checkpoint／未确认摘要随现有 `computer_finish` 结果写入 JSONL，历史复用可读结果组件；旧记录保留兼容说明，其他工具沿用原渲染。
+
+补充要求先暂停。用户明确点击“结束本次执行并存入草稿”后，宿主核对精确任务并同步停止、打断原轮次，再追加原目标及补充到原会话草稿，等待用户检查发送。取消保留暂停；没有自动提交、动作重放或旧输入续权。所有新控制携带原会话和任务 ID，旧托盘回调不能控制新任务；语音接管改为核对当前存活任务，避免保留结束快照后误暂停其他任务。
+
+### 本轮实际验证
+
+| 范围 | 结果与证据 |
+| --- | --- |
+| 桌面协议与主进程 | 21 文件 245 项通过，覆盖真实活动、阶段失效与最终结果、受限摘要解析、精确任务控制、旧托盘回调及补充要求的中断顺序。 |
+| 语音接管与草稿 | 语音 2 文件 21 项、草稿 1 文件 50 项通过；结束快照不影响替换任务，无文字聚焦请求可投递，空白内容仍被忽略。 |
+| Chromium 与合成语音 | 双语首用、保存失败／拒绝、空会话、示例草稿与聚焦、可选起始窗口、64 次更新、紧凑卡、暂停／继续、跨页和托盘返回、补充要求及历史结果通过；同时运行既有合成麦克风及连续语音界面专项。[界面日志](../../temp/computer-163-ui-final.log)。 |
+| 真实 SDK 跨应用 | 两个同名应用完成发现／选择、独立读回、checkpoint、四次隔离复核、最终 verified、隐藏保留、停止与 JSONL 检查。[日志](../../temp/computer-163-cross-app.log)、[结果](../../artifacts/computer-completion/development-yg8ltl/result.txt)。 |
+| 类型、构建与格式 | `pnpm typecheck`、主进程编译、渲染层生产构建及相关 Biome 检查通过。[渲染构建日志](../../temp/computer-163-renderer-build.log)。 |
+
+```powershell
+pnpm typecheck
+pnpm exec tsc -p tsconfig.main.json
+pnpm build:renderer
+pnpm exec vitest run --config src/main/vitest.config.ts computer window/computerTray.test.ts ../shared/computer session/nativeComputerTasks.test.ts session/nativeServiceError.test.ts session/sessionActivity.test.ts
+pnpm exec vitest run --config src/main/vitest.config.ts voice/desktopVoiceHost.test.ts voice/desktopVoice.test.ts
+pnpm exec vitest run --config src/renderer/vitest.config.ts stores/composerDrafts.test.ts
+node scripts/computerUse/check.ts --ui-only
+node scripts/computerUse/check.ts --cross-app-only
+```
+
+界面和跨应用入口顺序运行，避免测试窗口互相干扰。两项专项均只操作本轮专用 fixture，模型使用确定性回环服务；它们不替代完整原生／SDK 检查。本轮未重新打包或安装，未重新验收实体键鼠／双 Esc、锁屏／休眠、多显示器／混合 DPI、真实麦克风或广泛第三方应用，也不承诺应用重启后恢复执行。下方 162 的失败日志与待验项仍然有效。
+
+界面早期失败保留于 `temp/computer-163-ui.log` 及 `attempt3` 至 `attempt5` 日志：先后修正开始回包与状态推送的竞态、测试对草稿入队的等待、首用直接进入后的旧计数断言，以及草稿队列误过滤无文字聚焦请求。`attempt5` 的实际界面断言已全部通过，但 PowerShell 对 Node stderr 的重定向将包装进程标为失败；最终日志显式记录 Node 原生退出码。没有放宽桌面权限、完成复核或不确定动作保护。
+
+## 一次授权与跨应用长任务（规划 162，2027-01-02）
+
+首次入口由应用级同意服务统一处理，设置保存成功后启用。已接受的同意版本只留在本机设置，不参与同步；普通任务、新会话和重启复用同意，关闭总开关保留同意，重置授权才清除。旧版本的 enabled 不视为已经接受跨应用范围，升级后需明确同意一次。拒绝、取消、停止和过期工具调用不能在同一输入中重新取得权限。
+
+`computer_windows` 分页查找窗口，`computer_select_window` 通过宿主签发的临时引用切换目标并重新观察。应用名和窗口标题进入模型；原生句柄、PID、进程创建时间留在宿主与 helper。每次动作仍精确绑定目标和新证据，换窗清理旧控件、坐标和在途完成复核。目标关闭、普通模态窗口及同标题进程重建可重新发现，不需要再次同意。计划模式只读观察、定位并提供文字建议，不注册写操作。
+
+已移除 10 分钟、32 动作、40 观察，以及 helper 连接累计 4000／4096 请求的退出限制。连接使用单调请求高水位，动作保留当前序号与回执；宿主清理已结束 SDK 调用的回执，实际调用结束后不能凭旧 callId 继续派发。快照只推送累计计数和最近 50 步，阶段图片进入私有任务目录，结束及下次启动清理。单次原生请求、图片大小与证据时效继续处理故障和无效数据，不作为累计任务预算。
+
+切页、关面板和最小化不结束任务；顶栏与独立托盘均提供状态和停止，暂停时提供继续。实体接管、语音接管、锁屏／休眠、Renderer 重载和 helper 故障清除旧观察与代次。仍存活的 SDK 调用等待本机继续；恢复后先观察，不重放不确定动作。真正退出、Runtime 退出及停止结束原输入权限，同意记录保留。
+
+`computer_finish` 支持阶段 checkpoint 及多目标条件，覆盖所有写过的窗口，逐阶段复核后检查原始完整目标，接受前再次独立观察相关窗口。关闭、遗漏、歧义和证据变化均保持未验证。后台只使用 UIA；新增工具和服务沿用私有桥接与原生 v2，无新增依赖或公开 SDK API。
+
+### 本轮实际验证
+
+| 范围 | 结果与证据 |
+| --- | --- |
+| 类型、构建、格式 | `pnpm typecheck`、完整 `pnpm build`、最终主进程编译与渲染层类型检查通过；相关 100 个 TypeScript 文件 Biome 通过。构建保留既有大 chunk 和模块指令警告。 |
+| 主进程与共享逻辑 | 270 项测试全部通过，覆盖首次同意、旧配置迁移、保存失败、关闭／重置、真实工具来源、分页、跨窗旧证据、暂停竞态、全局 IPC、托盘停止／继续、缓存和多目标复核；[JSON 报告](../../src/main/artifacts/computer-unit-results.json)。 |
+| 原生 helper | `pnpm check:computer-native` 的格式、Clippy、13 项 Rust 测试及 release 构建通过。 |
+| 超过 10 分钟 | 实际存活 619065 ms，64 次跨应用动作、189 次观察、4200 次额外请求、一次同意，停止后旧输入拒绝；[报告](../../artifacts/computer-continuous/long-Ahtlun/result.json)。 |
+| 连续跨应用与重建 | 开发态与归档分别完成 66 动作、132 观察、4200 额外请求、一次同意；覆盖两个独立同名进程、owned 模态、关闭后旧引用拒绝及同标题新进程重新发现。[开发态](../../artifacts/computer-continuous/cross-app-06UjQs/result.json)、[归档](../../artifacts/computer-continuous/cross-app-zMNFlk/result.json)。 |
+| 真实 SDK 跨应用 | 开发态与归档均从窗口发现／选择开始，在两个同名应用独立写入和读回，完成 checkpoint、四次隔离复核和完整目标 verified；[开发态](../../artifacts/computer-completion/development-vf1Myr/result.txt)、[归档](../../artifacts/computer-completion/win-unpacked-2pL5kE/result.txt)。 |
+| 后台与异常 | 开发态后台 UIA 6 组及故障 9 组通过，含控件重建、目标退出、迟到撤权、Invoke 生效后阻塞、停止绕过 UIA 阻塞及有界故障；[后台](../../artifacts/computer-background/development-yHtoK8/result.json)、[异常](../../artifacts/computer-background-acceptance/faults-gxeAnY/result.json)。 |
+| Chromium | 开发态 Guide／真实 SDK 语音 steer 与界面专项通过；归档界面专项通过。覆盖双语首用卡、保存失败、拒绝、64 次进度更新、切页重挂载、暂停／继续、全局停止及合成语音。[开发态日志](../../temp/computer-162-guide-final-development.log)、[归档界面日志](../../temp/computer-162-ui-packaged.log)。 |
+| 独立 Windows 归档 | 仅构建 `--dir`，未安装或发布；35 份关键宿主／Runtime／共享协议／preload 模块与当前构建逐字节一致，helper 和许可文件一致；[一致性报告](../../artifacts/computer-continuous/packaged-consistency.json)。 |
+
+```powershell
+pnpm check:computer-native
+pnpm typecheck
+pnpm build
+pnpm exec vitest run --config src/main/vitest.config.ts computer nativeComputerTasks sessionActivity nativeServiceError desktopVoice promptOrigin desktopPrivacy settingsSync computerTray
+node scripts/computerUse/continuousCheck.ts --long
+node scripts/computerUse/check.ts --cross-app-only
+pnpm exec electron-builder --win --x64 --dir --publish=never --config.directories.output=temp/computer-162-win
+node scripts/computerUse/check.ts --packaged temp/computer-162-win/win-unpacked --cross-app-only
+node scripts/computerUse/check.ts --packaged temp/computer-162-win/win-unpacked --ui-only
+node scripts/computerUse/continuousCheck.ts --packaged temp/computer-162-win/win-unpacked
+```
+
+`--cross-app-only` 只验证真实 SDK 跨应用闭环；`--ui-only` 只验证 Chromium 与合成语音界面，不运行 SDK 桌面轮次。两者均不替代完整原生／SDK 检查。脚本只操作本轮启动的专用 fixture，模型为确定性回环服务，不调用付费供应商。
+
+### 未通过及未验收
+
+完整 `pnpm check:computer` 本轮停在独立原生 fixture 的 `focus_changed`；最终 `--sdk-only` 也在前台第 3 轮动作被相同焦点检查拒绝。[完整入口](../../temp/computer-162-development.log)、[原生输入](../../temp/computer-162-native-input.log)、[SDK 最终复跑](../../temp/computer-162-sdk-final-development-attempt2.log) 均保留为失败。更早 SDK 全轮通过记录保留，但不作为最终构建的全轮通过声明。
+
+独立 Guide 的 10 组中 8 组通过，另两组在遮挡前台归属／模拟用户激活时失败；归档的 Guide＋UI 联合入口在模拟用户激活阶段失败，尚未到达 UI。归档后台入口同样在 fixture 初始前台状态为 other 而非 cover 时失败。上述前台归属问题没有通过放宽产品焦点校验、跳过失败断言或自动重放输入处理；[Guide 报告](../../artifacts/computer-guide/development-K1cs8i/result.json)、[归档联合日志](../../temp/computer-162-guide-packaged.log)、[归档后台日志](../../temp/computer-162-background-packaged.log)。界面专项随后通过，不能将其当作上述联合入口通过。
+
+连续跨应用最终复跑曾出现一次 uncertain 回执，未重放该动作，报告保留于 [首次失败](../../artifacts/computer-continuous/cross-app-2XAwh1/result.json)；增加有界原生回执／观察时间诊断后，独立新任务通过，但该次不确定结果根因尚未确认。后台故障首轮还保留了旧的“目标退出即结束任务”断言失败，已按 162 改为检查任务保留、旧控件不能执行及显式停止后的输入失效；[原报告](../../artifacts/computer-background-acceptance/faults-Ttww1t/result.json)。这些记录不用于推断长期稳定性。
+
+实体键鼠与双 Esc、真实锁屏／休眠、多显示器／混合 DPI、真实麦克风及广泛第三方应用仍待真机验收；不宣称规划 151／P3 或完整桌面矩阵已验收。
+
+## 历史：完全访问连续操作（规划 161，2027-01-02 验证）
+
+完全访问下，在顶栏选定窗口和操作方式并点击“共享并允许操作”，即允许本次任务连续执行已支持的点击、输入、滚动等动作，无需逐步确认。中英文共享说明、访问模式提示及设置已同步更新；动作确认弹窗、私有确认 IPC、快照字段和额外等待预算已移除。计划模式和 AI 自动选窗的 Guide 仍为只读；变更权限、窗口或操作方式须重新共享，停止与接管入口保留。完整契约见 [161](../../docs/design/161-完全访问连续桌面操作.md)。
+
+宿主仍逐步核对本机输入、Runtime、窗口身份和几何、权限与最新观察，在最后一次异步权限核对之后同步复查任务和观察。每个动作返回独立回执及新证据，去重、不确定结果不自动重放、任务预算和独立完成复核保持。没有新增依赖、持久授权、公开 SDK API 或原生协议版本。
+
+本轮完成类型检查、完整构建、相关主进程／共享逻辑 Vitest（15 个文件、220 项），Biome 无错误（仓库保留 47 条警告、11 条提示）。开发态及独立归档的完整入口均通过：原生输入／停止／释放、后台 UIA 6 组、异常撤权 9 组、Guide 10 组、真实 SDK、JSONL、Chromium 和合成麦克风。SDK 在前台和后台各连续执行 8 个动作（7 次中英文全文替换、1 次按钮调用），逐步核对新证据并完成隔离视觉／语义复核。Chromium 覆盖双语自动操作告知、前后台各 8 次进度更新无动作弹窗、停止及原共享生命周期。
 
 ```powershell
 pnpm typecheck
 pnpm lint
-pnpm test:view
-pnpm check:computer-native
+pnpm exec vitest run --config src/main/vitest.config.ts computer nativeComputerTasks promptOrigin desktopPrivacy settingsSync
 pnpm build
 node scripts/computerUse/check.ts
-pnpm exec electron-builder --win --x64 --dir --publish=never '--config.directories.output=temp/computer-guide-156-win-20270101'
-node scripts/computerUse/check.ts --packaged temp/computer-guide-156-win-20270101/win-unpacked
-node scripts/agentRuntime/check.ts
-node scripts/agentRuntime/check.ts --packaged temp/computer-guide-156-win-20270101/win-unpacked
-
-# 新流程专项：保留真实宿主、原生、SDK、Chromium 和语音界面，跳过独立原生矩阵。
-node scripts/computerUse/check.ts --guide-requests
-node scripts/computerUse/check.ts --packaged temp/computer-guide-156-win-20270101/win-unpacked --guide-requests
+pnpm exec electron-builder --win --x64 --dir --publish=never --config.directories.output=temp/computer-continuous-win
+node scripts/computerUse/check.ts --packaged temp/computer-continuous-win/win-unpacked
+node scripts/computerUse/matrixCheck.ts --automatic
 ```
 
-以上构建、类型、原生检查、Vitest、开发态与归档完整入口及两种环境的 SDK 回归均通过。新流程专项也分别通过：生产宿主和真实 SDK 在计划模式与完全访问下各完成一次只读确认、两步实际标注、专用 fixture 模拟用户点击和独立新观察；取消后再次调用不弹卡，远程与未知来源被拒绝。SDK 检查 JSONL、手机脱敏及模型结果无候选／原生身份。Chromium 使用真实 ComputerGuideRequest 和顶栏组件，覆盖中英文、纯文本标题、单／多候选、键盘选择、不完整和弱匹配、重新查找、启动中取消、到期、迟到推送／初始快照、缺失条件入口及顶栏停止。
+完整日志见 [开发态](../../temp/computer-continuous-development.log) 和 [独立归档](../../temp/computer-continuous-packaged.log)。后台报告为 [开发态](../../artifacts/computer-background/development-BVQMBF/result.json) 与 [归档](../../artifacts/computer-background/win-unpacked-R40GEn/result.json)，异常报告为 [开发态](../../artifacts/computer-background-acceptance/faults-CfCAOU/result.json) 与 [归档](../../artifacts/computer-background-acceptance/faults-RT9VPl/result.json)，Guide 报告为 [开发态](../../artifacts/computer-guide/development-CAAFm1/result.json) 与 [归档](../../artifacts/computer-guide/win-unpacked-u6CDTi/result.json)。归档的 10 份关键宿主、Runtime、共享协议、文案与 preload 模块和当前构建逐字节一致，原生 helper 哈希一致；原生资源仅 helper 和许可。归档独立生成，未安装或发布。
 
-最终相关 Vitest 复验为 57 项；原生 fmt／Clippy／13 项测试／release 通过。Biome 无错误，保留 47 条既有警告与 9 条提示。归档的 18 份关键宿主、Runtime、共享协议、preload 与渲染文件和当前构建逐字节一致，原生 helper 的 SHA-256 一致；原生资源只有 helper 和许可，没有 fixture、源码或工具链。归档独立生成，未安装或发布。
+自动矩阵在当前单显示器、DPI 144 环境通过输入映射及移动／缩放／最小化拒绝两组，另外 8 项明确标为待验或条件不足，见 [报告](../../artifacts/computer-matrix/automatic-uU8a3s/report.md)。该入口使用确定性会话、模型与已确认访问状态替身，生产宿主和原生派发保持真实；真实 SDK 的模式注册与权限校验由上面的完整入口覆盖。实体键鼠、双 Esc、锁屏／休眠、真实麦克风联合流程、多显示器／混合 DPI 和完整桌面矩阵继续待验。付费模型、普通第三方应用及安装升级未在本轮执行。
 
-完整日志见 [开发态](../../artifacts/computer-guide-156/development-full.log)、[归档](../../artifacts/computer-guide-156/packaged-full.log)，新流程专项见 [开发态](../../artifacts/computer-guide-156/development.log) 和 [归档](../../artifacts/computer-guide-156/packaged.log)。首次归档后台故障回归的光标变化和取消失败另保留在 [原日志](../../artifacts/computer-guide-156/packaged-full-attempt1.log) 与 [原生回执](../../artifacts/computer-background-acceptance/faults-V1syfi/result.json)，最终使用新的专用窗口完整通过，没有放宽产品保护或重放不确定动作。开发探针改为异步等待，并在一次前台切换请求后等待 OS 确认目标实际成为前台，再向核对过 PID／HWND／类名／EXE 的专用窗口发送一次模拟输入；此逻辑不进入产品 helper。
+确定性本机模型只处理桌面工具与隔离复核，测试配置关闭自动压缩以容纳连续截图，产品压缩设置不变。测试在原生派发前限制精确 fixture 动作；竞态仅暂停测试后端的执行前校验，不向产品增加确认入口。菜单焦点检查使用 preventScroll，避免测试聚焦触发滚动关闭。早期后台撤权中止、菜单检查失败及 SDK Guide 服务超时保留在 temp/computer-continuous-development-attempt1.log 至 attempt3.log；后台撤权中止与 Guide 服务超时的根因尚未确定，最终使用新建专用窗口完整通过，不据此推断长期稳定性。SDK 脚本现保留首个底层动作错误，并在解析模型工具结果前报告服务错误所在轮次。自动矩阵首轮缺少 live 访问模式的测试替身导致拒绝，修正测试状态后通过，原记录见 temp/computer-continuous-matrix-attempt1.log。
 
---guide-requests 不能替代完整入口。新请求的全部普通应用竞态、实体键鼠与麦克风联合流程、锁屏／休眠、更多系统和显示布局继续保留人工实测，不以本机回环模型、fixture 或事件注入宣称完整真机矩阵通过。契约与验收清单见 [156](../../docs/design/156-AI自动选窗与一次确认共享.md)。
+使用更新构建时需重启应用及原会话进程，再在完全访问下重新共享窗口。
 
-## Guide 屏幕标注与分步引导（规划 155，2027-01-01）
+## 历史：窗口共享交互简化（规划 158，2027-01-01）
 
-开启桌面操作后，切到计划模式，在顶栏选择“前台窗口”并明确共享，再请求“教我怎么做”。computer_demo_step 的可选 annotations 在原窗口上画出 1–6 处方框／箭头、编号与短说明；用户自行操作。标注层不激活、不挡点击，位于原窗口之上、无关覆盖窗之下。输入、内容／几何变化或目标失效即清除旧标注；输入或画面变化后重新观察再给下一步，等待上限 60 秒。后台 UIA 没有截图，继续使用文字建议；切换方式须重新共享。完整范围与限制见 [155](../../docs/design/155-Guide屏幕标注与分步引导.md)。
+顶栏入口改为“窗口共享”，常驻简短权限与窗口标题，完整信息留在悬停说明和面板；停止入口独立保留。手动共享移除额外同意复选框，由展示具体范围后的“确认共享”或“共享并允许操作”按钮承接同意，多个候选必须明确选择。默认共享窗口画面，后台控件置于“更多共享方式”，选择后持续显示仅共享控件文字和无截图的范围。手动共享仍为下一次本机输入准备窗口，不宣称自动开始引导。
 
-```powershell
-# 已完成当前构建时可单独验证；不把 fixture 加入归档。
-node scripts/computerUse/guideCheck.ts
-node scripts/computerUse/guideCheck.ts --packaged temp/computer-guide-155-win-20270101/win-unpacked
-# 完整入口同时验证真实 SDK、归档宿主与 Chromium 界面。
-pnpm check:computer
-node scripts/computerUse/check.ts --packaged temp/computer-guide-155-win-20270101/win-unpacked
-```
+controlRenderer.tsx 复用真实 Chromium 组件验证单次同意、多候选选择、模式变化与迟到选窗响应、方式菜单键盘焦点、前后台读写、切换停止与重新确认、自动执行范围、无动作弹窗及停止；协议测试继续使用现有 Vitest。当前可用 node scripts/computerUse/check.ts --ui-only 验证窗口共享及语音界面，不等于完整原生或归档验收。
 
-guideCheck.ts 已进入默认完整入口，各 10 组验证真实 GDI 绘图／中英文标注、焦点／光标／点击穿透、独立截图不含标注、内容／遮挡／移动／最小化与旧观察、到期和迟到清除隔离、队列阻塞时停止、helper 退出，以及只读宿主连续两次用户步骤后的 3 次观察与 0 次动作。探针只接受本轮专用 fixture 的 PID、HWND、类名和规范化 EXE 路径；绘图检查和模拟输入留在开发 fixture，不进入产品协议。单独 --packaged 只选择归档 helper，宿主仍来自当前 dist，不能代替完整归档 SDK 入口。
+本轮已通过类型检查、渲染层生产构建、相关 Biome 检查、桌面协议 Vitest（12 个文件、195 项）及上述 Chromium／真实 SDK Guide／语音回归，并检查中英文、深浅主题和次级菜单截图。验证宿主补齐 useVoiceRecording 的测试上下文，并禁用测试窗口后台节流，保证被遮挡时浮层退出和焦点归还仍能完成；这些调整仅作用于验证脚本。
 
-开发态和独立归档 temp/computer-guide-155-win-20270101/win-unpacked 的完整入口均通过。Guide 报告为 [开发态](../../artifacts/computer-guide/development-Li4kau/result.json) 和 [解包态](../../artifacts/computer-guide/win-unpacked-9Ev3C4/result.json)，同目录保留实际绘图位图和独立状态回执。真实 SDK 新增计划模式两步跟随，实际工具中没有 computer_act，每次用户模拟点击后返回新证据；JSONL 保存与远程脱敏沿用原契约。完整日志为 temp/computer-guide-155-development-idle.log、temp/computer-guide-155-packaged.log；活跃桌面下的早期接管中止另有日志保留，没有关闭安全检查或重放动作。
+## 历史：Guide 自动找窗与屏幕标注（155／156，已移除）
 
-SDK 268 项、主进程／共享逻辑 1996 项（4 项既有跳过）、渲染层纯逻辑 1450 项、TypeScript、应用构建及原生格式／Clippy／13 项测试／release 通过；Biome 无错误，保留 47 条既有警告与 9 条提示。归档核心模块与原生 EXE 和当前产物逐字节一致，电脑资源仅 helper 和许可，未安装或发布。fixture 的 DPI 96 与纯逻辑负坐标测试不能替代实体键鼠、锁屏／休眠、更多系统／显示布局和普通应用矩阵；仍按 155 与原清单继续验收。
+2027-01-01 的设计、开发态与归档绘图／SDK 实测、失败记录和证据路径保留于 [155](../../docs/design/155-Guide屏幕标注与分步引导.md) 与 [156](../../docs/design/156-AI自动选窗与一次确认共享.md)。其专用工具、协议、原生图层、探针与脚本已于 2027-01-02 删除；旧专项参数及 Guide 验证命令不再可执行，历史结果不代表当前构建通过。
 
-## 权限与入口整合（规划 154，2027-01-01）
+## 历史：权限与入口整合（规划 154，2027-01-01）
 
-设置仍只有一个桌面操作总开关。输入栏已有访问模式决定权限：计划模式仅查看，完全访问允许已实现的动作并逐次确认。顶栏仅管理窗口、前台窗口／后台控件方式、明确共享、状态及停止；两种方式在计划模式下均可观察、定位和建议。后台没有截图，文字模型可用；只读不能 Invoke 或替换文字。权限和方式在私有契约中分别为 permission（read／write）与 technique（foreground／background），不新增公开 SDK 权限 API，原生 v2 动作协议不变。完整契约见 [154](../../docs/design/154-桌面操作权限与入口整合.md)。
+设置仍只有一个桌面操作总开关。输入栏已有访问模式决定权限：计划模式仅查看，完全访问在本次明确共享后可连续执行已实现的动作，无需逐步确认。顶栏仅管理窗口、前台窗口／后台控件方式、明确共享、状态及停止；两种方式在计划模式下均可观察、定位和建议。后台没有截图，文字模型可用；只读不能 Invoke 或替换文字。权限和方式在私有契约中分别为 permission（read／write）与 technique（foreground／background），不新增公开 SDK 权限 API，原生 v2 动作协议不变。完整契约见 [154](../../docs/design/154-桌面操作权限与入口整合.md)。
 
 宿主使用真实 Runtime 工具与计划状态、已确认的 live 访问模式、设置及进程身份，在确认和原生派发前重新核对；旧扩展的直接模式事件也先撤权，直到扩展明确确认后才允许新共享。计划模式变化、未解析、Runtime 变化或关闭开关废止旧任务；只读升级、方式和目标切换都要重新同意。面板关闭和输入框重建保持既有生命周期。共享状态推送先于开始回包、停止回包与重开面板的竞态已有 Chromium 回归。
 
@@ -95,7 +227,7 @@ SDK 268 项、主进程／共享逻辑 1982 项（4 项既有跳过）、渲染�
 
 ## 后台 UIA（规划 153，2027-01-01）
 
-在顶栏桌面面板明确选择“后台控件”并重新同意后，下一轮本机任务可在所选窗口失去焦点或被遮挡时读取控件、精确定位，并逐次确认 Invoke 点击或可写 ValuePattern 全文替换。没有截图、坐标/键盘/插入回退，也不自动切换授权模式。观察与 pattern 复用关闭 AutoSetFocus 的 CUIAutomation8 实例；目标、Runtime、本机输入、执行代次、计划门禁及停止生命周期保持绑定。完整契约见 [153](../../docs/design/153-后台UIA控件操作.md)。
+在顶栏桌面面板明确选择“后台控件”并重新同意后，下一轮本机任务可在所选窗口失去焦点或被遮挡时读取控件、精确定位，并在本次任务中自动执行 Invoke 点击或可写 ValuePattern 全文替换。没有截图、坐标/键盘/插入回退，也不自动切换授权模式。观察与 pattern 复用关闭 AutoSetFocus 的 CUIAutomation8 实例；目标、Runtime、本机输入、执行代次、计划门禁及停止生命周期保持绑定。完整契约见 [153](../../docs/design/153-后台UIA控件操作.md)。
 
 `pnpm check:computer` 已包含 `backgroundCheck.ts`。它只操作专用 Win32 fixture：独立输入队列的覆盖窗口、密码/只读/禁用/重名控件与固定状态变化，通过应用自己的回执验证前台窗口、光标、字段值、按钮次数和覆盖窗口输入。成功与拒绝路径均验证动作幂等；故意激活的异步 Invoke 返回不确定，绝不重放或恢复焦点。报告输出至 `artifacts/computer-background/`。真实 SDK 后台轮次和 Chromium 双语授权/确认界面也包含在同一入口。
 
@@ -119,7 +251,7 @@ node scripts/computerUse/backgroundApplicationsCheck.ts --only browser --browser
 
 可在浏览器参数前加 `--packaged <解包目录>` 选择归档 helper；生产任务仲裁器从当前构建的 `dist/` 加载，因此该选项不是归档宿主与 SDK 的整体验收。默认 `pnpm check:computer` 仍仅使用专用窗口，普通应用入口须单独执行。
 
-普通应用测试通过生产任务仲裁器和真实 helper 进行 UIA-only 观察、精确定位、逐动作确认、全文替换、Invoke、新观察和独立 finish。分别核对无遮挡但失焦、完全遮挡两种状态。开发专用监测窗口记录真实前台 HWND、键盘焦点 HWND、光标和覆盖窗输入；字符映射表用所选字符插入后的完整值核对点击次数。本地网页仅由字面量回环地址提供，通过页面独立上报的字段值、按钮计数和结果验证浏览器动作；另在确认期间以相同属性重建 DOM 控件，要求旧控件拒绝、新观察后才可重新定位。宿主重复调用和原生重复序号都须返回既有回执，不再次生效。这里使用固定测试动作和测试 owner，不调用付费模型，不把该入口当作真实会话 Runtime 的全部生命周期验收。
+普通应用测试通过生产任务仲裁器和真实 helper 进行 UIA-only 观察、精确定位、逐步执行校验、全文替换、Invoke、新观察和独立 finish。分别核对无遮挡但失焦、完全遮挡两种状态。开发专用监测窗口记录真实前台 HWND、键盘焦点 HWND、光标和覆盖窗输入；字符映射表用所选字符插入后的完整值核对点击次数。本地网页仅由字面量回环地址提供，通过页面独立上报的字段值、按钮计数和结果验证浏览器动作；另在测试后端的执行前校验期间以相同属性重建 DOM 控件，要求旧控件拒绝、新观察后才可重新定位。宿主重复调用和原生重复序号都须返回既有回执，不再次生效。这里使用固定测试动作和测试 owner，不调用付费模型，不把该入口当作真实会话 Runtime 的全部生命周期验收。
 
 字符映射表的 RichEdit 会在 `ValuePattern` 值末尾追加 CR 段落标记。输入虽已生效，精确替换回执必须保持 `verification: failed`；报告将其列为 `limited`，不裁剪读回值、不放宽精确检查、不自动重试。随后 Select 的结果按实际所选字符与完整读回值独立核对。
 
@@ -135,7 +267,7 @@ node scripts/computerUse/backgroundFaultCheck.ts
 
 ## P3 按住说话当前实现（2026-12-31）
 
-「设置 → 语音输入」可启用全局按住说话并选择 Ctrl+Shift+Space、Ctrl+Shift+F9 或 Alt+Shift+F9，保存后生效；旧配置默认关闭。须先启用桌面操作、准备本机 STT，并从会话顶栏选择和授权窗口。主窗口保持可见，可在所选应用获得焦点时按住录音，松开转写。原任务仍有效且会话空闲时，宿主按本机来源提交到绑定会话，继续沿用同一 SDK 工具与逐动作确认。
+「设置 → 语音输入」可启用全局按住说话并选择 Ctrl+Shift+Space、Ctrl+Shift+F9 或 Alt+Shift+F9，保存后生效；旧配置默认关闭。须先启用桌面操作、准备本机 STT，并从会话顶栏选择和授权窗口。主窗口保持可见，可在所选应用获得焦点时按住录音，松开转写。原任务仍有效且会话空闲时，宿主按本机来源提交到绑定会话，继续沿用同一 SDK 工具与本次窗口共享授权。
 
 宿主锁定原会话、Runtime、任务、目标及执行代次；忙碌、切会话/窗口或授权失效时保留原会话草稿，不自动排队/插队。执行中说话先接管并停止桌面输入，新文字只入原草稿，需用户重新授权和发送。快捷键边沿使用独立 gestureId，不和停止代次混用；冲突和不兼容 helper 明确显示不可用。录音/转写状态及取消由主窗口和托盘提供，普通麦克风按钮仍只回填草稿。完整使用、生命周期与限制见[语音输入说明](../voice/README.md)。
 
@@ -145,7 +277,7 @@ node scripts/computerUse/backgroundFaultCheck.ts
 
 后续补充 3 项宿主生命周期回归，覆盖旧录音松开时保留新会话已经复用的选择器/任务监测进程；与 15 项语音回归一起通过。SDK Runtime 开发态与归档集成均通过。最终归档桌面 SDK 回归曾有一次 Application service timeout，测试脚本将错误文本当作 JSON 导致诊断不明确；已补充步骤及受限错误类别，隔离重跑完整入口通过。超时根因尚未定位，保留此失败记录，不据此估算稳定性。
 
-## P2 当前实现（2026-12-31）
+## P2 历史实现（2026-12-31）
 
 - 顶栏管理面板提供“仅查看”（查看窗口、解释界面并提供操作建议）和“允许操作”（逐个确认后操作所选窗口）。模式切换清除已有同意；本机选择目标并同意后，授权绑定下一轮本机输入、真实 Runtime 实例、任务和执行代次。远程、未知来源、排队/steer 变化、切换会话、隐藏/最小化、重载/退出和锁屏/休眠会撤销授权。关闭面板与输入框重建保留共享。
 - 会话注册 `computer_observe`、`computer_demo_step`、`computer_act` 和 `computer_finish`。`computer_act` 每次一个动作，逐次显示实际窗口、控件、语义和完整参数并等待本机确认，主进程在确认后再次复核计划状态、身份和观察。演示及计划模式不能执行。
@@ -207,7 +339,7 @@ node scripts/computerUse/check.ts --packaged temp/computer-p2-win/win-unpacked -
 node scripts/computerUse/check.ts --live-task reconciliation --live-newapi 688 gpt-6.1-sol
 ```
 
-此入口启动专用原生窗口 `PiDesk Expense Reconciliation`，复用真实 SDK Runtime、生产宿主与 helper。模型先从窗口读取票据和规则，自行计算并填写九个字段，包括餐费限额、个人软件费用剔除及预支款抵扣；复核草稿后读取新出现的酒店发票更正，修改受影响金额和审批路线，通过 Memo 的 End 快捷键与 Unicode 插入追加中英文说明，最后仅提交一次，并调用 `computer_finish` 独立取证。提示词不提供票据数值或计算答案。自动审批仅限该窗口的指定控件、输入格式和复核/提交顺序，由原生窗口回执及独立算式核对结果；生产任务预算与逐次确认契约保持不变。
+此入口启动专用原生窗口 `PiDesk Expense Reconciliation`，复用真实 SDK Runtime、生产宿主与 helper。模型先从窗口读取票据和规则，自行计算并填写九个字段，包括餐费限额、个人软件费用剔除及预支款抵扣；复核草稿后读取新出现的酒店发票更正，修改受影响金额和审批路线，通过 Memo 的 End 快捷键与 Unicode 插入追加中英文说明，最后仅提交一次，并调用 `computer_finish` 独立取证。提示词不提供票据数值或计算答案。自动审批仅限该窗口的指定控件、输入格式和复核/提交顺序，由原生窗口回执及独立算式核对结果；生产任务预算保持不变；按 161 在本次共享内自动执行，精确动作范围由测试后端派发前限制。
 
 2026-12-31，`688 / gpt-6.1-sol` 在开发态通过：16 次确认动作、21 次工具调用，耗时 108.6 秒；酒店费用由 1284.00 元改为 856.00 元，实付由 1597.00 元改为 1169.00 元，审批路线由 Finance 改为 Manager。中英文备注保留原文并追加更正说明，原生窗口只收到一次最终提交；每次动作均核对执行回执和动作后新捕获，最终状态为 `verified`，JSONL 图像检查通过。凭证、模型、认证与默认设置文件均与测试前一致。
 
@@ -246,7 +378,7 @@ node scripts/computerUse/matrixCheck.ts --automatic
 node scripts/computerUse/matrixCheck.ts --interactive
 ```
 
-`matrixCheck.ts` 创建独立 Electron 档案和专用原生窗口 `PiDesk Hardware Matrix`，不读取模型凭证，也不发模型请求。会话身份和模型可用性由确定性测试绑定提供；窗口授权、逐次确认、观察与执行、撤权及锁屏监听复用生产 `ComputerHost` / `TaskBroker` / helper。只有这个开发用 fixture 接受受限的布局/阶段控制命令，不增加生产协议或工具。结构化结果、时序、Markdown 报告和专用窗口截图保存在 `artifacts/computer-matrix/` 的每次运行目录。
+`matrixCheck.ts` 创建独立 Electron 档案和专用原生窗口 `PiDesk Hardware Matrix`，不读取模型凭证，也不发模型请求。会话身份和模型可用性由确定性测试绑定提供；窗口授权、逐步校验、观察与自动执行、撤权及锁屏监听复用生产 `ComputerHost` / `TaskBroker` / helper。只有这个开发用 fixture 接受受限的布局/阶段控制命令，不增加生产协议或工具。结构化结果、时序、Markdown 报告和专用窗口截图保存在 `artifacts/computer-matrix/` 的每次运行目录。
 
 自动项以原生物理像素枚举当前显示器，在每个可用工作区内放置专用窗口，执行中英文 UIA 替换与真实指针坐标动作，由控件独立统计指针回执；随后移动和缩放窗口，确认旧观察动作被拒绝，最小化后再次拒绝，按钮回执须保持不变。没有实际副屏、负坐标布局或不同 DPI 时分别记录 `unavailable`，不创建虚拟布局来替代硬件验收。
 
@@ -282,7 +414,7 @@ node scripts/computerUse/check.ts --observe-only
 
 `--observe-only` 仅跳过原生输入 fixture 校验，仍会启动专用 fixture 窗口完成观察/演示验证；不向普通应用注入输入。本次未重跑解包/安装产物、物理双 Esc、全局快捷键或真实麦克风。下文原 P0 记录中的“当前”保留为该阶段历史，不覆盖本节的工作区状态；未完成的整体验收仍须继续。
 
-## 当前落点
+## P0 历史落点
 
 | 模块 | 已实现内容 |
 | --- | --- |

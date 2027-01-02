@@ -31,6 +31,7 @@ const manifest: VoiceModelManifest = {
 };
 const catalog: Record<VoiceModelId, VoiceModelManifest> = {
   "whisper:small": manifest,
+  "whisper:small-cuda": manifest,
   "whisper:turbo": manifest,
   "parakeet:v3": manifest,
   "canary:180m-flash": manifest,

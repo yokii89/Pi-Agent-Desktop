@@ -1,0 +1,207 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  background: var(--color-bg-surface);
+  border-radius: var(--radius-overlay-item);
+  min-width: 0;
+}
+.card p,
+.results p {
+  margin: 0;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+.heading > svg {
+  flex-shrink: 0;
+}
+.heading strong,
+.goal,
+.stageTitle {
+  color: var(--color-text);
+}
+.heading strong {
+  white-space: nowrap;
+}
+.target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goal {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow: auto;
+}
+.compact .goal {
+  max-height: 3.2em;
+}
+.caption,
+.stageStatus {
+  color: var(--color-text-muted);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+.stages {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  max-height: 32vh;
+  overflow: auto;
+}
+.stages li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+  overflow-wrap: anywhere;
+}
+.stages li > svg {
+  flex-shrink: 0;
+  margin-top: var(--spacing-xs);
+}
+.stageStatus {
+  margin-left: var(--spacing-sm);
+}
+.details summary {
+  cursor: pointer;
+}
+.details ol {
+  padding-left: var(--spacing-lg);
+  max-height: 24vh;
+  overflow: auto;
+}
+.session {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-sm);
+}
+.session textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-overlay-item);
+  padding: var(--spacing-sm);
+  resize: vertical;
+}
+.panel {
+  gap: var(--spacing-md);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+}
+.panel .heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.eyebrow {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+}
+.panel .state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-hover);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.state::before {
+  content: "";
+  width: calc(var(--spacing-xs) * 1.5);
+  height: calc(var(--spacing-xs) * 1.5);
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+}
+.panel[data-state="active"] .state,
+.panel[data-state="armed"] .state {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-fg);
+}
+.panel[data-state="paused"] .state {
+  background: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  color: var(--color-warning);
+}
+.panel .goal {
+  color: var(--color-text-strong);
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.window {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+.panel .window > svg,
+.panel .window > span {
+  flex-shrink: 0;
+}
+.window strong {
+  color: var(--color-text);
+  font-weight: 500;
+}
+.panel .results,
+.panel .actions,
+.panel .details {
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--color-border);
+}
+.panel .stageTitle {
+  font-weight: 500;
+}
+.panel .stages li > div {
+  min-width: 0;
+}
+.panel .stages li > svg {
+  color: var(--color-text-muted);
+}
+.panel .actions {
+  align-items: center;
+}
+.panel .stop {
+  margin-left: auto;
+  background: transparent;
+  border-color: var(--color-border-strong);
+  color: var(--color-danger);
+}
+.panel .stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 10%, transparent);
+  border-color: var(--color-danger);
+  filter: none;
+}
+.panel [role="alert"] {
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}

@@ -24,15 +24,14 @@ pub struct Request {
 pub enum Command {
     Hello,
     Windows,
-    GuideWindows,
+    DesktopWindows {
+        query: Option<String>,
+        offset: Option<usize>,
+    },
+    DesktopWindow(Target),
     Observe(Target),
     ObserveControls(Target),
     Act(ActionRequest),
-    Guide(GuideRequest),
-    ClearGuide {
-        #[serde(rename = "guideId")]
-        guide_id: String,
-    },
     Watch {
         enabled: bool,
     },
@@ -66,82 +65,6 @@ pub struct Target {
     pub hwnd: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct GuideRequest {
-    pub guide_id: String,
-    pub task_id: String,
-    pub generation: String,
-    pub observation_id: String,
-    pub target: Target,
-    pub marks: Vec<GuideMark>,
-    pub expires_at_ms: u64,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
-pub enum GuideMark {
-    Box {
-        bounds: [i32; 4],
-        label: String,
-        number: u32,
-    },
-    Arrow {
-        from: [i32; 2],
-        to: [i32; 2],
-        label: String,
-        number: u32,
-    },
-}
-
-impl GuideRequest {
-    pub fn valid(&self, width: i32, height: i32) -> bool {
-        let id = |s: &str| {
-            !s.is_empty()
-                && s.len() <= 64
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        };
-        let point = |p: &[i32; 2]| p[0] >= 0 && p[1] >= 0 && p[0] < width && p[1] < height;
-        id(&self.guide_id)
-            && id(&self.task_id)
-            && id(&self.generation)
-            && id(&self.observation_id)
-            && !self.marks.is_empty()
-            && self.marks.len() <= 6
-            && self.expires_at_ms > now_ms()
-            && self.expires_at_ms <= now_ms() + 60_000
-            && self.marks.iter().enumerate().all(|(i, mark)| {
-                let (label, number, geometry) = match mark {
-                    GuideMark::Box {
-                        bounds: b,
-                        label,
-                        number,
-                    } => (
-                        label,
-                        number,
-                        b[0] >= 0
-                            && b[1] >= 0
-                            && b[2] > 0
-                            && b[3] > 0
-                            && b[0].checked_add(b[2]).is_some_and(|x| x <= width)
-                            && b[1].checked_add(b[3]).is_some_and(|y| y <= height),
-                    ),
-                    GuideMark::Arrow {
-                        from,
-                        to,
-                        label,
-                        number,
-                    } => (label, number, point(from) && point(to) && from != to),
-                };
-                *number == i as u32 + 1
-                    && geometry
-                    && !label.trim().is_empty()
-                    && label.encode_utf16().count() <= 80
-                    && !label.chars().any(char::is_control)
-            })
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FixtureInput {
@@ -156,7 +79,7 @@ pub struct ActionRequest {
     pub mode: ActionMode,
     pub task_id: String,
     pub generation: String,
-    pub sequence: u32,
+    pub sequence: u64,
     pub target: Target,
     pub observation_id: String,
     pub action: Action,
@@ -351,38 +274,6 @@ pub fn write_frame(output: &mut impl Write, value: &Value) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn guide_marks_are_bounded_and_cannot_carry_input_or_extra_fields() {
-        let value = serde_json::json!({"guideId":"g","taskId":"t","generation":"e",
-            "observationId":"o","target":{"pid":1,"created":"1","hwnd":"2"},
-            "expiresAtMs":now_ms()+10_000,
-            "marks":[{"kind":"box","bounds":[0,0,100,100],"label":"点击 Apply","number":1}]});
-        let guide: GuideRequest = serde_json::from_value(value.clone()).unwrap();
-        assert!(guide.valid(100, 100));
-        assert!(!guide.valid(99, 100));
-        for mark in [
-            serde_json::json!({"kind":"arrow","from":[0,0],"to":[0,0],"label":"x","number":1}),
-            serde_json::json!({"kind":"box","bounds":[-1,0,100,100],"label":"x","number":1}),
-            serde_json::json!({"kind":"box","bounds":[0,0,100,100],"label":"x","number":2}),
-            serde_json::json!({"kind":"box","bounds":[0,0,100,100],"label":"x\ny","number":1}),
-        ] {
-            let mut invalid = value.clone();
-            invalid["marks"] = serde_json::json!([mark]);
-            assert!(
-                !serde_json::from_value::<GuideRequest>(invalid)
-                    .unwrap()
-                    .valid(100, 100)
-            );
-        }
-        let mut invalid = value;
-        invalid["marks"][0]["action"] = serde_json::json!("click");
-        assert!(serde_json::from_value::<GuideRequest>(invalid).is_err());
-        let clear: Command = serde_json::from_value(
-            serde_json::json!({"method":"clearGuide","params":{"guideId":"g"}}),
-        )
-        .unwrap();
-        assert!(matches!(clear,Command::ClearGuide{guide_id} if guide_id == "g"));
-    }
     #[test]
     fn framed_messages_reject_truncation_and_oversize_before_allocation() {
         assert!(read_frame(&mut &[0, 1][..]).is_err());

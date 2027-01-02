@@ -19,7 +19,7 @@ function receipts(output: string): Receipt[] {
   });
 }
 
-/** Approval limits the target and input grammar; it does not supply arithmetic answers. */
+/** The fixture backend limits target/input grammar without supplying arithmetic answers. */
 export function createReconciliationTask(): LiveComputerTask {
   let reviewed = false;
   let committed = false;
@@ -42,9 +42,7 @@ export function createReconciliationTask(): LiveComputerTask {
       "Do not issue dependent actions in parallel; each action invalidates old element references. Prefer UIA element targets. Monetary fields require two decimals. " +
       "Use computer_finish to independently verify the changed completion status label and final Payable value. Only report success after verified. " +
       "Do not use filesystem, shell, browser or other tools. Never replay uncertain actions. End with the final amount and route.",
-    approve(confirmation, output) {
-      const a = confirmation.step.action;
-      const id = /\(([0-9]+)\)$/.exec(confirmation.targetLabel)?.[1];
+    allow({ action: a, controlId: id }, output) {
       if (a.kind === "click" && "elementId" in a) {
         if (id === "301" && !reviewed) {
           reviewed = true;

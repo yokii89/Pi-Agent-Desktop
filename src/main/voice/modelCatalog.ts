@@ -10,6 +10,7 @@ export interface VoiceModelManifest {
   repository: string;
   revision: string;
   files: readonly VoiceModelFile[];
+  cuda?: true;
 }
 export const VOICE_MODEL_CATALOG: Readonly<Record<VoiceModelId, VoiceModelManifest>> = {
   "whisper:small": {
@@ -27,6 +28,31 @@ export const VOICE_MODEL_CATALOG: Readonly<Record<VoiceModelId, VoiceModelManife
         bytes: 262226114,
         sha256: "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
         url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309/small-decoder.int8.onnx",
+      },
+      {
+        name: "small-tokens.txt",
+        bytes: 816730,
+        sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309/small-tokens.txt",
+      },
+    ],
+  },
+  "whisper:small-cuda": {
+    repository: "csukuangfj/sherpa-onnx-whisper-small",
+    revision: "8f3c18b358db4d1f2fc1eae49d75cd20989e4309",
+    cuda: true,
+    files: [
+      {
+        name: "small-encoder.onnx",
+        bytes: 409528992,
+        sha256: "119bd1e8ba0524baee1687f6b22bf0abd2fe539549cd000734edbca81c66751e",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309/small-encoder.onnx",
+      },
+      {
+        name: "small-decoder.onnx",
+        bytes: 559127829,
+        sha256: "a4165cca5c77e381938c0e111032a384901b1e434ae2ad948859035392d21d2c",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309/small-decoder.onnx",
       },
       {
         name: "small-tokens.txt",

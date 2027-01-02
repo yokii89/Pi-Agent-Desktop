@@ -22,7 +22,7 @@ interface Pending {
 /** Private transport; the host broker authorizes all sharing and foreground execution. */
 export class ComputerHelperClient {
   private pending = new Map<string, Pending>();
-  private sequence = 0;
+  private sequence = 0n;
   private epoch = 0;
   private closed = false;
   private stopping: Promise<ComputerMethods["stop"]["result"]> | undefined;
@@ -115,10 +115,6 @@ export class ComputerHelperClient {
     signal?: AbortSignal,
   ): Promise<ComputerMethods[M]["result"]> {
     if (this.closed) return Promise.reject(new Error("Computer helper closed"));
-    if (this.sequence >= 4000) {
-      this.fail("Computer helper request budget exhausted");
-      return Promise.reject(new Error("Computer helper request budget exhausted"));
-    }
     const id = String(++this.sequence);
     const epoch = this.epoch;
     const frame = encodeComputerRequest({

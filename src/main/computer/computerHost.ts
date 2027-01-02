@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { app, type BrowserWindow, powerMonitor } from "electron";
 import { COMPUTER_IPC, type ComputerPermission } from "../../shared/computer/tasks";
 import { getCatalogSnapshot } from "../extension/contributionCatalog";
@@ -11,22 +12,29 @@ import {
   getWatchedSession,
   hasModeTransition,
 } from "../session/runtimeCoordinator";
-import { getSessionComputerWait, subscribeSessionActivity } from "../session/sessionActivity";
+import {
+  getSessionComputerWait,
+  revokeSessionComputerInput,
+  subscribeSessionActivity,
+} from "../session/sessionActivity";
 import { getSessionCwd } from "../session/sessionCwdRegistry";
-import { getSettings, subscribeNativeFeatureSettings } from "../settings/settings";
+import { getSettings, subscribeNativeFeatureSettings, updateSettings } from "../settings/settings";
 import { areSessionAccessModesConfirmed } from "../view/viewHost";
 import { noteContinuousVoiceContext } from "../voice/continuousLifecycle";
 import { createDesktopVoiceHost } from "../voice/desktopVoiceHost";
 import { getMainWindow } from "../window/createMainWindow";
-import { setComputerTrayStatus } from "../window/tray";
+import { ensureTrayForHide, setComputerTrayStatus } from "../window/tray";
 import { registerComputerLifecycle } from "./computerLifecycle";
+import { ComputerConsentBroker } from "./consentBroker";
 import { type ComputerHelperClient, startComputerHelper } from "./helperClient";
 import { computerHelperPath } from "./helperPath";
 import { ComputerTaskBroker } from "./taskBroker";
+import { cleanupComputerTaskEvidence } from "./taskEvidence";
 
 let host:
   | {
       broker: ComputerTaskBroker;
+      consent: ComputerConsentBroker;
       voice: ReturnType<typeof createDesktopVoiceHost>["controller"];
       dispose: () => void;
     }
@@ -35,6 +43,8 @@ let host:
 /** Construction is cheap. The helper is started only when the local target picker is opened. */
 export function getComputerHost() {
   if (host) return host;
+  const evidenceRoot = join(app.getPath("userData"), "computer-evidence");
+  cleanupComputerTaskEvidence(evidenceRoot);
   let helper: ComputerHelperClient | undefined;
   let window: BrowserWindow | null = null;
   let retained = 0;
@@ -72,19 +82,20 @@ export function getComputerHost() {
         if (helper === created) {
           helper = undefined;
           voiceHost?.cancel();
-          broker.invalidate("helper_exit");
+          broker.pause("helper_exit");
         }
       });
       created.subscribe((event) => {
         if (helper !== created) return;
-        if (event.event === "guideInvalidated") broker.guideInvalidated(event);
-        else voiceHost?.event(event);
+        voiceHost?.event(event);
       });
       try {
         const hello = await created.ready;
         if (hello.fixtureInput || helper !== created) throw new Error("COMPUTER_UNAVAILABLE");
-      } catch {
+        if (!hello.capabilities.includes("continuousDesktop")) throw new Error("COMPUTER_HELPER");
+      } catch (error) {
         if (helper === created) dropHelper();
+        if (error instanceof Error && error.message === "COMPUTER_HELPER") throw error;
         throw new Error("COMPUTER_UNAVAILABLE");
       }
     }
@@ -113,30 +124,44 @@ export function getComputerHost() {
     const permission = (state as Record<string, unknown>).computerPermission;
     return permission === "read" || permission === "write" ? permission : null;
   };
+  const consent = new ComputerConsentBroker({
+    read: () => ({
+      enabled: getSettings().nativeFeatures.computer,
+      version: getSettings().computerConsentVersion,
+    }),
+    save: (enabled, version) => {
+      updateSettings({
+        nativeFeatures: { ...getSettings().nativeFeatures, computer: enabled },
+        computerConsentVersion: version,
+      });
+    },
+    changed: (snapshot) => {
+      const win = getMainWindow();
+      if (win && !win.isDestroyed()) win.webContents.send(COMPUTER_IPC.consentChanged, snapshot);
+    },
+  });
   const broker = new ComputerTaskBroker({
     backend: {
       windows: async (signal) => (await backend()).request("windows", undefined, signal),
-      guideWindows: async (signal) => {
-        const client = await backend();
-        const hello = await client.ready;
-        if (!hello.capabilities.includes("guideWindowSearch")) throw new Error("COMPUTER_HELPER");
-        return client.request("guideWindows", undefined, signal);
-      },
+      desktopWindows: async (query, signal) =>
+        (await backend()).request("desktopWindows", query, signal),
+      window: async (target, signal) => (await backend()).request("desktopWindow", target, signal),
       observe: async (target, signal) => (await backend()).request("observe", target, signal),
       observeControls: async (target, signal) =>
         (await backend()).request("observeControls", target, signal),
       act: async (request, signal) => (await backend()).request("act", request, signal),
-      guide: async (request, signal) => (await backend()).request("guide", request, signal),
-      clearGuide: async (guideId) => {
-        await helper?.request("clearGuide", { guideId });
-      },
       watch: async (enabled) => {
         await (await backend()).request("watch", { enabled });
       },
       // Stop and guardian cleanup are independent of a blocked UIA worker.
       stop: dropHelper,
     },
-    enabled: () => getSettings().nativeFeatures.computer,
+    enabled: () => consent.allowed,
+    ensureConsent: (signal) => consent.ensure(signal),
+    toolWait: (binding) =>
+      getSessionComputerWait(binding.sessionId, binding.token, binding.inputId, binding.callId),
+    revokeInput: revokeSessionComputerInput,
+    evidenceRoot,
     visible: (sessionId) => {
       const win = getMainWindow();
       return (
@@ -149,12 +174,6 @@ export function getComputerHost() {
     },
     currentToken: getSessionProcessToken,
     access,
-    guideWait: (binding) =>
-      getSessionComputerWait(binding.sessionId, binding.token, binding.inputId, binding.callId),
-    guideChanged: (snapshot) => {
-      const win = getMainWindow();
-      if (win && !win.isDestroyed()) win.webContents.send(COMPUTER_IPC.guideChanged, snapshot);
-    },
     async owner(sessionId) {
       const token = getSessionProcessToken(sessionId);
       if (!token) throw new Error("COMPUTER_SESSION");
@@ -171,7 +190,6 @@ export function getComputerHost() {
       return {
         token,
         permission,
-        guideAvailable: s.computerGuideAvailable === true,
         idle:
           (runtimeState === "ready" || runtimeState === "idle") &&
           !hasPendingSessionRequests(sessionId) &&
@@ -188,15 +206,47 @@ export function getComputerHost() {
     changed: (snapshot) => {
       voiceHost?.changed(snapshot);
       noteContinuousVoiceContext(snapshot.sessionId);
+      const current = () => broker.active()?.id === snapshot.id;
+      const reveal = (error?: unknown) => {
+        if (!current()) return;
+        const win = getMainWindow();
+        if (!win || win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        win.webContents.send(COMPUTER_IPC.reveal, {
+          sessionId: snapshot.sessionId,
+          taskId: snapshot.id,
+          ...(error instanceof Error ? { error: error.message.slice(0, 128) } : {}),
+        });
+      };
       setComputerTrayStatus(
-        snapshot.state === "armed" || snapshot.state === "active"
-          ? { title: snapshot.title, stop: () => broker.stop(snapshot.sessionId) }
+        snapshot.state === "armed" || snapshot.state === "active" || snapshot.state === "paused"
+          ? {
+              title: snapshot.title,
+              statusKey:
+                snapshot.state === "paused"
+                  ? "computer.paused"
+                  : snapshot.state === "armed"
+                    ? "computer.task.ready"
+                    : `computer.task.${snapshot.progress?.activity ?? "thinking"}`,
+              paused: snapshot.state === "paused",
+              reveal: () => reveal(),
+              pause: () => {
+                if (current()) broker.pause("user_paused");
+              },
+              resume: () => {
+                if (current()) void broker.resume(snapshot.sessionId).catch(reveal);
+              },
+              stop: () => {
+                if (current()) broker.stop(snapshot.sessionId);
+              },
+            }
           : undefined,
       );
       const win = getMainWindow();
       if (win && !win.isDestroyed()) {
         win.webContents.send(COMPUTER_IPC.changed, snapshot);
-        if (snapshot.confirmation) win.focus();
       }
     },
   });
@@ -216,15 +266,16 @@ export function getComputerHost() {
   });
   const invalidate = () => {
     voiceHost?.cancel();
-    broker.invalidate("window_hidden");
-    dropHelper();
+    consent.cancel();
+    if (broker.active() && !ensureTrayForHide()) broker.pause("status_unavailable");
   };
   const unlisten = subscribeSessionActivity((event) => {
     voiceHost?.activity(event);
     broker.activity(event);
   });
   const unsettings = subscribeNativeFeatureSettings(() => {
-    if (!getSettings().nativeFeatures.computer) {
+    consent.refresh();
+    if (!consent.allowed) {
       voiceHost?.cancel();
       broker.invalidate("disabled");
       dropHelper();
@@ -233,7 +284,8 @@ export function getComputerHost() {
   });
   const suspend = () => {
     voiceHost?.cancel();
-    broker.invalidate("suspended");
+    consent.cancel();
+    broker.pause("suspended");
     dropHelper();
   };
   powerMonitor.on("suspend", suspend);
@@ -245,14 +297,14 @@ export function getComputerHost() {
     window = next;
     window?.on("hide", invalidate);
     window?.on("minimize", invalidate);
-    window?.on("closed", invalidate);
+    window?.on("closed", disconnect);
     window?.webContents.on("did-start-loading", disconnect);
     window?.webContents.on("render-process-gone", disconnect);
   };
   const unbindWindow = () => {
     window?.off("hide", invalidate);
     window?.off("minimize", invalidate);
-    window?.off("closed", invalidate);
+    window?.off("closed", disconnect);
     if (window && !window.webContents.isDestroyed()) {
       window.webContents.off("did-start-loading", disconnect);
       window.webContents.off("render-process-gone", disconnect);
@@ -261,7 +313,8 @@ export function getComputerHost() {
   };
   const disconnect = () => {
     voiceHost?.cancel(true);
-    invalidate();
+    consent.cancel();
+    broker.pause("renderer_reloaded");
   };
   bindWindow();
   const unlife = registerComputerLifecycle({
@@ -274,10 +327,12 @@ export function getComputerHost() {
   });
   host = {
     broker,
+    consent,
     voice: voiceHost.controller,
     dispose: () => {
       host = undefined;
       voiceHost?.close();
+      consent.cancel();
       unlife();
       broker.close();
       dropHelper();

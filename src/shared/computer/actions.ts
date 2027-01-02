@@ -57,11 +57,18 @@ export interface ComputerReceipt {
   startedAtMs: number;
   finishedAtMs: number;
 }
-export interface ComputerFinish {
+export interface ComputerFinishTarget {
+  windowId: string;
   observationId: string;
   summary: string;
   checks?: { elementId: string; property: "name" | "value"; equals: string }[];
   criteria?: ComputerCompletionCriterion[];
+}
+export interface ComputerFinish extends Omit<ComputerFinishTarget, "windowId"> {
+  windowId?: string;
+  /** Validate a phase without ending the task; final completion rechecks every saved phase. */
+  checkpoint?: boolean;
+  targets?: ComputerFinishTarget[];
 }
 const record = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
@@ -128,7 +135,7 @@ export function isComputerActionStep(value: unknown): value is ComputerActionSte
     only(value, ["observationId", "description", "action"])
   );
 }
-export function isComputerFinish(value: unknown): value is ComputerFinish {
+function finishConditions(value: unknown): value is ComputerFinish {
   return (
     record(value) &&
     computerId(value.observationId, 64) &&
@@ -152,7 +159,33 @@ export function isComputerFinish(value: unknown): value is ComputerFinish {
         value.criteria.length <= COMPUTER_COMPLETION_LIMITS.criteria &&
         value.criteria.every(isComputerCompletionCriterion))) &&
     ((Array.isArray(value.checks) && value.checks.length > 0) ||
-      (Array.isArray(value.criteria) && value.criteria.length > 0)) &&
-    only(value, ["observationId", "summary", "checks", "criteria"])
+      (Array.isArray(value.criteria) && value.criteria.length > 0))
+  );
+}
+export function isComputerFinish(value: unknown): value is ComputerFinish {
+  return (
+    finishConditions(value) &&
+    record(value) &&
+    (value.windowId === undefined || computerId(value.windowId, 64)) &&
+    (value.checkpoint === undefined || typeof value.checkpoint === "boolean") &&
+    (value.targets === undefined ||
+      (Array.isArray(value.targets) &&
+        value.targets.length <= 4 &&
+        value.targets.every(
+          (target) =>
+            record(target) &&
+            computerId(target.windowId, 64) &&
+            finishConditions(target) &&
+            only(target, ["windowId", "observationId", "summary", "checks", "criteria"]),
+        ))) &&
+    only(value, [
+      "observationId",
+      "summary",
+      "checks",
+      "criteria",
+      "windowId",
+      "checkpoint",
+      "targets",
+    ])
   );
 }

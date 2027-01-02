@@ -76,7 +76,6 @@ async function scenario(mode: "dictation" | "continuous", segmented: boolean, ba
             delivered++;
             transcript.update(text);
           },
-          feedback: async () => {},
           interrupt: async () => {},
           changed: (snapshot) => {
             updates++;

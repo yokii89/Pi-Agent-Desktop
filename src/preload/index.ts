@@ -1,7 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { AppIconId } from "../shared/appIcon";
 import type { BashJobRequest, BashJobRuntime } from "../shared/bashWorkspace";
-import type { ComputerGuideRequestSnapshot } from "../shared/computer/guideRequest";
 import {
   COMPUTER_IPC,
   type ComputerApi,
@@ -185,11 +184,7 @@ import {
   WALLPAPER_IPC,
   WINDOW_IPC,
 } from "../shared/ipc";
-import {
-  NATIVE_SERVICE_IPC,
-  type SkillsRequest,
-  type TelegramRequest,
-} from "../shared/nativeServices";
+import { NATIVE_SERVICE_IPC, type TelegramRequest } from "../shared/nativeServices";
 import type {
   NotificationPushMessage,
   SystemToastActivated,
@@ -323,16 +318,24 @@ contextBridge.exposeInMainWorld("pidesk", {
   },
 
   computer: {
-    guideSnapshot: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.guideSnapshot, sessionId),
-    guideDecide: (request) => ipcRenderer.invoke(COMPUTER_IPC.guideDecide, request),
-    onGuideChanged: (listener) =>
-      subscribe<ComputerGuideRequestSnapshot>(COMPUTER_IPC.guideChanged, listener),
-    confirm: (request) => ipcRenderer.invoke(COMPUTER_IPC.confirm, request),
+    consentSnapshot: () => ipcRenderer.invoke(COMPUTER_IPC.consentSnapshot),
+    requestConsent: () => ipcRenderer.invoke(COMPUTER_IPC.requestConsent),
+    decideConsent: (decision) => ipcRenderer.invoke(COMPUTER_IPC.decideConsent, decision),
+    resetConsent: () => ipcRenderer.invoke(COMPUTER_IPC.resetConsent),
+    onConsentChanged: (listener) => subscribe(COMPUTER_IPC.consentChanged, listener),
+    active: () => ipcRenderer.invoke(COMPUTER_IPC.active),
+    pause: (request) => ipcRenderer.invoke(COMPUTER_IPC.pause, request),
+    endForAdjustment: (request) => ipcRenderer.invoke(COMPUTER_IPC.endForAdjustment, request),
+    resume: (sessionId, taskId) =>
+      ipcRenderer.invoke(COMPUTER_IPC.resume, taskId ? { sessionId, taskId } : sessionId),
+    technique: (value) => ipcRenderer.invoke(COMPUTER_IPC.technique, value),
     choices: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.choices, sessionId),
     begin: (request) => ipcRenderer.invoke(COMPUTER_IPC.begin, request),
     snapshot: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.snapshot, sessionId),
-    stop: (sessionId) => ipcRenderer.invoke(COMPUTER_IPC.stop, sessionId),
+    stop: (sessionId, taskId) =>
+      ipcRenderer.invoke(COMPUTER_IPC.stop, taskId ? { sessionId, taskId } : sessionId),
     onChanged: (listener) => subscribe<ComputerTaskSnapshot>(COMPUTER_IPC.changed, listener),
+    onReveal: (listener) => subscribe(COMPUTER_IPC.reveal, listener),
   } satisfies ComputerApi,
   dictation: {
     start: () => ipcRenderer.invoke(DICTATION_IPC.start),
@@ -837,7 +840,6 @@ contextBridge.exposeInMainWorld("pidesk", {
   },
 
   extension: {
-    skills: (request: SkillsRequest) => ipcRenderer.invoke(NATIVE_SERVICE_IPC.skills, request),
     telegram: (request: TelegramRequest) =>
       ipcRenderer.invoke(NATIVE_SERVICE_IPC.telegram, request),
     /** 读取 pi packages 快照（全局 + 项目 + 本地资源目录）。 */

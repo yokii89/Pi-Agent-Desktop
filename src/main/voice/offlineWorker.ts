@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import {
   isVoiceModelId,
   VOICE_LANGUAGES,
@@ -6,34 +7,27 @@ import {
   type VoiceLanguage,
 } from "../../shared/voice";
 import { decodeVoiceWav } from "./audio";
+import { cudaCompletionMarker } from "./cudaGuard";
 import { offlineRecognizerConfig } from "./offlineConfig";
+import { createSpeechRecognizer, type SpeechRecognizer } from "./offlineRecognizer";
 
-interface Stream {
-  acceptWaveform(wave: { sampleRate: number; samples: Float32Array }): void;
-}
-interface Recognizer {
-  createStream(): Stream;
-  decode(stream: Stream): void;
-  getResult(stream: Stream): { text: string };
-}
-interface NativeSpeech {
-  OfflineRecognizer: new (config: ReturnType<typeof offlineRecognizerConfig>) => Recognizer;
-}
-interface SpeechMessage {
+type SpeechMessage = {
   id: string;
   model: unknown;
   language: unknown;
   directory: string;
-  audio: VoiceAudio;
-}
+} & ({ initialize: true } | { initialize?: false; audio: VoiceAudio });
 
 // This entrypoint is loaded only by the dedicated speech utilityProcess. No SDK, network or credentials.
 const port = process.parentPort;
 if (!port) throw new Error("Speech worker requires an inherited parent port");
-let recognizer: Recognizer | undefined;
+let recognizer: SpeechRecognizer | undefined;
 let identity = "";
 port.on("message", (event: { data: SpeechMessage }) => {
   const request = event.data;
+  const cpuFallback = process.env.PIDESK_SPEECH_CPU_FALLBACK === "1";
+  const cuda = request?.model === "whisper:small-cuda" && !cpuFallback;
+  let reply: { id: string; ok: boolean; text?: string; error?: string };
   try {
     if (
       !request ||
@@ -48,23 +42,28 @@ port.on("message", (event: { data: SpeechMessage }) => {
       request.model,
       request.directory,
       request.language as VoiceLanguage,
+      cpuFallback,
     );
     const key = `${request.model}:${request.language}:${request.directory}`;
     if (!recognizer || identity !== key) {
-      const native: NativeSpeech = require("sherpa-onnx-node");
-      recognizer = new native.OfflineRecognizer(config);
+      recognizer = createSpeechRecognizer(config, request.directory, cuda);
       identity = key;
     }
-    const wave = decodeVoiceWav(request.audio);
-    const stream = recognizer.createStream();
-    stream.acceptWaveform(wave);
-    recognizer.decode(stream);
-    const { text } = recognizer.getResult(stream);
+    let text = "";
+    if (!request.initialize) {
+      const wave = decodeVoiceWav(request.audio);
+      const stream = recognizer.createStream();
+      stream.acceptWaveform(wave);
+      recognizer.decode(stream);
+      text = recognizer.getResult(stream).text;
+    }
     if (typeof text !== "string" || text.length > VOICE_LIMITS.textCharacters)
       throw new Error("VOICE_ENGINE");
-    port.postMessage({ id: request.id, ok: true, text: text.trim() });
+    reply = { id: request.id, ok: true, text: text.trim() };
   } catch {
-    port.postMessage({ id: request?.id, ok: false, error: "VOICE_ENGINE" });
+    reply = { id: request?.id, ok: false, error: cuda ? "VOICE_GPU" : "VOICE_ENGINE" };
   }
+  if (cuda) writeSync(2, `\n${cudaCompletionMarker(request.id)}\n`);
+  port.postMessage(reply);
 });
 port.postMessage({ ready: true });

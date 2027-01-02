@@ -62,7 +62,7 @@ function unchanged(before: Receipt, after: Receipt) {
 
 for (const kind of ["click", "type"] as const)
   await report.check(
-    `Win32 ${kind} control rebuilt with identical attributes during approval`,
+    `Win32 ${kind} control rebuilt with identical attributes during preflight`,
     async () => {
       const f = await fixture();
       const task = new BackgroundTask(f.helper, f.target);
@@ -76,7 +76,7 @@ for (const kind of ["click", "type"] as const)
         );
         const rebuilt = await f.native.command("rebuild");
         assert.equal(rebuilt.revision, 1);
-        await task.broker.confirm(task.sessionId, pending.confirmation.id, true);
+        pending.resume();
         const result = await pending.operation;
         assert.equal(result.kind, "action");
         assert.equal(result.receipt.status, "rejected");
@@ -118,7 +118,7 @@ for (const kind of ["click", "type"] as const)
   );
 
 await report.check(
-  "Target exits during approval; old approval and old target cannot execute",
+  "Target exits during preflight; stale controls cannot execute and the task remains selectable",
   async () => {
     const f = await fixture();
     const task = new BackgroundTask(f.helper, f.target);
@@ -134,15 +134,18 @@ await report.check(
         () => (f.native.child.exitCode !== null ? true : undefined),
         "target process exit",
       );
-      await task.broker.confirm(task.sessionId, pending.confirmation.id, true);
+      pending.resume();
       await assert.rejects(pending.operation, /COMPUTER_STALE_OBSERVATION|COMPUTER_AUTHORITY/);
       assert.equal(task.nativeRequests.length, 0);
-      assert.equal(task.broker.holds(task.sessionId), false);
-      await assert.rejects(task.observe());
-      assert.equal(task.broker.holds(task.sessionId), false);
-      await assert.rejects(async () => {
-        await task.broker.confirm(task.sessionId, pending.confirmation.id, true);
-      }, /COMPUTER_CONFIRMATION/);
+      assert.equal(task.broker.holds(task.sessionId), true);
+      await assert.rejects(task.observe(), /COMPUTER_TARGET/);
+      assert.equal(task.broker.holds(task.sessionId), true);
+      await assert.rejects(
+        task.run(pending.request),
+        /COMPUTER_STALE_OBSERVATION|COMPUTER_UNCERTAIN/,
+      );
+      assert.equal(task.nativeRequests.length, 0);
+      task.broker.stop(task.sessionId);
       await assert.rejects(task.run(pending.request), /COMPUTER_AUTHORITY/);
       const replacement = startComputerHelper(executable);
       try {
@@ -151,7 +154,11 @@ await report.check(
       } finally {
         replacement.dispose();
       }
-      return { exited, nativeActions: task.nativeRequests.length, grantRestored: false };
+      return {
+        exited,
+        nativeActions: task.nativeRequests.length,
+        taskRetainedUntilExplicitStop: true,
+      };
     } finally {
       task.close();
       await f.close();
@@ -161,7 +168,7 @@ await report.check(
 
 for (const reason of ["stopped", "runtime_exit", "helper_exit"] as const)
   await report.check(
-    `Revocation ${reason} during confirmation rejects late approval across a new grant`,
+    `Revocation ${reason} during preflight rejects late dispatch across a new grant`,
     async () => {
       const f = await fixture();
       const old = new BackgroundTask(f.helper, f.target);
@@ -177,10 +184,7 @@ for (const reason of ["stopped", "runtime_exit", "helper_exit"] as const)
         else old.broker.invalidate(reason);
         await assert.rejects(pending.operation, /COMPUTER_AUTHORITY/);
         assert.equal(old.broker.holds(old.sessionId), false);
-        assert.equal(old.snapshots.at(-1)?.confirmation, undefined);
-        await assert.rejects(async () => {
-          await old.broker.confirm(old.sessionId, pending.confirmation.id, true);
-        }, /COMPUTER_CONFIRMATION/);
+        assert.equal(old.snapshots.at(-1)?.state, "stopped");
         assert.equal(old.nativeRequests.length, 0);
         const helper = startComputerHelper(executable);
         next = new BackgroundTask(helper, f.target);
@@ -189,14 +193,12 @@ for (const reason of ["stopped", "runtime_exit", "helper_exit"] as const)
           kind: "click",
           elementId,
         }));
-        await assert.rejects(async () => {
-          await next?.broker.confirm(next.sessionId, pending.confirmation.id, true);
-        }, /COMPUTER_CONFIRMATION/);
-        assert.equal(next.broker.snapshot(next.sessionId)?.confirmation?.id, fresh.confirmation.id);
+        assert.equal(next.broker.snapshot(next.sessionId)?.state, "active");
+        pending.resume();
         await assert.rejects(next.run(pending.request), /COMPUTER_AUTHORITY/);
         const before = await f.native.command("snapshot");
         assert.equal(before.pressed, 0);
-        await next.broker.confirm(next.sessionId, fresh.confirmation.id, true);
+        fresh.resume();
         const result = await fresh.operation;
         assert.equal(result.kind, "action");
         assert.equal(result.receipt.status, "executed");
@@ -211,7 +213,7 @@ for (const reason of ["stopped", "runtime_exit", "helper_exit"] as const)
           reason,
           state,
           nativeActionsBeforeRevoke: old.nativeRequests.length,
-          nativeActionsAfterNewApproval: next.nativeRequests.length,
+          nativeActionsAfterNewGrant: next.nativeRequests.length,
         };
       } finally {
         next?.close();
@@ -234,16 +236,13 @@ await report.check(
         elementId,
       }));
       const since = f.native.states.length;
-      await task.broker.confirm(task.sessionId, pending.confirmation.id, true);
+      pending.resume();
       const blocked = await f.native.state("invoke-blocked", since);
       assert.equal(blocked.pressed, 1);
       task.broker.stop(task.sessionId);
       await assert.rejects(pending.operation, /COMPUTER_AUTHORITY|cancelled|closed/);
       await f.native.command("release-uia");
       await assert.rejects(task.run(pending.request), /COMPUTER_AUTHORITY/);
-      await assert.rejects(async () => {
-        await task.broker.confirm(task.sessionId, pending.confirmation.id, true);
-      }, /COMPUTER_CONFIRMATION/);
       await delay(150);
       const state = await f.native.command("snapshot");
       unchanged(f.ready, state);

@@ -181,11 +181,10 @@ fn application(pid: u32) -> Option<Value> {
     Some(json!({"executable":executable}))
 }
 
-fn list_windows(search: bool) -> Result<Value, String> {
+fn list_windows() -> Result<Value, String> {
     let mut handles = Vec::<HWND>::new();
     unsafe { EnumWindows(Some(collect), LPARAM(&mut handles as *mut _ as isize)) }.map_err(err)?;
     let mut windows = Vec::new();
-    let mut complete = true;
     for h in handles {
         let pid = pid_of(h);
         let Some(created) = created(pid) else {
@@ -208,25 +207,78 @@ fn list_windows(search: bool) -> Result<Value, String> {
             continue;
         }
         let app = application(pid);
-        if search && app.is_none() {
-            complete = false;
-            continue;
-        }
         let mut window = json!({"target":target,"title":String::from_utf16_lossy(&title[..n]),"bounds":bounds,"dpi":unsafe{GetDpiForWindow(h)}});
         if let Some(app) = app {
             window["application"] = app;
         }
         windows.push(window);
         if windows.len() == 128 {
-            complete = false;
             break;
         }
     }
-    Ok(if search {
-        json!({"windows":windows,"complete":complete})
-    } else {
-        json!(windows)
-    })
+    Ok(json!(windows))
+}
+
+fn desktop_window(target: &Target) -> Result<Value, String> {
+    let h = validate(target)?;
+    let bounds = rect(h)?;
+    let mut title = [0u16; 256];
+    let n = unsafe { GetWindowTextW(h, &mut title) }.max(0) as usize;
+    if n == 0 {
+        return Err("stale_target".into());
+    }
+    let mut value = json!({"target":target,"title":String::from_utf16_lossy(&title[..n]),"bounds":bounds,"dpi":unsafe{GetDpiForWindow(h)}});
+    if let Some(app) = application(target.pid) {
+        value["application"] = app;
+    }
+    Ok(value)
+}
+
+fn desktop_windows(query: &Option<String>, offset: usize) -> Result<Value, String> {
+    if query
+        .as_ref()
+        .is_some_and(|q| q.encode_utf16().count() > 128 || q.chars().any(char::is_control))
+    {
+        return Err("invalid_query".into());
+    }
+    let query = query.as_deref().unwrap_or("").to_lowercase();
+    let mut handles = Vec::<HWND>::new();
+    unsafe { EnumWindows(Some(collect), LPARAM(&mut handles as *mut _ as isize)) }.map_err(err)?;
+    let mut output = Vec::new();
+    let mut next = None;
+    for (index, h) in handles.into_iter().enumerate().skip(offset) {
+        let pid = pid_of(h);
+        let Some(created) = created(pid) else {
+            continue;
+        };
+        let target = Target {
+            pid,
+            created,
+            hwnd: (h.0 as isize).to_string(),
+        };
+        let Ok(value) = desktop_window(&target) else {
+            continue;
+        };
+        let haystack = format!(
+            "{} {}",
+            value["title"].as_str().unwrap_or(""),
+            value["application"]["executable"].as_str().unwrap_or("")
+        )
+        .to_lowercase();
+        if !haystack.contains(&query) {
+            continue;
+        }
+        output.push(value);
+        if output.len() == 64 {
+            next = Some(index + 1);
+            break;
+        }
+    }
+    let mut value = json!({"windows":output});
+    if let Some(offset) = next {
+        value["nextOffset"] = json!(offset);
+    }
+    Ok(value)
 }
 
 pub(crate) fn automation() -> Result<IUIAutomation, String> {
@@ -262,14 +314,20 @@ pub(crate) struct ObservationCache {
     pub height: u32,
     pub at_ms: u64,
     pub elements: Vec<NativeElement>,
-    pub guide_pixels: Option<crate::frame::Bgra>,
-    pub guide_revision: u64,
 }
 #[derive(Default)]
 pub struct Desktop {
     pub(crate) observed: Option<ObservationCache>,
-    pub(crate) receipts: std::collections::HashMap<String, Value>,
+    pub(crate) receipt: Option<ActionReceipt>,
     pub(crate) last_finish: u64,
+}
+pub(crate) struct ActionReceipt {
+    pub epoch: u64,
+    pub task: String,
+    pub generation: String,
+    pub sequence: u64,
+    pub signature: String,
+    pub value: Value,
 }
 pub(crate) fn elements(
     target: &Target,
@@ -486,17 +544,15 @@ pub fn dispatch(
     fixture: bool,
     desktop: &mut Desktop,
     safety: &crate::input::InputSafety,
-    tx: &std::sync::mpsc::SyncSender<Value>,
 ) -> Result<Value, String> {
     match &request.command {
-        Command::Windows => list_windows(false),
-        Command::GuideWindows => list_windows(true),
+        Command::Windows => list_windows(),
+        Command::DesktopWindows { query, offset } => desktop_windows(query, offset.unwrap_or(0)),
+        Command::DesktopWindow(target) => desktop_window(target),
         Command::ObserveControls(target) => {
-            crate::guide::clear(None, "cleared");
             crate::background::observe(target, request, epoch, desktop)
         }
         Command::Observe(target) => {
-            crate::guide::clear(None, "cleared");
             desktop.observed = None;
             while now_ms() <= desktop.last_finish {
                 check(epoch, request)?;
@@ -506,13 +562,11 @@ pub fn dispatch(
             let bounds = rect(h)?;
             let dpi = unsafe { GetDpiForWindow(h) };
             let capture_started_at_ms = now_ms();
-            let guide_revision = crate::guide::input_revision();
             let pixels = crate::capture::capture(&target.hwnd, request, epoch)?;
             let captured_at_ms = now_ms();
             if pixels.width != bounds[2] as u32 || pixels.height != bounds[3] as u32 {
                 return Err("unsupported_geometry".into());
             }
-            let guide_pixels = Some(pixels.clone().fit(512));
             let pixels = pixels.fit(1280);
             let jpeg = crate::jpeg::Jpeg::new()?.encode(&pixels)?;
             if jpeg.len() > 2 * 1024 * 1024 {
@@ -540,16 +594,10 @@ pub fn dispatch(
                 height: pixels.height,
                 at_ms: now_ms(),
                 elements: tree,
-                guide_pixels,
-                guide_revision,
             });
             Ok(value)
         }
-        Command::Act(action) => {
-            crate::guide::clear(None, "cleared");
-            crate::actions::execute(action, request, epoch, desktop, safety)
-        }
-        Command::Guide(guide) => crate::guide::show(guide, request, epoch, desktop, tx),
+        Command::Act(action) => crate::actions::execute(action, request, epoch, desktop, safety),
         Command::FixtureInput(input) => fixture_input(input, fixture, request, epoch, safety),
         Command::FixtureHold(target) => {
             let h = fixture_only(target, fixture)?;

@@ -132,6 +132,14 @@ async function prepareProfile() {
   }
   fs.mkdirSync(cwd);
   fs.mkdirSync(agent, { recursive: true });
+  if (!packages) {
+    const skillDir = path.join(agent, "skills", "fixture-skill");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: fixture-skill\ndescription: A user-owned fixture skill.\n---\n\nReply with parent-done.\n",
+    );
+  }
   const entries = !packages
     ? []
     : [
@@ -288,7 +296,7 @@ async function run() {
     "bash-jobs",
     ...(packages
       ? ["skill:skill-creator"]
-      : ["skills", "newapi", "login", "busy-retry", "telegram-status"]),
+      : ["skill:fixture-skill", "newapi", "login", "telegram-status"]),
   ]) {
     assert(
       commands.some((c) => c.name === name),
@@ -296,6 +304,15 @@ async function run() {
     );
   }
   if (!packages) {
+    for (const name of ["busy-retry", "skills", "skill:plugin-creator", "skill:skill-creator"])
+      assert(
+        !commands.some((command) => command.name === name),
+        `Retired command still loaded: ${name}`,
+      );
+    assert.deepEqual(fs.readdirSync(path.join(agent, "skills")), ["fixture-skill"]);
+    console.log(
+      "Native skills: user skill loads without the retired manager or bundled skills: OK",
+    );
     assert(
       !commands.some((command) => command.name === "image-gen"),
       "Removed image generation command is still registered",
@@ -386,9 +403,7 @@ async function run() {
       }
       if (msg.type !== "request") return;
       const { method, options, title } = msg.payload;
-      if (method === "confirm" && title === "Pi Skills")
-        api.respondSessionUi(id, msg.id, { confirmed: true });
-      else if (method === "select") api.respondSessionUi(id, msg.id, { value: options?.[0] });
+      if (method === "select") api.respondSessionUi(id, msg.id, { value: options?.[0] });
       else if (method === "input")
         api.respondSessionUi(id, msg.id, {
           value: title.includes("base URL") ? endpoint : "fixture-key",
@@ -555,33 +570,14 @@ async function run() {
     await wait("initial Bash workspace", () => !!opened("bash-workspace"));
     const previousBash = opened("bash-workspace");
     assert(previousBash);
-    assert.equal(await api.promptSession(id, "/skills install skill-creator"), "handled");
-    const until = Date.now() + 15000;
-    while (
-      !((await api.fetchSlashCommands(id)) as { commands: { name: string }[] }).commands.some(
-        (c) => c.name === "skill:skill-creator",
-      )
-    ) {
-      assert(
-        Date.now() < until,
-        "Skill was not loaded: " +
-          JSON.stringify({
-            notices,
-            installed: fs.existsSync(
-              path.join(agent, "skills/codex-managed/skill-creator/SKILL.md"),
-            ),
-            commands: await api.fetchSlashCommands(id),
-          }).slice(0, 900),
-      );
-      await delay(200);
-    }
+    await api.reloadSessionConfig(id);
     // 旧面板关闭与新面板注册来自不同连接，不能假定事件顺序。
     await wait("reloaded Bash workspace", () => {
       const current = opened("bash-workspace");
       return !!current && current.id !== previousBash.id && !liveViews.has(previousBash.id);
     });
     await wait("reloaded plan view", () => !liveViews.has(mode.id) && !!opened("access-mode"));
-    console.log("Native parallel workflow and skill installation/reload: OK");
+    console.log("Native parallel workflow and extension reload: OK");
   }
   async function startJob(command: string, name: string) {
     const bash = await turn("bash", { command, label: "sample", mode: "detach" });

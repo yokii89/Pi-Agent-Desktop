@@ -5,7 +5,6 @@ export const DEFAULT_NATIVE_FEATURES = {
   jobs: true,
   questions: true,
   plan: true,
-  skills: true,
   agents: true,
   workflows: false,
   telegram: false,
@@ -20,7 +19,6 @@ export type NativeCapabilityTier = (typeof NATIVE_CAPABILITY_TIERS)[number];
 export const NATIVE_CAPABILITIES = {
   computer: { tier: "application", feature: "computer" },
   telegram: { tier: "application", feature: "telegram" },
-  skills: { tier: "application", feature: "skills" },
   newapi: { tier: "application", feature: "newapi" },
   voice: { tier: "application", feature: null },
   jobs: { tier: "sessionTasks", feature: "jobs" },

@@ -15,12 +15,12 @@ export const CONTINUOUS_VOICE_LIMITS = {
   utteranceSilenceSeconds: 1.8,
   threshold: 0.6,
 } as const;
-export type ContinuousVoiceContext = "idle" | "generating" | "guide" | "executing";
+export type ContinuousVoiceContext = "idle" | "generating" | "executing";
 export interface ContinuousVoiceItem {
   id: string;
   sessionId: string;
   text: string;
-  destination: "waiting" | "sending" | "sent" | "feedback" | "draft" | "saved";
+  destination: "waiting" | "sending" | "sent" | "draft" | "saved";
   error?: string;
   canSend?: boolean;
   canInterrupt?: boolean;

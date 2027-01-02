@@ -20,57 +20,28 @@ const desktop = {
 const line = (id: string, parentId: string | null, message: unknown) =>
   `${JSON.stringify({ type: "message", id, parentId, message })}\n`;
 
-it("keeps text-only background control locations and their derived replies local", () => {
-  const result = projectRemoteMessages([
-    { role: "user", content: "local background task" },
-    {
-      role: "toolResult",
-      toolName: "computer_locate",
-      content: [{ type: "text", text: "private background control value" }],
-      details: { desktopPrivate: true },
-    },
-    { role: "assistant", content: "private derived background answer" },
-  ]);
-  expect(JSON.stringify(result)).not.toContain("private");
-  expect(result[0].text).toBe("local background task");
-});
-it.each(["shared", "cancelled", "timedOut", "notFound"])(
-  "isolates Guide request %s from mobile projection before observation",
-  (status) => {
-    const projected = projectRemoteMessages([
-      { role: "user", content: "Teach me Excel" },
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "guide",
-            name: "computer_request_guide",
-            arguments: { applicationHint: "Excel", purpose: "Export PDF" },
-          },
-        ],
-      },
+it.each(["computer_locate", "computer_legacy_private_step"])(
+  "keeps %s evidence and its derived replies local without a tool-name allowlist",
+  (toolName) => {
+    const result = projectRemoteMessages([
+      { role: "user", content: "local background task" },
       {
         role: "toolResult",
-        toolName: "computer_request_guide",
-        content: [
-          { type: "text", text: JSON.stringify({ status, title: "private selected title" }) },
-        ],
-        details: { desktopPrivate: true },
+        toolName,
+        content: [{ type: "text", text: "private background control value" }],
       },
-      { role: "assistant", content: "private derived guidance" },
+      { role: "assistant", content: "private derived background answer" },
     ]);
-    expect(projected[0].text).toBe("Teach me Excel");
-    expect(JSON.stringify(projected)).not.toMatch(/private|computer_request_guide|applicationHint/);
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(result[0].text).toBe("local background task");
   },
 );
-
-it("removes desktop frame, UIA, demo and later derived assistant text while preserving user messages", () => {
+it("removes desktop frame, UIA, actions and later derived assistant text while preserving user messages", () => {
   const projected = projectRemoteMessages([
     { role: "assistant", content: "prior public answer" },
     { role: "user", content: "local task" },
     desktop,
-    { role: "toolResult", toolName: "computer_demo_step", content: "secret proposed target" },
+    { role: "toolResult", toolName: "computer_act", content: "secret target receipt" },
     { role: "assistant", content: "secret window title from screenshot" },
     { role: "user", content: "next question" },
     {

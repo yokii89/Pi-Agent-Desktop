@@ -5,7 +5,6 @@ import { getComputerHost } from "../computer/computerHost";
 import {
   abortSession,
   getSessionProcessToken,
-  guideFeedbackSession,
   hasPendingSessionRequests,
   promptSession,
 } from "../session/piSession";
@@ -69,8 +68,6 @@ export function getContinuousVoiceHost() {
     current,
     context: (binding) => {
       const broker = getComputerHost().broker;
-      const guide = broker.guideVoiceState(binding.sessionId, binding.token);
-      if (guide) return { kind: "guide", ...guide };
       if (broker.hasExecutingAction(binding.sessionId, binding.token)) return { kind: "executing" };
       const state = getRuntimeState(binding.sessionId);
       return {
@@ -88,21 +85,6 @@ export function getContinuousVoiceHost() {
         timeoutMs: 10_000,
       });
       if (result !== "started" && result !== "handled") throw new Error("VOICE_SESSION_BUSY");
-    },
-    feedback: async (binding, state, text) => {
-      if (!current(binding)) throw new Error("VOICE_IDENTITY");
-      const broker = getComputerHost().broker;
-      const guide = broker.guideVoiceState(binding.sessionId, binding.token);
-      if (!guide || guide.guideId !== state.guideId || guide.inputId !== state.inputId)
-        throw new Error("VOICE_GUIDE_CHANGED");
-      await guideFeedbackSession(
-        binding.sessionId,
-        binding.token,
-        guide.inputId,
-        guide.callId,
-        text,
-      );
-      broker.releaseGuideVoice(binding.sessionId, binding.token, guide.guideId);
     },
     interrupt: async (binding) => {
       if (!current(binding)) throw new Error("VOICE_IDENTITY");

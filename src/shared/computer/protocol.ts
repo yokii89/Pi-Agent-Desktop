@@ -1,11 +1,5 @@
 import type { VoiceShortcut } from "../voice";
 import type { ComputerAction, ComputerReceipt } from "./actions";
-import {
-  COMPUTER_GUIDE_REASONS,
-  type ComputerGuideInvalidation,
-  type ComputerNativeGuide,
-} from "./guide";
-
 /** Private native transport. Task authorization lives in the host, never in these raw methods. */
 export const COMPUTER_PROTOCOL_VERSION = 2;
 export const COMPUTER_LIMITS = {
@@ -32,9 +26,9 @@ export interface ComputerWindow {
   /** Optional for old v2 helpers. Full executable paths remain inside the native process. */
   application?: { executable: string; name?: string };
 }
-export interface ComputerWindowSearch {
+export interface ComputerNativeWindowPage {
   windows: ComputerWindow[];
-  complete: boolean;
+  nextOffset?: number;
 }
 export interface ComputerElement {
   id: string;
@@ -81,12 +75,11 @@ export interface ComputerHello {
 export interface ComputerMethods {
   hello: { params: undefined; result: ComputerHello };
   windows: { params: undefined; result: ComputerWindow[] };
-  guideWindows: { params: undefined; result: ComputerWindowSearch };
+  desktopWindows: { params: { query?: string; offset?: number }; result: ComputerNativeWindowPage };
+  desktopWindow: { params: ComputerTarget; result: ComputerWindow };
   observe: { params: ComputerTarget; result: ComputerObservation };
   observeControls: { params: ComputerTarget; result: ComputerObservation };
   act: { params: ComputerNativeAction; result: ComputerReceipt };
-  guide: { params: ComputerNativeGuide; result: { guideId: string; observationId: string } };
-  clearGuide: { params: { guideId: string }; result: null };
   watch: { params: { enabled: boolean }; result: null };
   voiceShortcut: { params: { shortcut: VoiceShortcut | null }; result: null };
   fixtureInput: {
@@ -107,7 +100,6 @@ export type ComputerEvent = ComputerEventBase &
   (
     | { event: "voicePressed" | "voiceReleased" | "voiceCancelled"; gestureId: number }
     | { event: "stopped" | "takeover"; gestureId?: never }
-    | ({ event: "guideInvalidated"; gestureId?: never } & ComputerGuideInvalidation)
   );
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -162,16 +154,16 @@ export function isComputerResult(method: ComputerMethod, value: unknown): boolea
           "inputGuardian",
           "backgroundUia",
           "uiaLocate",
-          "guideOverlay",
         ].every((c) => capabilities.includes(c))
       );
     }
-    case "guideWindows":
+    case "desktopWindow":
+      return isComputerResult("windows", [value]);
+    case "desktopWindows":
       return (
         record(value) &&
-        typeof value.complete === "boolean" &&
         isComputerResult("windows", value.windows) &&
-        (value.windows as ComputerWindow[]).every((window) => window.application !== undefined)
+        (value.nextOffset === undefined || integer(value.nextOffset, 1))
       );
     case "windows":
       return (
@@ -250,22 +242,13 @@ export function isComputerResult(method: ComputerMethod, value: unknown): boolea
     case "fixtureHold":
     case "watch":
     case "voiceShortcut":
-    case "clearGuide":
       return value === null;
-    case "guide":
-      return (
-        record(value) &&
-        text(value.guideId, 64) &&
-        value.guideId.length > 0 &&
-        text(value.observationId, 64) &&
-        value.observationId.length > 0
-      );
     case "act":
       return (
         record(value) &&
         text(value.taskId, 64) &&
         text(value.generation, 64) &&
-        integer(value.sequence, 1, 32) &&
+        integer(value.sequence, 1) &&
         ["executed", "rejected", "cancelled", "uncertain"].includes(String(value.status)) &&
         ["passed", "failed", "unknown"].includes(String(value.verification)) &&
         ["uia", "input", "none"].includes(String(value.method)) &&
@@ -286,26 +269,6 @@ export function parseComputerMessage(
   | { v: 2; id: string; ok: true; data: unknown }
   | { v: 2; id: string; ok: false; error: string } {
   if (record(value) && value.v === COMPUTER_PROTOCOL_VERSION) {
-    if (
-      value.event === "guideInvalidated" &&
-      integer(value.epoch) &&
-      integer(value.atMs) &&
-      text(value.guideId, 64) &&
-      value.guideId.length > 0 &&
-      text(value.observationId, 64) &&
-      value.observationId.length > 0 &&
-      COMPUTER_GUIDE_REASONS.some((reason) => reason === value.reason)
-    ) {
-      return {
-        v: 2,
-        event: "guideInvalidated",
-        epoch: value.epoch,
-        atMs: value.atMs,
-        guideId: value.guideId,
-        observationId: value.observationId,
-        reason: value.reason as ComputerGuideInvalidation["reason"],
-      };
-    }
     if (
       (value.event === "voicePressed" ||
         value.event === "voiceReleased" ||

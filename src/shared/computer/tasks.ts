@@ -1,4 +1,5 @@
 import type { IpcResult } from "../ipc";
+import type { ComputerConsentDecision, ComputerConsentSnapshot } from "./access";
 import type { ComputerActionStep, ComputerFinish, ComputerReceipt } from "./actions";
 import type {
   ComputerCompletionDecision,
@@ -6,34 +7,27 @@ import type {
   ComputerCompletionReview,
 } from "./completion";
 import type { ComputerLocation, ComputerLocator } from "./controls";
-import {
-  COMPUTER_GUIDE_LIMITS,
-  type ComputerGuideAnnotation,
-  type ComputerGuideReason,
-  isComputerGuideAnnotation,
-} from "./guide";
-import type {
-  ComputerGuideDecision,
-  ComputerGuideQuery,
-  ComputerGuideRequestResult,
-  ComputerGuideRequestSnapshot,
-} from "./guideRequest";
 import type { ComputerObservation } from "./protocol";
 
 /** Private host contracts; execution authority never comes from model-supplied identifiers. */
 export const COMPUTER_TASK_LIMITS = {
   selectionMs: 30_000,
-  taskMs: 10 * 60_000,
   observationMs: 30_000,
-  observations: 40,
-  steps: 32,
+  recentSteps: 50,
+  recentStages: 50,
   description: 500,
-  confirmationMs: 60_000,
 } as const;
 export interface ComputerChoice {
   id: string;
   title: string;
+  application?: string;
 }
+export interface ComputerWindowPage {
+  kind: "windows";
+  windows: ComputerChoice[];
+  cursor?: string;
+}
+/** Write allows continuous supported actions for the accepted local task after device consent. */
 export type ComputerPermission = "read" | "write";
 /** A session's live capability is an upper bound, independent of a task's actual grant. */
 export function computerPermissionIncludes(
@@ -50,16 +44,9 @@ export interface ComputerSelection {
 }
 export interface ComputerTaskContext {
   taskId: string;
+  windowId?: string;
   permission: ComputerPermission;
   technique: ComputerTechnique;
-}
-export interface ComputerDemoStep {
-  observationId: string;
-  description: string;
-  elementId?: string;
-  x?: number;
-  y?: number;
-  annotations?: ComputerGuideAnnotation[];
 }
 export interface ComputerTaskSnapshot {
   id: string;
@@ -68,21 +55,42 @@ export interface ComputerTaskSnapshot {
   modelLabel: string;
   permission: ComputerPermission;
   technique: ComputerTechnique;
-  state: "armed" | "active" | "stopped" | "finished";
+  state: "armed" | "active" | "paused" | "stopped" | "finished";
   reason?: string;
   startedAt: number;
   observations: number;
-  guide?: { id: string; state: "waiting" | "changed" | "expired"; description: string };
+  totalSteps?: number;
   steps: { id: string; description: string; at: number }[];
-  confirmation?: { id: string; step: ComputerActionStep; targetLabel: string; expiresAt: number };
   lastReceipt?: ComputerReceipt;
   verified?: boolean;
+  /** Presentation only; it never establishes execution authority. */
+  goal?: string;
+  progress?: ComputerTaskProgress;
 }
-export type ComputerServiceRequest =
-  | { action: "requestGuide"; inputId: string; callId: string; query: ComputerGuideQuery }
+export interface ComputerTaskStage {
+  windowId: string;
+  title: string;
+  summary: string;
+  status: "pending" | "verified" | "unverified";
+}
+export interface ComputerTaskProgress {
+  activity: "thinking" | "observing" | "acting" | "verifying";
+  description?: string;
+  stages: ComputerTaskStage[];
+  totalStages: number;
+  verifiedStages: number;
+  verification?: ComputerCompletionReport;
+}
+export interface ComputerTaskReveal {
+  sessionId: string;
+  taskId: string;
+  error?: string;
+}
+export type ComputerServiceRequest = (
+  | { action: "windows"; inputId: string; query?: string; cursor?: string }
+  | { action: "selectWindow"; inputId: string; windowId: string }
   | { action: "observe"; inputId: string }
   | { action: "locate"; inputId: string; locator: ComputerLocator }
-  | { action: "demo"; inputId: string; callId?: string; step: ComputerDemoStep }
   | { action: "act"; inputId: string; callId: string; step: ComputerActionStep }
   | { action: "finish"; inputId: string; evidence: ComputerFinish }
   | {
@@ -91,9 +99,10 @@ export type ComputerServiceRequest =
       reviewId: string;
       decision: ComputerCompletionDecision;
     }
-  | { action: "cancel"; inputId: string };
+  | { action: "cancel"; inputId: string }
+) & { callId?: string; goal?: string };
 export type ComputerServiceResult =
-  | ComputerGuideRequestResult
+  | ComputerWindowPage
   | (ComputerTaskContext & ComputerTaskResult)
   | { kind: "cancelled" };
 export type ComputerTaskResult =
@@ -101,13 +110,6 @@ export type ComputerTaskResult =
   | {
       kind: "observation";
       observation: ComputerObservation;
-    }
-  | {
-      kind: "demo";
-      status: "demonstrated";
-      injected: false;
-      guide?: { id: string; state: "changed" | "expired"; reason: ComputerGuideReason };
-      observation?: ComputerObservation;
     }
   | {
       kind: "action";
@@ -122,14 +124,23 @@ export type ComputerTaskResult =
     }
   | {
       kind: "finish";
-      status: "verified" | "unverified";
+      status: "verified" | "unverified" | "checkpoint";
       observation: ComputerObservation;
       verification?: ComputerCompletionReport;
+      task?: Pick<ComputerTaskSnapshot, "goal" | "title" | "progress">;
     };
 export interface ComputerApi {
-  guideSnapshot(sessionId: string): Promise<IpcResult<ComputerGuideRequestSnapshot | null>>;
-  guideDecide(request: ComputerGuideDecision): Promise<IpcResult<void>>;
-  onGuideChanged(listener: (snapshot: ComputerGuideRequestSnapshot) => void): () => void;
+  consentSnapshot(): Promise<IpcResult<ComputerConsentSnapshot>>;
+  requestConsent(): Promise<IpcResult<ComputerConsentSnapshot>>;
+  decideConsent(decision: ComputerConsentDecision): Promise<IpcResult<ComputerConsentSnapshot>>;
+  resetConsent(): Promise<IpcResult<ComputerConsentSnapshot>>;
+  onConsentChanged(listener: (snapshot: ComputerConsentSnapshot) => void): () => void;
+  active(): Promise<IpcResult<ComputerTaskSnapshot | null>>;
+  pause(request: { sessionId: string; taskId: string }): Promise<IpcResult<void>>;
+  endForAdjustment(request: { sessionId: string; taskId: string }): Promise<IpcResult<void>>;
+  resume(sessionId: string, taskId?: string): Promise<IpcResult<void>>;
+  /** Omit the value to read the app-lifetime local preference without changing a task. */
+  technique(value?: ComputerTechnique): Promise<IpcResult<ComputerTechnique>>;
   choices(sessionId: string): Promise<IpcResult<ComputerSelection>>;
   begin(request: {
     sessionId: string;
@@ -138,52 +149,26 @@ export interface ComputerApi {
     permission: ComputerPermission;
     technique: ComputerTechnique;
   }): Promise<IpcResult<ComputerTaskSnapshot>>;
-  confirm(request: {
-    sessionId: string;
-    confirmationId: string;
-    approve: boolean;
-  }): Promise<IpcResult<void>>;
   snapshot(sessionId: string): Promise<IpcResult<ComputerTaskSnapshot | null>>;
-  stop(sessionId: string): Promise<IpcResult<void>>;
+  stop(sessionId: string, taskId?: string): Promise<IpcResult<void>>;
   onChanged(listener: (snapshot: ComputerTaskSnapshot) => void): () => void;
+  onReveal(listener: (request: ComputerTaskReveal) => void): () => void;
 }
 export const COMPUTER_IPC = {
-  guideSnapshot: "pidesk:computer:guideSnapshot",
-  guideDecide: "pidesk:computer:guideDecide",
-  guideChanged: "pidesk:computer:guideChanged",
+  consentSnapshot: "pidesk:computer:consentSnapshot",
+  requestConsent: "pidesk:computer:requestConsent",
+  decideConsent: "pidesk:computer:decideConsent",
+  resetConsent: "pidesk:computer:resetConsent",
+  consentChanged: "pidesk:computer:consentChanged",
+  active: "pidesk:computer:active",
+  pause: "pidesk:computer:pause",
+  endForAdjustment: "pidesk:computer:endForAdjustment",
+  resume: "pidesk:computer:resume",
+  technique: "pidesk:computer:technique",
   choices: "pidesk:computer:choices",
   begin: "pidesk:computer:begin",
   snapshot: "pidesk:computer:snapshot",
   stop: "pidesk:computer:stop",
   changed: "pidesk:computer:changed",
-  confirm: "pidesk:computer:confirm",
+  reveal: "pidesk:computer:reveal",
 } as const;
-
-export function isComputerDemoStep(value: unknown): value is ComputerDemoStep {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const s = value as Record<string, unknown>;
-  return (
-    typeof s.observationId === "string" &&
-    s.observationId.length > 0 &&
-    s.observationId.length <= 64 &&
-    typeof s.description === "string" &&
-    s.description.trim().length > 0 &&
-    s.description.length <= COMPUTER_TASK_LIMITS.description &&
-    (s.elementId === undefined ||
-      (typeof s.elementId === "string" && s.elementId.length > 0 && s.elementId.length <= 80)) &&
-    ((s.x === undefined && s.y === undefined) ||
-      (typeof s.x === "number" &&
-        Number.isFinite(s.x) &&
-        typeof s.y === "number" &&
-        Number.isFinite(s.y))) &&
-    !(s.elementId !== undefined && s.x !== undefined) &&
-    (s.annotations === undefined ||
-      (s.elementId === undefined &&
-        s.x === undefined &&
-        s.y === undefined &&
-        Array.isArray(s.annotations) &&
-        s.annotations.length >= 1 &&
-        s.annotations.length <= COMPUTER_GUIDE_LIMITS.marks &&
-        s.annotations.every(isComputerGuideAnnotation)))
-  );
-}

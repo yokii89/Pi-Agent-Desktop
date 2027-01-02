@@ -1,149 +1,215 @@
 import { defineMessages } from "../types";
 export const computerMessages = defineMessages({
-  "computer.requestGuide": { "zh-CN": "请求窗口引导", "en-US": "Request window guidance" },
-  "computer.guideRequest.title": {
-    "zh-CN": "共享这个窗口，开始引导？",
-    "en-US": "Share a window to start guidance?",
+  "computer.task.legacyResult": {
+    "zh-CN": "此记录未包含逐窗口阶段明细。",
+    "en-US": "This record does not include per-window stage details.",
   },
-  "computer.guideRequest.application": { "zh-CN": "应用：{name}", "en-US": "Application: {name}" },
-  "computer.guideRequest.window": { "zh-CN": "窗口：{title}", "en-US": "Window: {title}" },
-  "computer.guideRequest.choose": {
-    "zh-CN": "请选择要共享的窗口",
-    "en-US": "Choose a window to share",
-  },
-  "computer.guideRequest.possible": {
-    "zh-CN": "可能相关，请核对应用和窗口。",
-    "en-US": "Possibly related. Check the application and window.",
-  },
-  "computer.guideRequest.incomplete": {
-    "zh-CN": "窗口列表不完整，无法确认唯一目标。请明确选择并核对，或重新查找。",
+  "computer.task.checkFailed": {
+    "zh-CN": "当前界面与预期结果不符。请核对已填写的内容，必要时补充要求后继续。",
     "en-US":
-      "The window list is incomplete. Select and check a target explicitly, or search again.",
+      "The current interface does not match the expected result. Review entered content and adjust the request if needed.",
   },
-  "computer.guideRequest.privacy": {
-    "zh-CN": "此窗口的截图和控件文字将发送给当前模型，并保存在本次会话中。",
+  "computer.task.executionMissing": {
+    "zh-CN":
+      "本次没有可确认的执行结果。只读观察和文字建议不会记为自动完成；需要操作时请检查访问模式并发送新要求。",
     "en-US":
-      "Screenshots and control text from this window will be sent to the current model and saved in this session.",
+      "There is no confirmed execution result. Read-only observations and written advice do not count as automatic completion. Check access mode and send a new request if control is needed.",
   },
-  "computer.guideRequest.readOnly": {
-    "zh-CN": "AI 会标注和讲解，由你自行操作；本次共享仅供查看，可随时从顶栏停止共享。",
+  "computer.task.progressMissing": {
+    "zh-CN": "尚未观察到所需变化。请检查应用中的实际结果，避免重复提交或重复操作。",
     "en-US":
-      "The AI marks and explains steps for you to carry out. This share is view only; stop sharing from the titlebar at any time.",
+      "The required change has not been observed. Check the actual app result before submitting or performing an action again.",
   },
-  "computer.guideRequest.share": { "zh-CN": "共享并开始引导", "en-US": "Share and start guidance" },
-  "computer.guideRequest.retry": { "zh-CN": "重新查找", "en-US": "Search again" },
-  "computer.guideRequest.settings": { "zh-CN": "打开设置", "en-US": "Open Settings" },
-  "computer.guideRequest.model": { "zh-CN": "选择图片模型", "en-US": "Choose a vision model" },
-  "computer.guideRequest.access": { "zh-CN": "查看访问模式", "en-US": "Review access mode" },
-  "computer.guideRequest.error": {
-    "zh-CN": "这次确认已失效，请核对最新请求。",
-    "en-US": "This confirmation is no longer valid. Check the latest request.",
-  },
-  "computer.guideRequest.state.searching": {
-    "zh-CN": "正在本机查找已打开的应用窗口…",
-    "en-US": "Finding open application windows locally…",
-  },
-  "computer.guideRequest.state.choosing": {
-    "zh-CN": "请核对具体窗口后确认共享。",
-    "en-US": "Check the specific window before confirming sharing.",
-  },
-  "computer.guideRequest.state.notFound": {
-    "zh-CN": "没有找到匹配窗口。请打开目标应用或补充名称；也可从顶栏手动选窗。",
+  "computer.task.reviewIncomplete": {
+    "zh-CN": "结果核对未完成。已输入的内容仍在应用中；稍后可要求助手重新检查，或自行核对。",
     "en-US":
-      "No matching window found. Open the app or provide its name. You can also select a window manually from the titlebar.",
+      "The result check did not finish. Entered content remains in the app. Ask the assistant to inspect it again later, or check it yourself.",
   },
-  "computer.guideRequest.state.starting": {
-    "zh-CN": "正在复核窗口并建立只读共享…",
-    "en-US": "Checking the window and starting view-only sharing…",
-  },
-  "computer.guideRequest.state.shared": {
-    "zh-CN": "共享已建立，助手将继续原问题。",
-    "en-US": "Sharing is ready. The assistant will continue your original question.",
-  },
-  "computer.guideRequest.state.cancelled": {
-    "zh-CN": "已取消这次共享请求。",
-    "en-US": "This sharing request was cancelled.",
-  },
-  "computer.guideRequest.state.timedOut": {
-    "zh-CN": "共享请求已到期，未建立授权。",
-    "en-US": "The sharing request expired without granting access.",
-  },
-  "computer.guideRequest.state.unavailable": {
-    "zh-CN": "当前无法请求窗口共享。",
-    "en-US": "Window sharing is currently unavailable.",
-  },
-  "computer.guideRequest.state.busy": {
-    "zh-CN": "已有桌面任务或选窗请求，请先从顶栏处理原共享。",
+  "computer.task.targetsMissing": {
+    "zh-CN": "还有操作过的应用未核对。请保持相关窗口可用，并要求助手检查整件任务的结果。",
     "en-US":
-      "A desktop task or window selection is already in progress. Manage the existing share from the titlebar.",
+      "Some apps that were changed still need checking. Keep the related windows available and ask the assistant to inspect the full task.",
   },
-  "computer.guideRequest.state.invalidated": {
-    "zh-CN": "会话或授权条件已变化，这次请求已失效。",
-    "en-US": "Session or authorization conditions changed. This request is no longer valid.",
+  "computer.task.originalGoal": { "zh-CN": "原任务：", "en-US": "Original task:" },
+  "computer.task.checkpoint": {
+    "zh-CN": "本阶段已核对，任务继续中",
+    "en-US": "Stage checked; task continues",
   },
-  "computer.guideRequest.state.failed": {
-    "zh-CN": "共享启动失败，未授予访问权限。",
-    "en-US": "Sharing failed to start. No access was granted.",
+  "computer.task.unverified": {
+    "zh-CN": "尚未确认任务完成",
+    "en-US": "Task completion unconfirmed",
   },
-  "computer.guideRequest.reason.disabled": {
-    "zh-CN": "请在设置的内置能力中启用桌面操作。",
-    "en-US": "Enable Computer use under Built-in features in Settings.",
+  "computer.pause.manual": {
+    "zh-CN": "任务已由你暂停，准备好后可以继续。",
+    "en-US": "You paused this task. Resume when ready.",
   },
-  "computer.guideRequest.reason.vision": {
-    "zh-CN": "当前模型不支持图片，请在输入栏选择支持图片的模型后重新提问。",
+  "computer.task.ready": { "zh-CN": "等待任务", "en-US": "Ready for a task" },
+  "computer.task.thinking": { "zh-CN": "正在处理", "en-US": "Working" },
+  "computer.task.observing": { "zh-CN": "正在查看界面", "en-US": "Checking the app" },
+  "computer.task.acting": { "zh-CN": "正在操作", "en-US": "Controlling the app" },
+  "computer.task.verifying": { "zh-CN": "正在核对结果", "en-US": "Checking results" },
+  "computer.task.completed": { "zh-CN": "已核对完成", "en-US": "Completed and checked" },
+  "computer.task.ended": { "zh-CN": "任务已结束", "en-US": "Task ended" },
+  "computer.task.pause": { "zh-CN": "暂停任务", "en-US": "Pause task" },
+  "computer.task.resumeHint": {
+    "zh-CN": "已填写的内容保留。继续后，助手会先检查当前界面，再决定下一步。",
     "en-US":
-      "The current model does not support images. Choose a vision model in the input bar, then ask again.",
+      "Entered content remains in the app. On resume, the assistant checks the current screen before proceeding.",
   },
-  "computer.guideRequest.reason.access": {
-    "zh-CN": "访问模式尚未确认或已变化，请在输入栏核对后重新提问。",
-    "en-US": "Access mode is unconfirmed or changed. Review it in the input bar, then ask again.",
-  },
-  "computer.guideRequest.reason.tools": {
-    "zh-CN": "当前会话的引导工具不可用，请核对内置能力与扩展，重新加载后再提问。",
+  "computer.task.controlHint": {
+    "zh-CN": "助手正在处理原任务。使用键鼠会暂停操作，你也可以随时暂停或结束任务。",
     "en-US":
-      "Guidance tools are unavailable in this session. Check built-in features and extensions, reload, then ask again.",
+      "The assistant is working on your task. Mouse or keyboard use pauses control. You can pause or end the task at any time.",
   },
-  "computer.guideRequest.reason.helper": {
-    "zh-CN": "原生组件不支持自动找窗或已断开。请更新应用；也可使用顶栏的手动选窗。",
+  "computer.task.readHint": {
+    "zh-CN": "本次仅只读观察和文字建议，应用中的操作由你完成。",
     "en-US":
-      "The native component cannot search for windows or disconnected. Update the app, or use manual window selection in the titlebar.",
+      "This task provides read-only observations and written advice. You carry out actions in the app.",
   },
-  "computer.guideRequest.reason.target_changed": {
-    "zh-CN": "窗口已关闭或识别信息发生变化，旧选择已失效。请核对最新候选后重新确认。",
+  "computer.task.stageCount": {
+    "zh-CN": "已核对 {checked} / {total} 个窗口的阶段结果",
+    "en-US": "Checked outcomes in {checked} of {total} windows",
+  },
+  "computer.task.stage.pending": { "zh-CN": "待核对", "en-US": "Needs checking" },
+  "computer.task.stage.verified": { "zh-CN": "阶段已核对", "en-US": "Stage checked" },
+  "computer.task.stage.unverified": { "zh-CN": "尚未确认完成", "en-US": "Completion unconfirmed" },
+  "computer.task.noVerifiedResult": {
+    "zh-CN": "尚无已核对的执行结果。",
+    "en-US": "No checked execution results are available.",
+  },
+  "computer.task.partialHint": {
+    "zh-CN": "阶段核对不代表整件任务完成。请查看待核对内容，再决定是否继续。",
     "en-US":
-      "The window closed or its identity information changed. The previous selection is invalid. Check the updated candidates and confirm again.",
+      "Checked stages do not confirm the full task. Review the remaining outcomes before continuing.",
   },
-  "computer.guideRequest.reason.authority": {
-    "zh-CN": "请保持 PiDesk 可见并停留在原会话；中断、切换或本轮结束后需要重新提问。",
+  "computer.task.recentStages": {
+    "zh-CN": "此处显示最近的窗口结果，完整过程可在会话记录中查看。",
     "en-US":
-      "Keep PiDesk visible in the original session. Ask again after an interruption, switch or end of turn.",
+      "Recent window outcomes are shown here. The full process remains in conversation history.",
   },
-  "computer.guideRequest.reason.already_requested": {
-    "zh-CN": "本轮已处理过共享请求，请继续文字咨询或在新输入中重新请求。",
+  "computer.task.steps": {
+    "zh-CN": "查看操作记录（{count} 步）",
+    "en-US": "View action history ({count} steps)",
+  },
+  "computer.task.otherSession": {
+    "zh-CN": "此任务属于原会话，切换页面不会转移或结束任务。",
+    "en-US": "This task belongs to its original conversation. Navigation does not move or end it.",
+  },
+  "computer.task.return": { "zh-CN": "返回任务", "en-US": "Return to task" },
+  "computer.task.returnFailed": {
+    "zh-CN": "无法打开原会话。你仍可从顶栏停止任务。",
+    "en-US": "Could not open the original conversation. Stop remains available in the titlebar.",
+  },
+  "computer.task.supplement": { "zh-CN": "补充要求", "en-US": "Adjust request" },
+  "computer.task.adjustHint": {
+    "zh-CN":
+      "任务已暂停。写下补充要求，存入草稿时会结束本次执行；检查草稿并发送后，助手将重新检查结果再继续。",
     "en-US":
-      "A sharing request was already handled for this input. Continue with text help or request sharing in a new input.",
+      "The task is paused. Add your changes below. Saving to the draft ends this run; review and send the draft to continue after checking the results.",
   },
-  "computer.title": { "zh-CN": "窗口共享", "en-US": "Window sharing" },
+  "computer.task.adjustSave": {
+    "zh-CN": "结束本次执行并存入草稿",
+    "en-US": "End this run and save to draft",
+  },
+  "computer.task.adjustDraft": {
+    "zh-CN": "补充已存入原会话草稿，请检查后发送。",
+    "en-US": "Changes are in the original conversation's draft. Review before sending.",
+  },
+  "computer.task.continuePrompt": {
+    "zh-CN": "请先检查上次已完成的内容，再按以下补充继续原任务，避免重复执行：",
+    "en-US":
+      "Check the previous results, then continue the original task with these changes. Avoid repeating completed actions:",
+  },
+  "computer.task.current": { "zh-CN": "当前任务", "en-US": "Current task" },
+  "computer.task.latest": { "zh-CN": "上次任务", "en-US": "Previous task" },
+  "computer.task.foregroundHint": {
+    "zh-CN": "通过窗口画面操作，会按需切换窗口并使用键鼠。你使用键鼠时任务会暂停。",
+    "en-US":
+      "Uses window screenshots and may switch windows and use the mouse or keyboard. Your input pauses the task.",
+  },
+  "computer.task.backgroundHint": {
+    "zh-CN":
+      "只使用应用提供的控件文字，不截图，也不主动切换窗口。兼容性有限；你使用键鼠时，执行仍会暂停。",
+    "en-US":
+      "Uses app control text without screenshots or requesting focus. Compatibility is limited; your input still pauses execution.",
+  },
+  "computer.task.busy": {
+    "zh-CN": "另一个桌面任务正在占用电脑，请从顶栏返回该任务，或先结束它。",
+    "en-US":
+      "Another desktop task is using the computer. Return to it from the titlebar, or end it first.",
+  },
+  "computer.task.endedHint": {
+    "zh-CN": "这次执行已经结束。请在原会话发送新指令，助手会先重新检查界面。",
+    "en-US":
+      "This run has ended. Send a new instruction in the original conversation to inspect the current state before continuing.",
+  },
+  "computer.task.targetMissing": {
+    "zh-CN": "目标窗口已关闭或发生变化。请打开需要的文档，并在对话中说明要继续的内容。",
+    "en-US":
+      "The target window closed or changed. Open the required document and describe what to continue in the conversation.",
+  },
+  "computer.task.checkAgain": {
+    "zh-CN": "界面已经变化，助手需要先重新检查当前结果。",
+    "en-US": "The interface changed. The assistant needs to check the current results again.",
+  },
+  "computer.consent.title": { "zh-CN": "启用桌面操作", "en-US": "Enable computer use" },
+  "computer.consent.body": {
+    "zh-CN":
+      "允许 PiDesk 在你发起的任务中查看和操作本机应用，并在应用间切换。任务所需的应用名称、窗口标题、截图和控件文字会发送给当前会话模型，并保存在会话历史中。你可以随时停止，或在设置中关闭。",
+    "en-US":
+      "Allow PiDesk to view and control local applications for tasks you start, including switching applications. Application names, window titles, screenshots and control text needed for your task go to this conversation’s model and remain in its history. Stop at any time, or turn this off in Settings.",
+  },
+  "computer.consent.accept": { "zh-CN": "同意并启用", "en-US": "Agree and enable" },
+  "computer.consent.decline": { "zh-CN": "暂不开启", "en-US": "Not now" },
+  "computer.consent.failed": {
+    "zh-CN": "无法保存授权，请重试。",
+    "en-US": "Could not save consent. Try again.",
+  },
+  "computer.consent.reset": { "zh-CN": "重置桌面授权", "en-US": "Reset desktop consent" },
+  "computer.windows": { "zh-CN": "查找应用窗口", "en-US": "Find application windows" },
+  "computer.selectWindow": { "zh-CN": "切换应用窗口", "en-US": "Select application window" },
+  "computer.paused": { "zh-CN": "已暂停", "en-US": "Paused" },
+  "computer.pause.takeover": {
+    "zh-CN": "你正在使用键鼠，准备好后继续。",
+    "en-US": "You took over the mouse or keyboard. Resume when ready.",
+  },
+  "computer.pause.voice": {
+    "zh-CN": "语音输入已暂停任务，准备好后继续。",
+    "en-US": "Voice input paused the task. Resume when ready.",
+  },
+  "computer.pause.suspended": {
+    "zh-CN": "电脑已锁定或休眠，解锁后可继续。",
+    "en-US": "The computer locked or slept. Resume after unlocking.",
+  },
+  "computer.pause.reloaded": {
+    "zh-CN": "界面已重新加载，可继续原任务。",
+    "en-US": "The interface reloaded. You can resume the task.",
+  },
+  "computer.pause.access": {
+    "zh-CN": "访问模式已变化，核对后继续。",
+    "en-US": "Access mode changed. Review it, then resume.",
+  },
+  "computer.pause.technique": {
+    "zh-CN": "操作方式已变化，继续时将重新观察。",
+    "en-US": "Interaction method changed. Resume with fresh evidence.",
+  },
+  "computer.pause.status": {
+    "zh-CN": "停止入口暂不可用，请打开主窗口后继续。",
+    "en-US": "The stop control is unavailable. Open the main window to resume.",
+  },
+  "computer.pause.unavailable": {
+    "zh-CN": "桌面连接已中断，继续时先检查当前界面。",
+    "en-US": "The desktop connection was interrupted. Resume to inspect the current state.",
+  },
+  "computer.resume": { "zh-CN": "继续桌面任务", "en-US": "Resume desktop task" },
+  "computer.title": { "zh-CN": "桌面操作", "en-US": "Computer use" },
   "computer.compactRead": { "zh-CN": "仅查看", "en-US": "View only" },
   "computer.compactWrite": { "zh-CN": "可操作", "en-US": "Control" },
   "computer.compactPending": { "zh-CN": "权限待确认", "en-US": "Access pending" },
-  "computer.manualHint": {
-    "zh-CN": "共享后，在当前会话输入任务。也可以直接描述需求，让 AI 帮你找窗。",
-    "en-US":
-      "After sharing, enter your task in this conversation. You can also ask the AI to find a window for you.",
-  },
-  "computer.chooseWindow": {
-    "zh-CN": "请选择要共享的窗口",
-    "en-US": "Choose a window to share",
-  },
-  "computer.moreSharingOptions": {
-    "zh-CN": "更多共享方式",
-    "en-US": "More sharing options",
-  },
-  "computer.windowSharing": { "zh-CN": "窗口画面", "en-US": "Window content" },
+  "computer.windowSharing": { "zh-CN": "屏幕操作", "en-US": "Screen interaction" },
   "computer.controlsSharing": {
-    "zh-CN": "仅共享控件文字",
-    "en-US": "Control text only",
+    "zh-CN": "控件操作（无截图）",
+    "en-US": "Control interaction (no screenshots)",
   },
   "computer.defaultSharing": { "zh-CN": "默认", "en-US": "Default" },
   "computer.noScreenshots": { "zh-CN": "无截图", "en-US": "No screenshots" },
@@ -153,10 +219,14 @@ export const computerMessages = defineMessages({
   },
   "computer.foregroundMode": { "zh-CN": "前台窗口", "en-US": "Foreground window" },
   "computer.technique": { "zh-CN": "操作方式", "en-US": "Interaction method" },
+  "computer.techniqueChangeHint": {
+    "zh-CN": "切换方式会暂停正在进行的桌面任务，确认后可继续。",
+    "en-US": "Changing the method pauses any live desktop task. Resume when ready.",
+  },
   "computer.readPermission": { "zh-CN": "桌面权限：仅查看", "en-US": "Desktop access: view only" },
   "computer.writePermission": {
-    "zh-CN": "桌面权限：可操作，逐动作确认",
-    "en-US": "Desktop access: control with confirmation",
+    "zh-CN": "桌面权限：可自动操作",
+    "en-US": "Desktop access: automatic control",
   },
   "computer.beginSharing": { "zh-CN": "确认共享", "en-US": "Confirm sharing" },
   "computer.beginControlSharing": {
@@ -173,13 +243,13 @@ export const computerMessages = defineMessages({
   },
   "computer.accessModeHint": {
     "zh-CN":
-      "启用桌面操作后，计划模式可查看已共享窗口并提供建议；完全访问可执行支持的动作，每个动作仍需本机确认。可让 AI 查找教学窗口并在当前会话确认只读共享，也可从顶栏手动选择。",
+      "首次同意后，直接描述桌面任务即可。计划模式只读观察和文字建议，完全访问可连续操作并切换应用；可随时从顶栏或托盘停止。",
     "en-US":
-      "With Computer use enabled, Plan mode can inspect shared windows and suggest steps. Full access allows supported actions with local confirmation for each action. Ask AI to find a window and confirm view-only guidance in this session, or select a window from the titlebar.",
+      "After first-use consent, describe your desktop task directly. Plan mode provides read-only observations and written advice; Full access supports continuous actions across applications. Stop from the titlebar or tray at any time.",
   },
   "computer.accessWriteHint": {
-    "zh-CN": "包含已共享窗口的桌面操作，逐动作确认。",
-    "en-US": "Includes confirmed desktop actions in shared windows.",
+    "zh-CN": "首次启用后，任务可连续操作本机应用，可随时停止。",
+    "en-US": "Once enabled, tasks can continuously control local applications. Stop at any time.",
   },
   "computer.accessUnresolved": {
     "zh-CN": "正在确认访问模式，请等待模式就绪后刷新窗口。",
@@ -195,17 +265,18 @@ export const computerMessages = defineMessages({
     "en-US": "Wait for this session to be idle and ready, then refresh windows.",
   },
   "computer.unavailable": {
-    "zh-CN": "请在设置中启用桌面操作，并保持 PiDesk 可见且停留在当前会话。",
-    "en-US": "Enable Computer use in Settings and keep PiDesk visible in this session.",
+    "zh-CN": "请在设置中启用桌面操作。",
+    "en-US": "Enable Computer use in Settings.",
   },
   "computer.permissionChanged": {
-    "zh-CN": "桌面权限已变化，请刷新窗口并重新确认共享。",
-    "en-US": "Desktop permissions changed. Refresh windows and confirm sharing again.",
+    "zh-CN": "桌面权限已变化，请核对访问模式后继续。",
+    "en-US": "Desktop permissions changed. Review access mode, then resume.",
   },
   "computer.visionRequired": {
-    "zh-CN": "窗口画面需要支持图片的模型，也可在“更多共享方式”中选择仅共享控件文字。",
+    "zh-CN":
+      "屏幕操作需要支持图片的模型。请在输入栏切换模型，或在设置的内置能力中选择无截图的控件操作。",
     "en-US":
-      "Window content requires a vision model. You can choose Control text only under More sharing options.",
+      "Screen interaction requires a vision model. Choose one in the input bar, or select control interaction without screenshots under Built-in features in Settings.",
   },
   "computer.backgroundReadNotice": {
     "zh-CN":
@@ -216,9 +287,9 @@ export const computerMessages = defineMessages({
   "computer.backgroundMode": { "zh-CN": "后台控件", "en-US": "Background controls" },
   "computer.backgroundNotice": {
     "zh-CN":
-      "目标窗口失去焦点或被遮挡时，助手仍可读取标准控件，并在你逐次确认后点击或替换文字。助手不主动激活窗口；不支持的控件会拒绝操作，应用自行改变焦点时需重新核对结果。PiDesk 须保持可见并停留在本会话，执行期间使用键鼠仍会停止操作。",
+      "允许助手在本次任务中自动读取所选窗口的标准控件、点击或替换文字，无需逐步确认，可随时停止。目标窗口可失去焦点或被遮挡，助手不主动激活窗口；不支持的控件会拒绝操作，应用自行改变焦点时需重新核对结果。PiDesk 须保持可见并停留在本会话，执行期间使用键鼠仍会停止操作。",
     "en-US":
-      "Read standard controls while the target is unfocused or covered, and confirm each click or text replacement. The assistant does not request foreground focus. Unsupported controls are refused; recheck results if the app changes focus itself. Keep PiDesk visible in this session; keyboard or mouse use during execution still stops control.",
+      "Allow the assistant to read standard controls, click and replace text in this window for this task without step-by-step confirmation. Stop at any time. The target may be unfocused or covered; the assistant does not request foreground focus. Unsupported controls are refused; recheck results if the app changes focus itself. Keep PiDesk visible in this session; keyboard or mouse use during execution still stops control.",
   },
   "computer.backgroundPrivacy": {
     "zh-CN":
@@ -226,50 +297,15 @@ export const computerMessages = defineMessages({
     "en-US":
       "Control names and non-password text from the selected window go to this session's model and remain in history. This mode sends no screenshots. Control content may still contain sensitive information.",
   },
-  "computer.backgroundConfirmation": {
-    "zh-CN": "后台控件操作：仅调用所选控件，不主动激活窗口。",
-    "en-US":
-      "Background control action: use only the selected control without requesting foreground focus.",
-  },
   "computer.locate": { "zh-CN": "定位窗口控件", "en-US": "Locate window control" },
   "computer.executionNotice": {
     "zh-CN":
-      "允许操作后，助手会激活所选窗口。每个动作都需要你核对控件与参数后确认；执行期间使用键鼠会停止操作，需要重新授权。",
+      "允许助手在本次任务中自动操作此窗口，无需逐步确认，可随时停止。助手会激活所选窗口，连续执行支持的点击、输入、滚动等动作；执行期间使用键鼠会停止操作，需要重新授权。",
     "en-US":
-      "The assistant can control the selected window and will activate it. Review and confirm each control and action. Using your keyboard or mouse during execution stops control and requires new authorization.",
+      "Allow the assistant to control this window for this task without step-by-step confirmation. Stop at any time. The assistant will activate the selected window and run supported clicks, typing, scrolling and other actions. Using your keyboard or mouse during execution stops control and requires new authorization.",
   },
   "computer.act": { "zh-CN": "执行桌面动作", "en-US": "Execute desktop action" },
   "computer.finish": { "zh-CN": "验证桌面结果", "en-US": "Verify desktop result" },
-  "computer.confirmTitle": { "zh-CN": "确认本次桌面操作", "en-US": "Confirm desktop action" },
-  "computer.approveAction": { "zh-CN": "执行这一个动作", "en-US": "Execute this action" },
-  "computer.rejectAction": { "zh-CN": "拒绝并停止", "en-US": "Reject and stop" },
-  "computer.confirmHint": {
-    "zh-CN":
-      "请核对实际窗口、控件与全部参数。发送、删除或付费也会立即生效；此确认只适用于当前动作。",
-    "en-US":
-      "Check the window, control and all parameters. Sending, deletion or payment may take effect immediately. Approval applies only to this action.",
-  },
-  "computer.confirmError": {
-    "zh-CN": "操作确认已失效，请停止并重新选择目标。",
-    "en-US": "This confirmation has expired. Stop and select the target again.",
-  },
-  "computer.click": { "zh-CN": "点击", "en-US": "Click" },
-  "computer.doubleClick": { "zh-CN": "双击", "en-US": "Double-click" },
-  "computer.scroll": { "zh-CN": "滚动", "en-US": "Scroll" },
-  "computer.type": { "zh-CN": "输入文字", "en-US": "Enter text" },
-  "computer.shortcut": { "zh-CN": "快捷键", "en-US": "Shortcut" },
-  "computer.replaceValue": {
-    "zh-CN": "替换控件的全部文字：",
-    "en-US": "Replace the complete control value:",
-  },
-  "computer.insertValue": {
-    "zh-CN": "在控件当前选区插入：",
-    "en-US": "Insert at the control's current selection:",
-  },
-  "computer.direction.up": { "zh-CN": "向上", "en-US": "Up" },
-  "computer.direction.down": { "zh-CN": "向下", "en-US": "Down" },
-  "computer.direction.left": { "zh-CN": "向左", "en-US": "Left" },
-  "computer.direction.right": { "zh-CN": "向右", "en-US": "Right" },
   "computer.mode": {
     "zh-CN": "助手可以查看所选窗口、解释界面并给出操作建议，操作由你完成。",
     "en-US":
@@ -283,19 +319,16 @@ export const computerMessages = defineMessages({
   },
   "computer.model": { "zh-CN": "当前模型：{model}", "en-US": "Current model: {model}" },
   "computer.target": { "zh-CN": "应用窗口", "en-US": "Application window" },
-  "computer.refresh": { "zh-CN": "刷新窗口", "en-US": "Refresh windows" },
-  "computer.stop": { "zh-CN": "停止桌面共享", "en-US": "Stop desktop sharing" },
+  "computer.stop": { "zh-CN": "停止桌面任务", "en-US": "Stop desktop task" },
   "computer.close": { "zh-CN": "关闭面板", "en-US": "Close panel" },
-  "computer.loading": { "zh-CN": "正在读取窗口…", "en-US": "Loading windows…" },
-  "computer.empty": { "zh-CN": "没有可用窗口", "en-US": "No available windows" },
-  "computer.sharing": { "zh-CN": "正在共享：", "en-US": "Sharing:" },
+  "computer.sharing": { "zh-CN": "当前应用：", "en-US": "Current application:" },
   "computer.armed": {
     "zh-CN": "窗口已准备好。回到当前会话输入任务即可开始。",
     "en-US": "The window is ready. Return to this conversation and enter your task to begin.",
   },
   "computer.active": {
-    "zh-CN": "桌面任务已绑定当前轮次。",
-    "en-US": "The desktop task is bound to this turn.",
+    "zh-CN": "正在执行桌面任务",
+    "en-US": "Desktop task running",
   },
   "computer.endHint": {
     "zh-CN":
@@ -308,21 +341,5 @@ export const computerMessages = defineMessages({
     "en-US":
       "Unable to share this window. Check that the session and window are available, then refresh and retry.",
   },
-  "computer.observe": { "zh-CN": "查看共享窗口", "en-US": "View shared window" },
-  "computer.demoStep": { "zh-CN": "分步引导", "en-US": "Guide step" },
-  "computer.guideWaiting": { "zh-CN": "引导中，等待你操作", "en-US": "Guiding, waiting for you" },
-  "computer.guideChanged": {
-    "zh-CN": "画面已变化，正在重新观察",
-    "en-US": "Screen changed, observing again",
-  },
-  "computer.guideExpired": {
-    "zh-CN": "本步标注已过期",
-    "en-US": "This step's annotations expired",
-  },
-  "computer.guideHint": {
-    "zh-CN":
-      "在计划模式下输入“教我怎么做”，助手会在所选窗口上标注下一步。切回该窗口后自行操作，标注不会挡住点击；画面变化后会重新观察。",
-    "en-US":
-      "In Plan mode, ask “show me how”. The assistant marks the next step on this window. Switch to it and act yourself; annotations let clicks through and clear when the screen changes.",
-  },
+  "computer.observe": { "zh-CN": "查看应用窗口", "en-US": "View application window" },
 });

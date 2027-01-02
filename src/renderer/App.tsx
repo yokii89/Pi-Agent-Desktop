@@ -2,6 +2,7 @@ import React, { type CSSProperties, useEffect, useRef, useState } from "react";
 import { t } from "../shared/i18n";
 import styles from "./App.module.css";
 import { CommandPalette } from "./components/CommandPalette/CommandPalette";
+import { ComputerConsentDialog } from "./components/ComputerUse/ComputerConsentDialog";
 import { DesktopVoiceInput } from "./components/ComputerUse/DesktopVoiceInput";
 import { ContextSidebar } from "./components/ContextSidebar/ContextSidebar";
 import { ExtensionsPage } from "./components/Extensions/ExtensionsPage";
@@ -31,6 +32,7 @@ import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useNotificationSounds } from "./hooks/useNotificationSounds";
 import { useSessionMonitorDock } from "./hooks/useSessionMonitorDock";
 import { useSessionUsageHeartbeat } from "./hooks/useSessionUsageHeartbeat";
+import { useVoiceEngineNotices } from "./hooks/useVoiceEngineNotices";
 import { procService } from "./services/procService";
 import { ComposerProvider } from "./stores/composerStore";
 import { ExtensionViewProvider, useExtensionViewStore } from "./stores/extensionViewStore";
@@ -176,6 +178,7 @@ function AppLayout() {
   const monitorAnimated = page === "session" && phase !== "empty";
   const monitorMounted = useSessionMonitorDock(sidebar.ref, monitorVisible, monitorAnimated);
   useGlobalShortcuts();
+  useVoiceEngineNotices();
   // 会话使用心跳（docs/design/138）：后台会话空闲回收靠它知道「用户还在看这个会话」
   useSessionUsageHeartbeat();
 
@@ -212,6 +215,7 @@ function AppLayout() {
       <DesktopVoiceInput />
       <ContinuousVoiceInput />
       <VoiceSetupHost />
+      <ComputerConsentDialog />
       <SideNav />
       <main className={styles.main}>
         <div className={styles.pageArea}>

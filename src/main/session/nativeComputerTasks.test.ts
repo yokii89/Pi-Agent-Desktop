@@ -6,10 +6,8 @@ import {
   subscribeComputerAccess,
 } from "../../runtime/computerAccess";
 import { setPlanBridge } from "../../runtime/native/plan/bridge";
-import { runCommand } from "../../runtime/sessionCommands";
 import { ComputerTaskService } from "../../runtime/taskServices/computer";
 import { SessionTaskScope } from "../../runtime/taskServices/scope";
-import { COMPUTER_GUIDE_REQUEST_LIMITS } from "../../shared/computer/guideRequest";
 import type { NativeServiceCall } from "../../shared/nativeServices";
 import { nativeServiceError } from "./nativeServiceError";
 
@@ -40,133 +38,32 @@ it("missing and non-local Runtime input cannot call the host desktop service", a
   }
   expect(f.call).not.toHaveBeenCalled();
 });
-it("a trusted Guide steer preserves only its original read turn and never grants a general busy-input exemption", async () => {
-  const scope = new SessionTaskScope();
-  const service = scope.get("computer", () => serviceWithReadAccess());
-  service.acceptInput({ id: "original", source: "local" });
-  await service.acceptSdkInput("rpc");
-  let finish!: (value: unknown) => void;
-  f.call.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const demo = service.run({
-    action: "demo",
-    callId: "live-call",
-    step: {
-      observationId: "observation",
-      description: "Wait",
-      annotations: [{ kind: "box", elementId: "element", label: "Click" }],
-    },
-  });
-  const deliver = vi.fn(async () => {
-    await service.acceptSdkInput("rpc");
-    return "queued";
-  });
-  for (const [inputId, callId, source] of [
-    ["old", "live-call", "local"],
-    ["original", "old", "local"],
-    ["original", "live-call", "remote"],
-    ["original", "live-call", "unknown"],
-  ] as const) {
-    await expect(
-      service.feedback(inputId, callId, { id: "voice", source }, deliver),
-    ).rejects.toThrow("VOICE_GUIDE_CHANGED");
-  }
-  expect(deliver).not.toHaveBeenCalled();
-  const session = {
-    isStreaming: true,
-    isCompacting: false,
-    pendingMessageCount: 0,
-    steer: deliver,
-  };
-  const command = {
-    op: "guideFeedback" as const,
-    message: "I need help",
-    inputId: "original",
-    callId: "live-call",
-    origin: { id: "voice", source: "local" as const },
-  };
-  await expect(
-    runCommand(session as unknown as AgentSession, command, vi.fn(), scope),
-  ).resolves.toEqual({ disposition: "queued" });
-  expect(deliver).toHaveBeenCalledWith("I need help", undefined, { source: "rpc" });
-  await expect(
-    service.run({
-      action: "act",
-      callId: "write",
-      step: {
-        observationId: "observation",
-        description: "No upgrade",
-        action: { kind: "click", elementId: "element" },
-      },
-    }),
-  ).rejects.toThrow("COMPUTER_PLAN");
-  finish({ value: { kind: "demo", injected: false } });
-  await demo;
-  await expect(
-    runCommand(session as unknown as AgentSession, command, vi.fn(), scope),
-  ).rejects.toThrow("VOICE_GUIDE_CHANGED");
-  await service.run({ action: "observe" });
-  await service.acceptSdkInput("extension");
-  await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
-  await scope.close();
-});
-it.each([{ isStreaming: false }, { isCompacting: true }, { pendingMessageCount: 1 }])(
-  "Guide feedback refuses non-waiting SDK state: %o",
-  async (change) => {
-    const scope = new SessionTaskScope();
-    const feedback = vi.spyOn(
-      scope.get("computer", () => serviceWithReadAccess()),
-      "feedback",
-    );
-    const session = { isStreaming: true, isCompacting: false, pendingMessageCount: 0, ...change };
-    await expect(
-      runCommand(
-        session as AgentSession,
-        {
-          op: "guideFeedback",
-          message: "feedback",
-          inputId: "local",
-          callId: "call",
-          origin: { id: "voice", source: "local" },
-        },
-        vi.fn(),
-        scope,
-      ),
-    ).rejects.toThrow("VOICE_GUIDE_CHANGED");
-    expect(feedback).not.toHaveBeenCalled();
-    await scope.close();
-  },
-);
-it("reserves the Guide transport budget only for the original waiting tool", async () => {
+it("allows local consent and pause waits without a cumulative transport deadline", async () => {
   const service = serviceWithReadAccess();
   service.acceptInput({ id: "original-local", source: "local" });
   await service.acceptSdkInput("rpc");
-  const query = { applicationHint: "Excel", purpose: "Export PDF" };
-  await service.run({ action: "requestGuide", callId: "guide-call", query });
+  const query = "Excel";
+  await service.run({ action: "windows", callId: "windows-call", query });
   expect(f.call).toHaveBeenLastCalledWith(
     {
       service: "computer",
-      request: { action: "requestGuide", callId: "guide-call", query, inputId: "original-local" },
+      request: { action: "windows", callId: "windows-call", query, inputId: "original-local" },
     },
     undefined,
-    { timeoutMs: COMPUTER_GUIDE_REQUEST_LIMITS.transportMs },
+    { timeoutMs: null },
   );
   await service.run({ action: "observe" });
   expect(f.call).toHaveBeenLastCalledWith(
     { service: "computer", request: { action: "observe", inputId: "original-local" } },
     undefined,
-    undefined,
+    { timeoutMs: null },
   );
   await service.acceptSdkInput("extension");
-  await expect(service.run({ action: "requestGuide", callId: "followup", query })).rejects.toThrow(
+  await expect(service.run({ action: "windows", callId: "followup", query })).rejects.toThrow(
     "COMPUTER_AUTHORITY",
   );
 });
-it("can reobserve after a stale Guide result crosses the host bridge without cancelling its original share", async () => {
+it("can reobserve after a stale control lookup crosses the host bridge without cancelling its original share", async () => {
   const service = serviceWithReadAccess();
   service.acceptInput({ id: "local", source: "local" });
   await service.acceptSdkInput("rpc");
@@ -175,12 +72,8 @@ it("can reobserve after a stale Guide result crosses the host bridge without can
   );
   await expect(
     service.run({
-      action: "demo",
-      step: {
-        observationId: "old",
-        description: "Guide",
-        annotations: [{ kind: "box", elementId: "old-control", label: "Next" }],
-      },
+      action: "locate",
+      locator: { observationId: "old", selector: { automationId: "old-control" } },
     }),
   ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
   expect(f.call).toHaveBeenCalledOnce();
@@ -241,20 +134,23 @@ it("keeps the service across adapter reloads and rejects late results after inpu
   await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
 });
 
-it("SDK rpc alone cannot grant authority, and extension-generated follow-up revokes the host before it can run", async () => {
-  const service = serviceWithReadAccess();
-  await service.acceptSdkInput("rpc");
-  await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
-  service.acceptInput({ id: "local", source: "local" });
-  await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
-  await service.acceptSdkInput("rpc");
-  await service.acceptSdkInput("extension");
-  expect(f.call).toHaveBeenCalledWith({
-    service: "computer",
-    request: { action: "cancel", inputId: "local" },
-  });
-  await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
-});
+it.each(["rpc", "extension"])(
+  "SDK rpc alone cannot grant authority, and a later %s input revokes the original desktop task",
+  async (source) => {
+    const service = serviceWithReadAccess();
+    await service.acceptSdkInput("rpc");
+    await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
+    service.acceptInput({ id: "local", source: "local" });
+    await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
+    await service.acceptSdkInput("rpc");
+    await service.acceptSdkInput(source);
+    expect(f.call).toHaveBeenCalledWith({
+      service: "computer",
+      request: { action: "cancel", inputId: "local" },
+    });
+    await expect(service.run({ action: "observe" })).rejects.toThrow("COMPUTER_AUTHORITY");
+  },
+);
 
 it("uses actual Runtime tools and plan state, including retained services and extension restrictions", async () => {
   const scope = new SessionTaskScope();

@@ -30,7 +30,6 @@ const hello = {
     "inputGuardian",
     "backgroundUia",
     "uiaLocate",
-    "guideOverlay",
   ],
   fixtureInput: false,
   maxRequestBytes: COMPUTER_LIMITS.requestBytes,

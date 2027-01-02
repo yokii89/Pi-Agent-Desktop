@@ -408,6 +408,17 @@ describe("draft ownership across startup and asynchronous work", () => {
     expect(store.get("session:b").edits).toEqual([{ kind: "quote", text: "quote for B" }]);
   });
 
+  it("delivers focus without text while ignoring empty content edits", () => {
+    const store = new ComposerDraftStore();
+    const draft = store.bind("session:original");
+    draft.enqueue({ kind: "text", text: "  " });
+    draft.enqueue({ kind: "quote", text: "" });
+    draft.enqueue({ kind: "focus", text: "" });
+    expect(draft.takeEdits()).toEqual([{ kind: "focus", text: "" }]);
+    expect(draft.takeEdits()).toEqual([]);
+    expect(store.get("session:other").edits).toEqual([]);
+  });
+
   it("keeps a quote that arrives while the previous prompt is being accepted", async () => {
     const store = new ComposerDraftStore();
     const a = store.bind("session:a");

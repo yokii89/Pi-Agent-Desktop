@@ -142,7 +142,7 @@ export async function runContinuous() {
       started[0] === "first-session" && viewed[0] === "first-session",
       "initial consent must survive its own composer remount and report viewing identity",
     );
-    for (const context of ["generating", "guide", "executing", "idle"] as const) {
+    for (const context of ["generating", "executing", "idle"] as const) {
       if (state.listening) publish({ listening: { ...state.listening, context } });
       await pause();
       const status = document.querySelector("#continuous-voice-composer aside");

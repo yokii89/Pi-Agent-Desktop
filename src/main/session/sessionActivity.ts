@@ -14,6 +14,7 @@ export interface SessionComputerWait {
   callId: string;
   accessRevision: number;
   signal: AbortSignal;
+  toolName?: string;
 }
 interface ComputerInput {
   token: object;
@@ -39,11 +40,18 @@ export function noteSessionComputerTool(
   const input = computerInputs.get(sessionId);
   if (!input || input.token !== token) return;
   if (
-    (toolName === "computer_request_guide" || toolName === "computer_demo_step") &&
+    [
+      "computer_windows",
+      "computer_select_window",
+      "computer_observe",
+      "computer_locate",
+      "computer_act",
+      "computer_finish",
+    ].includes(toolName ?? "") &&
     input.accepted &&
     input.origin.source === "local"
   ) {
-    if (input.calls.has(callId) || input.calls.size >= 32) return;
+    if (input.calls.has(callId)) return;
     const abort = new AbortController();
     input.calls.set(callId, {
       abort,
@@ -52,6 +60,7 @@ export function noteSessionComputerTool(
         callId,
         accessRevision: input.accessRevision,
         signal: abort.signal,
+        toolName,
       },
     });
   } else if (toolName === undefined) {

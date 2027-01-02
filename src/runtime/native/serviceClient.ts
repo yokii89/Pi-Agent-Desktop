@@ -1,10 +1,6 @@
 import type { AgentInput, AgentOutput } from "../../shared/agent/protocol";
 import type { ComputerServiceResult } from "../../shared/computer/tasks";
-import type {
-  NativeServiceCall,
-  NativeServiceResult,
-  SkillsSnapshot,
-} from "../../shared/nativeServices";
+import type { NativeServiceCall, NativeServiceResult } from "../../shared/nativeServices";
 
 let serial = 0;
 const pending = new Map<number, (reply: Extract<AgentInput, { kind: "serviceResult" }>) => void>();
@@ -20,12 +16,8 @@ export function receiveServiceResult(reply: Extract<AgentInput, { kind: "service
 export function callNativeService(
   call: Extract<NativeServiceCall, { service: "computer" }>,
   signal?: AbortSignal,
-  options?: { timeoutMs: number },
+  options?: { timeoutMs: number | null },
 ): Promise<{ service: "computer"; value: ComputerServiceResult }>;
-export function callNativeService(
-  call: Extract<NativeServiceCall, { service: "skills" }>,
-  signal?: AbortSignal,
-): Promise<SkillsSnapshot>;
 export function callNativeService(
   call: Extract<NativeServiceCall, { service: "telegram" }>,
   signal?: AbortSignal,
@@ -37,7 +29,7 @@ export function callNativeService(
 export function callNativeService(
   call: NativeServiceCall,
   signal?: AbortSignal,
-  options?: { timeoutMs: number },
+  options?: { timeoutMs: number | null },
 ): Promise<NativeServiceResult> {
   if (closed) return Promise.reject(new Error("Session ended"));
   signal?.throwIfAborted();
@@ -52,10 +44,13 @@ export function callNativeService(
       cleanup();
       reject(signal?.reason ?? new Error("Cancelled"));
     };
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error("Application service timeout"));
-    }, options?.timeoutMs ?? 30000);
+    const timer =
+      options?.timeoutMs === null
+        ? undefined
+        : setTimeout(() => {
+            cleanup();
+            reject(new Error("Application service timeout"));
+          }, options?.timeoutMs ?? 30000);
     pending.set(id, (reply) => {
       cleanup();
       if (reply.ok) resolve(reply.data);

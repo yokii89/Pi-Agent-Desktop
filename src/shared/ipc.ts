@@ -230,6 +230,8 @@ export interface PideskSettings {
    */
   maxParallelSessions: number;
   nativeFeatures: NativeFeatures;
+  /** Accepted desktop scope on this device; never sync or accept through generic settings IPC. */
+  computerConsentVersion?: number;
   /** Device-local speech configuration; never part of account settings sync. */
   voice: VoiceSettings;
   /**

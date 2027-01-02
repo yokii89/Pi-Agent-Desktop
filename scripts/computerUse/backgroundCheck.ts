@@ -285,13 +285,6 @@ try {
       description: "Suggest a background change",
       elementId: location.element.id,
     };
-    const demo = await readBroker.run("read-session", readToken, {
-      action: "demo",
-      inputId: "read-input",
-      step,
-    });
-    assert.equal(demo.kind, "demo");
-    assert.equal(demo.injected, false);
     for (const action of [
       { kind: "type", elementId: location.element.id, mode: "replace", text: "forbidden" },
       { kind: "click", elementId: get("3", observed.observation).id },
@@ -305,7 +298,7 @@ try {
         }),
         /COMPUTER_PERMISSION/,
       );
-    assert.equal(readBroker.snapshot("read-session")?.confirmation, undefined);
+    assert.equal("confirmation" in (readBroker.snapshot("read-session") ?? {}), false);
     const afterRead = await command("snapshot");
     for (const key of ["foreground", "cursor", "pressed", "coverInput", "value"] as const)
       assert.deepEqual(afterRead[key], beforeRead[key], `Read-only background preserves ${key}`);
@@ -392,9 +385,8 @@ try {
       },
     },
   });
-  const pending = await waitFor(() => snapshots.at(-1)?.confirmation, "host confirmation");
-  await broker.confirm("bound-session", pending.id, true);
   const applied = await task;
+  assert.ok(snapshots.every((s) => !("confirmation" in s)));
   assert.equal(applied.kind, "action");
   assert.equal(applied.receipt.status, "executed");
   assert.ok(applied.observation);
@@ -422,7 +414,7 @@ try {
   assert.equal(state.coverInput, 0);
   assert.deepEqual(state.cursor, ready.cursor);
   results.push(
-    "production task broker observe/locate/local approval/act/fresh evidence/independent finish and release using the native helper",
+    "production task broker observe/locate/automatic act/fresh evidence/independent finish and release using the native helper",
   );
   const parent = path.join(root, "artifacts/computer-background");
   await mkdir(parent, { recursive: true });

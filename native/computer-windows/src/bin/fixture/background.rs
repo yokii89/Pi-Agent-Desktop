@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
 static TARGET: AtomicIsize = AtomicIsize::new(0);
+static DIALOG: AtomicIsize = AtomicIsize::new(0);
 static COVER: AtomicIsize = AtomicIsize::new(0);
 static PRESSED: AtomicU32 = AtomicU32::new(0);
 static COVER_INPUT: AtomicU32 = AtomicU32::new(0);
@@ -43,7 +44,7 @@ fn snapshot(h: HWND, op: &str) {
         json!({"op":op,"pid":std::process::id(),"foreground":foreground,
         "cursor":[p.x,p.y],"pressed":PRESSED.load(Ordering::SeqCst),"coverInput":COVER_INPUT.load(Ordering::SeqCst),
         "value":text(h,1),"revision":REVISION.load(Ordering::SeqCst),
-        "guide":super::guide_probe::snapshot(h),
+        "dialogValue":text(HWND(DIALOG.load(Ordering::SeqCst) as *mut _),1),
         "focus":unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() }.0 as isize})
     );
     let _ = std::io::stdout().flush();
@@ -180,6 +181,41 @@ extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                             let _ = SetForegroundWindow(cover);
                         }
                         "snapshot" => {}
+                        "open-dialog" if DIALOG.load(Ordering::SeqCst) == 0 => {
+                            let dialog = CreateWindowExW(
+                                WINDOW_EX_STYLE(0),
+                                w!("PiDeskBackgroundUiaFixture"),
+                                w!("PiDesk Background UIA Dialog"),
+                                WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                                180,
+                                180,
+                                460,
+                                180,
+                                Some(h),
+                                None,
+                                GetModuleHandleW(None).ok().map(Into::into),
+                                None,
+                            );
+                            if let Ok(dialog) = dialog {
+                                DIALOG.store(dialog.0 as isize, Ordering::SeqCst);
+                                let _ = child(
+                                    dialog,
+                                    w!("EDIT"),
+                                    w!("dialog initial"),
+                                    WS_BORDER.0 | ES_AUTOHSCROLL as u32,
+                                    1,
+                                    [20, 20, 360, 28],
+                                );
+                                let _ = EnableWindow(h, false);
+                            }
+                        }
+                        "close-dialog" => {
+                            let dialog = HWND(DIALOG.swap(0, Ordering::SeqCst) as *mut _);
+                            if !dialog.0.is_null() {
+                                let _ = DestroyWindow(dialog);
+                            }
+                            let _ = EnableWindow(h, true);
+                        }
                         "uncover" => {
                             let _ =
                                 ShowWindow(HWND(COVER.load(Ordering::SeqCst) as *mut _), SW_HIDE);
@@ -189,12 +225,6 @@ extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                                     Some(button),
                                 );
                             }
-                        }
-                        "guide-click" => {
-                            let _ = super::guide_probe::input(h, true);
-                        }
-                        "guide-key" => {
-                            let _ = super::guide_probe::input(h, false);
                         }
                         "activate-on-invoke" => ACTIVATE_ON_INVOKE.store(true, Ordering::SeqCst),
                         "exit" => PostQuitMessage(0),
@@ -213,7 +243,12 @@ extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         WM_DESTROY => {
             unsafe {
-                PostQuitMessage(0);
+                if h.0 as isize == TARGET.load(Ordering::SeqCst) {
+                    PostQuitMessage(0);
+                } else if h.0 as isize == DIALOG.load(Ordering::SeqCst) {
+                    DIALOG.store(0, Ordering::SeqCst);
+                    let _ = EnableWindow(HWND(TARGET.load(Ordering::SeqCst) as *mut _), true);
+                }
             }
             LRESULT(0)
         }
@@ -366,7 +401,16 @@ pub fn run() -> windows::core::Result<()> {
             }
         });
         SetTimer(Some(target), 1, 20, None);
-        SetTimer(Some(target), 2, 120_000, None);
+        SetTimer(
+            Some(target),
+            2,
+            if std::env::args().any(|arg| arg == "--long-task") {
+                900_000
+            } else {
+                120_000
+            },
+            None,
+        );
         snapshot(target, "ready");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {

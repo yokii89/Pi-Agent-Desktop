@@ -1,4 +1,6 @@
+import { parseComputerFinishPresentation } from "../../../../shared/computer/taskResult";
 import type { ToolAssistantBlock } from "../../../stores/sessionTranscript";
+import { ComputerFinishResult } from "../../ComputerUse/ComputerFinishResult";
 import { DiffResult } from "./DiffResult";
 import { FileChangeResult } from "./FileChangeResult";
 import { FileReadResult } from "./FileReadResult";
@@ -23,6 +25,10 @@ export function ToolResultRouter({ block }: { block: ToolAssistantBlock }) {
 
 function ToolTextResult({ block }: { block: ToolAssistantBlock }) {
   const result = block.result;
+  if (block.name === "computer_finish" && block.status !== "error") {
+    const finish = parseComputerFinishPresentation(block.resultText);
+    if (finish) return <ComputerFinishResult result={finish} />;
+  }
 
   if (result?.kind === "terminal") {
     return (

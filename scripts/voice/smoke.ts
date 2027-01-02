@@ -82,9 +82,10 @@ void app
         else reject(new Error("Native addon or DLL load failed"));
       });
     });
-    const notices = JSON.parse(
-      await readFile(path.join(root, "assets/voice/SOURCES.json"), "utf8"),
-    ) as { file: string; sha256: string }[];
+    const notices = [
+      ...JSON.parse(await readFile(path.join(root, "assets/voice/SOURCES.json"), "utf8")),
+      ...JSON.parse(await readFile(path.join(root, "assets/voice/CUDA-SOURCES.json"), "utf8")),
+    ] as { file: string; sha256: string }[];
     for (const notice of notices) {
       assert.equal(
         createHash("sha256")
@@ -234,9 +235,6 @@ void app
         continuousPrompts.push(text);
         continuousBusy = true;
       },
-      feedback: async () => {
-        throw new Error("SDK feedback tested by computerUse/sessionSmoke");
-      },
       interrupt: async () => {
         continuousBusy = false;
       },
@@ -268,6 +266,10 @@ void app
       await win.loadFile(path.join(__dirname, "renderer.html"));
       win.show();
       assert.equal(win.isVisible(), true);
+      await renderer("engineNotices");
+      results.push(
+        "CPU fallback notices render in both languages, deduplicate continuous segments and release subscriptions: PASS",
+      );
       console.log("Checking microphone permission and WAV conversion");
       assert.equal(await win.webContents.executeJavaScript("VoiceProbe.permissionDenied()"), true);
       await renderer("capture");

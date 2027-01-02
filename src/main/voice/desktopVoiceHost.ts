@@ -4,7 +4,7 @@ import type { ComputerTaskSnapshot } from "../../shared/computer/tasks";
 import { VOICE_IPC, type VoiceShortcut } from "../../shared/voice";
 import type { ComputerHelperClient } from "../computer/helperClient";
 import type { ComputerTaskBroker, ComputerVoiceBinding } from "../computer/taskBroker";
-import { getSessionProcessToken, interruptSession, promptSession } from "../session/piSession";
+import { promptSession } from "../session/piSession";
 import type { SessionActivity } from "../session/sessionActivity";
 import { getSettings, subscribeVoiceSettings } from "../settings/settings";
 import { getMainWindow } from "../window/createMainWindow";
@@ -49,13 +49,9 @@ export function createDesktopVoiceHost(deps: {
       return promptSession(binding.sessionId, text, { source: "local", requireIdle: true });
     },
     pause: (binding) => {
-      const sameTask = deps.broker.snapshot(binding.sessionId)?.id === binding.taskId;
-      if (sameTask) deps.broker.invalidate("voice_interrupted");
-      if (
-        (sameTask || binding.interrupted) &&
-        getSessionProcessToken(binding.sessionId) === binding.token
-      )
-        interruptSession(binding.sessionId);
+      const active = deps.broker.active();
+      const sameTask = active?.id === binding.taskId && active.sessionId === binding.sessionId;
+      if (sameTask) deps.broker.pause("voice_interrupted");
     },
     retain: deps.retain,
     changed: (snapshot) => {
@@ -186,7 +182,8 @@ export function createDesktopVoiceHost(deps: {
       else if (event.event === "stopped") {
         controller.cancel();
         clearGrace();
-        deps.broker.invalidate("stopped");
+        const active = deps.broker.active();
+        if (active) deps.broker.stop(active.sessionId);
       } else {
         const binding = deps.broker.voiceBinding();
         // A chord starts with physical modifiers, which must already stop desktop input.
@@ -203,7 +200,7 @@ export function createDesktopVoiceHost(deps: {
           };
           grace.timer.unref?.();
         }
-        deps.broker.invalidate("user_takeover");
+        deps.broker.pause("user_takeover");
       }
       refresh();
     },

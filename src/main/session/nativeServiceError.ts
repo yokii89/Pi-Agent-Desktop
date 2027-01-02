@@ -5,7 +5,9 @@ export function nativeServiceError(call: NativeServiceCall, error: unknown): str
   if (
     call.service === "computer" &&
     error instanceof Error &&
-    isRecoverableComputerError(error.message)
+    (isRecoverableComputerError(error.message) ||
+      error.message === "COMPUTER_CONSENT" ||
+      error.message === "COMPUTER_AUTHORITY")
   )
     return error.message;
   return "Application service unavailable or configuration changed";

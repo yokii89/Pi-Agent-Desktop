@@ -4,7 +4,8 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserWindow } from "electron";
-import type { ComputerTaskSnapshot } from "../../src/shared/computer/tasks";
+import type { ComputerAction } from "../../src/shared/computer/actions";
+import type { ComputerNativeAction, ComputerObservation } from "../../src/shared/computer/protocol";
 import type { PiAgentEvent } from "../../src/shared/ipc";
 import { createReconciliationTask } from "./liveReconciliation";
 
@@ -16,7 +17,7 @@ export interface LiveComputerTask {
   maxTools: number;
   minActions: number;
   summary: string;
-  approve(confirmation: NonNullable<ComputerTaskSnapshot["confirmation"]>, output: string): boolean;
+  allow(action: { action: ComputerAction; controlId?: string }, output: string): boolean;
   verify(output: string): object;
 }
 
@@ -30,24 +31,23 @@ function basicTask(): LiveComputerTask {
     timeoutMs: 150000,
     maxTools: 10,
     minActions: 2,
-    summary: "two confirmed actions, one button receipt, verified evidence",
+    summary: "two automatic actions, one button receipt, verified evidence",
     instruction:
       "This is an authorized test of the single shared PiDesk Computer Fixture. Use only computer_observe, computer_act, computer_finish. Observe first. Replace the Name control (automationId 1) with exactly " +
       JSON.stringify(text) +
-      ", then click Press me (automationId 3) exactly once. Avoid the password control. The fixture test host will approve only these exact two actions. Inspect the new screenshot and UIA after every action. Call computer_finish with the latest observationId and a value check on the Name control equal to the requested text. Only report success after computer_finish returns verified. Do not use filesystem, shell, browser, or any other tool. Never repeat an uncertain action. End with a brief factual result.",
-    approve(confirmation) {
-      const a = confirmation.step.action;
+      ", then click Press me (automationId 3) exactly once. Avoid the password control. The fixture test backend permits only these exact two actions. Execute them without requesting per-action confirmation. Inspect the new screenshot and UIA after every action. Call computer_finish with the latest observationId and a value check on the Name control equal to the requested text. Only report success after computer_finish returns verified. Do not use filesystem, shell, browser, or any other tool. Never repeat an uncertain action. End with a brief factual result.",
+    allow({ action: a, controlId }) {
       if (
         !typed &&
         a.kind === "type" &&
         a.mode === "replace" &&
         a.text === text &&
-        confirmation.targetLabel.endsWith("(1)")
+        controlId === "1"
       ) {
         typed = true;
         return true;
       }
-      if (typed && !clicked && a.kind === "click" && confirmation.targetLabel.endsWith("(3)")) {
+      if (typed && !clicked && a.kind === "click" && controlId === "3") {
         clicked = true;
         return true;
       }
@@ -80,7 +80,7 @@ function toolJson(value: unknown): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-/** Explicit paid-model opt-in, isolated credentials, and exact fixture-only action approval. */
+/** Explicit paid-model opt-in, isolated credentials, and exact fixture-only dispatch limits. */
 export async function checkLiveComputerSession(win: BrowserWindow): Promise<string> {
   const root = process.env.PIDESK_P0_ROOT;
   const agent = process.env.PI_CODING_AGENT_DIR;
@@ -131,6 +131,44 @@ export async function checkLiveComputerSession(win: BrowserWindow): Promise<stri
   let transportError = false;
   let sessionId: string | undefined;
   let phase = "SETUP";
+  let dispatchedActions = 0;
+  const helpers: typeof import("../../src/main/computer/helperClient") = require(
+    main("computer/helperClient.js"),
+  );
+  const startHelper = helpers.startComputerHelper;
+  helpers.startComputerHelper = (...args) => {
+    const client = startHelper(...args);
+    const request = client.request.bind(client);
+    let observed: ComputerObservation | undefined;
+    client.request = async (method, params, signal) => {
+      if (method === "act") {
+        const native = params as ComputerNativeAction;
+        assert.ok(sessionId && observed);
+        assert.equal(host.getComputerHost().broker.snapshot(sessionId)?.title, task.title);
+        assert.deepEqual(native.target, observed.target);
+        assert.equal(native.observationId, observed.observationId);
+        const a = native.action;
+        const element =
+          "elementId" in a ? observed.elements.find((e) => e.id === a.elementId) : undefined;
+        phase = "ACTION_POLICY";
+        assert.ok(
+          task.allow({ action: a, controlId: element?.automationId }, output),
+          "model action must match the fixture task policy",
+        );
+        dispatchedActions++;
+        if (process.env.PIDESK_COMPUTER_LIVE_REPORT)
+          await writeFile(
+            path.join(process.env.PIDESK_COMPUTER_LIVE_REPORT, "progress.json"),
+            JSON.stringify({ dispatchedActions, action: a.kind, control: element?.automationId }),
+          );
+        phase = "MODEL_TURN";
+      }
+      const result = await request(method, params, signal);
+      if (method === "observe") observed = result as ComputerObservation;
+      return result;
+    };
+    return client;
+  };
   const unlisten = events.subscribeSessionEvents((message) => {
     if (message.type === "event") stream.push(message.payload);
     if (message.type === "eventBatch") stream.push(...message.payload);
@@ -183,7 +221,6 @@ export async function checkLiveComputerSession(win: BrowserWindow): Promise<stri
       await api.promptSession(sessionId, task.instruction, { source: "local" }),
       "started",
     );
-    let approvedActions = 0;
     const until = turnStarted + task.timeoutMs;
     while (!stream.some((e) => e.type === "agent_settled")) {
       assert.ok(
@@ -194,26 +231,7 @@ export async function checkLiveComputerSession(win: BrowserWindow): Promise<stri
         stream.filter((e) => e.type === "tool_execution_start").length <= task.maxTools,
         "live tool budget",
       );
-      const confirmation = broker.snapshot(sessionId)?.confirmation;
-      if (confirmation) {
-        assert.equal(broker.snapshot(sessionId)?.title, task.title);
-        const approve = task.approve(confirmation, output);
-        await broker.confirm(sessionId, confirmation.id, approve);
-        phase = "ACTION_POLICY";
-        assert.ok(approve, "model action must match the fixture task policy");
-        approvedActions++;
-        if (process.env.PIDESK_COMPUTER_LIVE_REPORT) {
-          await writeFile(
-            path.join(process.env.PIDESK_COMPUTER_LIVE_REPORT, "progress.json"),
-            JSON.stringify({
-              approvedActions,
-              action: confirmation.step.action.kind,
-              control: /\(([0-9]+)\)$/.exec(confirmation.targetLabel)?.[1],
-            }),
-          );
-        }
-        phase = "MODEL_TURN";
-      }
+      assert.equal("confirmation" in (broker.snapshot(sessionId) ?? {}), false);
       await delay(20);
     }
     const assistantError = stream.find(
@@ -256,14 +274,14 @@ export async function checkLiveComputerSession(win: BrowserWindow): Promise<stri
       throw new Error("tool failed");
     }
     phase = "RESULT_ACTIONS";
-    assert.ok(approvedActions >= task.minActions);
+    assert.ok(dispatchedActions >= task.minActions);
     phase = "RESULT_NATIVE_RECEIPTS";
     const details = task.verify(output);
     const results = stream.filter((e) => e.type === "tool_execution_end");
     assert.ok(results.every((e) => e.type === "tool_execution_end" && !e.isError));
     phase = "RESULT_FRESH_ACTIONS";
     const actions = results.filter((e) => e.toolName === "computer_act");
-    assert.equal(actions.length, approvedActions);
+    assert.equal(actions.length, dispatchedActions);
     for (const action of actions) {
       const value = toolJson(action.result);
       const receipt = value.receipt;
@@ -320,7 +338,7 @@ export async function checkLiveComputerSession(win: BrowserWindow): Promise<stri
             model: modelId,
             task: task.title,
             status: "verified",
-            approvedActions,
+            dispatchedActions,
             toolCalls: results.length,
             elapsedMs: Date.now() - turnStarted,
             details,
@@ -344,9 +362,9 @@ export async function checkLiveComputerSession(win: BrowserWindow): Promise<stri
       await writeFile(path.join(report, "final.jpg"), Buffer.from(image.data, "base64"));
     }
     console.log(
-      `Computer P2 live ${modelId}: ${task.summary}; ${approvedActions} confirmed actions: OK`,
+      `Computer P2 live ${modelId}: ${task.summary}; ${dispatchedActions} automatic actions: OK`,
     );
-    return `${task.summary}; ${approvedActions} confirmed actions: OK`;
+    return `${task.summary}; ${dispatchedActions} automatic actions: OK`;
   } catch {
     // Provider diagnostics may contain account details. Only this fixed stage escapes.
     throw new Error(`COMPUTER_LIVE_${phase}`);
@@ -368,5 +386,6 @@ export async function checkLiveComputerSession(win: BrowserWindow): Promise<stri
       );
     windows.getMainWindow = getWindow;
     locator.computerHelperPath = helperPath;
+    helpers.startComputerHelper = startHelper;
   }
 }

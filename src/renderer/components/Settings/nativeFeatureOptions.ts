@@ -1,7 +1,6 @@
 import {
   ArrowsClockwise,
   Blueprint,
-  Books,
   ChatsCircle,
   Cpu,
   Desktop,
@@ -21,15 +20,13 @@ import {
 const options = {
   computer: {
     icon: Desktop,
-    commands:
-      "computer_observe · computer_locate · computer_act · computer_finish · computer_demo_step",
+    commands: "computer_observe · computer_locate · computer_act · computer_finish",
   },
   telegram: { icon: PaperPlaneTilt, commands: "/telegram-setup · /telegram-connect" },
-  skills: { icon: Books, commands: "/skills · /skills doctor" },
   newapi: { icon: Cpu, commands: "/newapi · /login newapi" },
   jobs: { icon: TerminalWindow, commands: "/bash-jobs · bash_job_stop" },
   agents: { icon: Robot, commands: "/agents · @Explore · @Plan" },
-  retry: { icon: ArrowsClockwise, commands: "/busy-retry" },
+  retry: { icon: ArrowsClockwise, commands: "" },
   questions: { icon: ChatsCircle, commands: "ask_user_question" },
   plan: { icon: Blueprint, commands: "/plan · /plan model" },
   workflows: { icon: FlowArrow, commands: "SubagentWorkflow" },

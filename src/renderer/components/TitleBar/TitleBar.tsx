@@ -61,7 +61,7 @@ function TitleBarCenter() {
     <div className={className} onDoubleClick={toggleMaximizeSelf}>
       {showSessionMeta && <SessionHeader />}
       {headerCenter ? <HeaderMount entry={headerCenter} /> : null}
-      {page === "session" && <ComputerControl />}
+      <ComputerControl />
     </div>
   );
 }

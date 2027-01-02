@@ -44,8 +44,6 @@ pub fn observe(
         "geometry":{"bounds":bounds,"dpi":dpi,"width":width,"height":height},
         "elements":serialized});
     desktop.observed = Some(ObservationCache {
-        guide_pixels: None,
-        guide_revision: crate::guide::input_revision(),
         _automation: uia,
         background: true,
         epoch: request.epoch,

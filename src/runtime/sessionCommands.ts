@@ -50,11 +50,6 @@ function state(session: AgentSession, tasks?: SessionTaskScope) {
     activeTaskCount: tasks?.activeCount ?? 0,
     computerAvailable: permission !== null,
     computerPermission: permission,
-    computerGuideAvailable:
-      permission !== null &&
-      ["computer_request_guide", "computer_demo_step"].every((name) =>
-        session.getActiveToolNames().includes(name),
-      ),
   };
 }
 
@@ -141,23 +136,6 @@ export async function runCommand(
     case "abort":
       tasks?.find<ComputerTaskService>("computer")?.settle();
       return session.abort();
-    case "guideFeedback": {
-      const computer = tasks?.find<ComputerTaskService>("computer");
-      if (
-        !computer ||
-        !session.isStreaming ||
-        session.isCompacting ||
-        session.pendingMessageCount > 0
-      )
-        throw new Error("VOICE_GUIDE_CHANGED");
-      const disposition = await computer.feedback(
-        command.inputId,
-        command.callId,
-        command.origin,
-        () => session.steer(command.message, undefined, { source: "rpc" }),
-      );
-      return { disposition };
-    }
     case "clearQueue":
       return session.clearQueue();
     case "compact":

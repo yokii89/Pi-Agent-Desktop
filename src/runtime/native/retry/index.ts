@@ -16,33 +16,26 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { BusyRetryDecision } from "./policy.js";
 import { createBusyRetryPlanner, formatBusyRetryNotice } from "./policy.js";
 import { installBusyRetryWrapping } from "./wrapProviders.js";
-
-const seconds = (ms: number): string => `${Math.round(ms / 1000)}s`;
 
 export function register(pi: ExtensionAPI) {
   const planner = createBusyRetryPlanner();
   // The newest context wins: a wait can outlive the session that started it, and the
   // notification belongs to whatever UI is current.
   let context: ExtensionContext | undefined;
-  let wrapped: string[] = [];
-  let last: BusyRetryDecision | undefined;
 
   const install = (ctx: ExtensionContext, model = ctx.model) => {
     context = ctx;
-    const ids = installBusyRetryWrapping({
+    installBusyRetryWrapping({
       registry: ctx.modelRegistry,
       model,
       register: pi.registerProvider,
       plan: planner.plan,
       onWait: (decision) => {
-        last = decision;
         context?.ui.notify(formatBusyRetryNotice(decision, planner.policy), "warning");
       },
     });
-    if (ids.length > 0) wrapped = [...new Set([...wrapped, ...ids])];
   };
 
   pi.on("session_start", (_event, ctx) => {
@@ -54,24 +47,5 @@ export function register(pi: ExtensionAPI) {
   });
   pi.on("model_select", (event, ctx) => {
     install(ctx, event.model);
-  });
-
-  // "Did it intercept *my* queue failure?" is otherwise only answerable from the logs.
-  pi.registerCommand("busy-retry", {
-    description: "Show which providers are wrapped and how long this run has waited",
-    handler: async (_args, ctx) => {
-      const policy = planner.policy;
-      const lines = [
-        wrapped.length > 0
-          ? `wrapped: ${wrapped.join(", ")}`
-          : "wrapped: nothing yet (no Qoder or NewAPI provider seen)",
-        `this run: waited ${seconds(planner.waitedMs)} of ${seconds(policy.maxWaitMsPerRun)}`,
-        last ? formatBusyRetryNotice(last, policy) : "no retry in this session yet",
-        `probe ${Math.round(policy.probeFraction * 100)}% of the announced wait, ` +
-          `${seconds(policy.minProbeMs)}-${seconds(policy.maxProbeMs)}, ` +
-          `up to ${policy.maxAttemptsPerRequest} per request`,
-      ];
-      ctx.ui.notify(lines.join("\n"), "info");
-    },
   });
 }

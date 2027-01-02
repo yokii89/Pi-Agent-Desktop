@@ -441,9 +441,6 @@ export interface PideskGlobalApi {
     onOutput(callback: (message: BrowserPushMessage) => void): () => void;
   };
   extension: {
-    skills(
-      request: import("../shared/nativeServices").SkillsRequest,
-    ): Promise<IpcResult<import("../shared/nativeServices").SkillsSnapshot>>;
     telegram(
       request: import("../shared/nativeServices").TelegramRequest,
     ): Promise<IpcResult<import("../shared/nativeServices").TelegramSnapshot>>;

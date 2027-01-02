@@ -10,6 +10,7 @@ import { VoiceSettingsPanel } from "../../src/renderer/components/Settings/Voice
 import { ContinuousVoiceStatus } from "../../src/renderer/components/Voice/ContinuousVoiceInput";
 import { VoiceSetupDialog } from "../../src/renderer/components/Voice/VoiceSetupDialog";
 import { VoiceTranscriptItem } from "../../src/renderer/components/Voice/VoiceTranscriptItem";
+import { useVoiceEngineNotices } from "../../src/renderer/hooks/useVoiceEngineNotices";
 import { ContinuousVoiceCapture } from "../../src/renderer/services/continuousVoiceCapture";
 import { continuousVoiceService } from "../../src/renderer/services/continuousVoiceService";
 import { DesktopVoiceCapture } from "../../src/renderer/services/desktopVoiceCapture";
@@ -375,7 +376,62 @@ async function waitFor(predicate: () => unknown, timeout = 10_000) {
 }
 function Toast() {
   const { toast } = useUiStore();
-  return <p role="status">{toast?.message}</p>;
+  return (
+    <p role="status" data-notice-id={toast?.id}>
+      {toast?.message}
+    </p>
+  );
+}
+function EngineNoticeShell() {
+  const ui = useUiStore();
+  changeLocale = (preference) => ui.dispatch({ type: "setLocalePreference", preference });
+  useVoiceEngineNotices();
+  return <Toast />;
+}
+export async function engineNotices() {
+  const original = voiceService.onSnapshot;
+  let receive: ((snapshot: VoiceSnapshot) => void) | undefined;
+  let active = 0;
+  voiceService.onSnapshot = (listener) => {
+    active++;
+    receive = listener;
+    return () => {
+      active--;
+      receive = undefined;
+    };
+  };
+  try {
+    flushSync(() =>
+      root.render(
+        <UiProvider>
+          <EngineNoticeShell />
+        </UiProvider>,
+      ),
+    );
+    await waitFor(() => receive);
+    flushSync(() => changeLocale("en-US"));
+    receive?.({ models: [], notice: { id: "first-worker", code: "cpuFallback" } });
+    await waitFor(() => document.body.textContent?.includes("using the CPU"));
+    const first = document.querySelector('[role="status"]')?.getAttribute("data-notice-id");
+    receive?.({ models: [], notice: { id: "first-worker", code: "cpuFallback" } });
+    await pause(50);
+    check(
+      document.querySelector('[role="status"]')?.getAttribute("data-notice-id") === first,
+      "A continuous segment repeated the same fallback notice",
+    );
+    flushSync(() => changeLocale("zh-CN"));
+    receive?.({ models: [], notice: { id: "second-worker", code: "cpuFallback" } });
+    await waitFor(() => document.body.textContent?.includes("本次已切换到 CPU"));
+    check(
+      document.querySelector('[role="status"]')?.getAttribute("data-notice-id") !== first,
+      "A new fallback worker did not display its notice",
+    );
+  } finally {
+    flushSync(() => changeLocale("en-US"));
+    flushSync(() => root.render(<p />));
+    voiceService.onSnapshot = original;
+    check(active === 0, "Fallback notice subscription survived unmount");
+  }
 }
 function Composer({ draftKey, recordKey = draftKey }: { draftKey: string; recordKey?: string }) {
   const draft = draftKey === "original" ? original : next;

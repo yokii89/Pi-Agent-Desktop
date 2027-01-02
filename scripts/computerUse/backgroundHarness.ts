@@ -184,6 +184,8 @@ export class BackgroundTask {
   readonly snapshots: ComputerTaskSnapshot[] = [];
   latest?: ComputerObservation;
   private calls = 0;
+  private preflight?: { entered: () => void; wait: Promise<void> };
+  private resumePreflight?: () => void;
   readonly helper: ReturnType<typeof startComputerHelper>;
   readonly target: ComputerTarget;
   constructor(helper: ReturnType<typeof startComputerHelper>, target: ComputerTarget) {
@@ -217,6 +219,12 @@ export class BackgroundTask {
         },
         watch: async (enabled) => {
           await helper.request("watch", { enabled });
+          const paused = this.preflight;
+          if (paused) {
+            this.preflight = undefined;
+            paused.entered();
+            await paused.wait;
+          }
         },
         stop: () => helper.dispose(),
       },
@@ -233,6 +241,7 @@ export class BackgroundTask {
       access: async () => "write",
       changed: (snapshot) => {
         this.snapshots.push(snapshot);
+        if (snapshot.state === "stopped" || snapshot.state === "finished") this.resumePreflight?.();
       },
     });
     helper.onClosed(() => this.broker.invalidate("helper_exit"));
@@ -297,20 +306,29 @@ export class BackgroundTask {
         action: build(element.id),
       },
     };
+    let resume!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      this.preflight = { entered: resolve, wait };
+    });
+    this.resumePreflight = resume;
     const operation = this.run(request);
     // Attach before cancellation/target exit can reject, while retaining the original result.
     void operation.catch(() => {});
-    const confirmation = await waitFor(
-      () => this.broker.snapshot(this.sessionId)?.confirmation,
-      "action confirmation",
-    );
-    assert.deepEqual(confirmation.step, request.step);
-    return { operation, request, confirmation };
+    await Promise.race([
+      entered,
+      operation.then(() => {
+        throw new Error("Missing preflight pause");
+      }),
+    ]);
+    return { operation, request, resume };
   }
   async action(selector: ComputerSelector, build: (id: string) => ComputerAction) {
     const pending = await this.pending(selector, build);
     const count = this.nativeRequests.length;
-    await this.broker.confirm(this.sessionId, pending.confirmation.id, true);
+    pending.resume();
     const result = await pending.operation;
     assert.equal(result.kind, "action");
     assert.equal(result.receipt.status, "executed", result.receipt.reason);

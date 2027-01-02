@@ -1,0 +1,26 @@
+[
+  {
+    "file": "NVIDIA-cuda_cudart-LICENSE.txt",
+    "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.8.90-archive.zip",
+    "member": "cuda_cudart-windows-x86_64-12.8.90-archive/LICENSE",
+    "sha256": "e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07"
+  },
+  {
+    "file": "NVIDIA-libcublas-LICENSE.txt",
+    "url": "https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/libcublas-windows-x86_64-12.8.4.1-archive.zip",
+    "member": "libcublas-windows-x86_64-12.8.4.1-archive/LICENSE",
+    "sha256": "e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07"
+  },
+  {
+    "file": "NVIDIA-libcufft-LICENSE.txt",
+    "url": "https://developer.download.nvidia.com/compute/cuda/redist/libcufft/windows-x86_64/libcufft-windows-x86_64-11.3.3.83-archive.zip",
+    "member": "libcufft-windows-x86_64-11.3.3.83-archive/LICENSE",
+    "sha256": "e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07"
+  },
+  {
+    "file": "NVIDIA-cudnn-LICENSE.txt",
+    "url": "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/windows-x86_64/cudnn-windows-x86_64-9.8.0.87_cuda12-archive.zip",
+    "member": "cudnn-windows-x86_64-9.8.0.87_cuda12-archive/LICENSE",
+    "sha256": "7936e1f9f2a6d9deea237aee6aa7f1abd032d34bcc1c35de1e6516b223d09487"
+  }
+]

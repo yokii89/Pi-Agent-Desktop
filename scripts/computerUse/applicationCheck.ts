@@ -39,7 +39,14 @@ const broker = new ComputerTaskBroker({
       assert.ok(observation.elements.some((e) => e.automationId === "CalculatorResults"));
       return observation;
     },
-    act: (request, signal) => helper.request("act", request, signal),
+    act: (request, signal) => {
+      const action = request.action;
+      assert.equal(action.kind, "click");
+      assert.ok("elementId" in action);
+      const element = observation?.elements.find((e) => e.id === action.elementId);
+      assert.equal(element?.automationId, allowed[actionIndex]);
+      return helper.request("act", request, signal);
+    },
     watch: async (enabled) => {
       await helper.request("watch", { enabled });
     },
@@ -58,16 +65,7 @@ const broker = new ComputerTaskBroker({
   enabled: () => true,
   visible: () => true,
   access: async () => "write",
-  changed: (snapshot) => {
-    const confirmation = snapshot.confirmation;
-    if (!confirmation) return;
-    const action = confirmation.step.action;
-    assert.equal(action.kind, "click");
-    assert.ok("elementId" in action);
-    const element = observation?.elements.find((e) => e.id === action.elementId);
-    assert.equal(element?.automationId, allowed[actionIndex]);
-    queueMicrotask(() => broker.confirm("calculator-acceptance", confirmation.id, true));
-  },
+  changed: () => {},
 });
 helper.subscribe((event) => {
   if (event.event === "takeover" || event.event === "stopped") broker.invalidate("user_takeover");

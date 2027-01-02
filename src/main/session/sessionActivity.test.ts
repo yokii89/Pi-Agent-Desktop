@@ -6,9 +6,9 @@ import {
   revokeSessionComputerInput,
 } from "./sessionActivity";
 
-it("binds only an accepted original local input and an actually executing Guide tool", () => {
+it("binds only accepted local input to explicitly registered desktop tools", () => {
   const token = {};
-  const sessionId = "guide-local";
+  const sessionId = "desktop-local";
   const get = () => getSessionComputerWait(sessionId, token, "input", "tool");
   publishSessionActivity({
     sessionId,
@@ -16,7 +16,7 @@ it("binds only an accepted original local input and an actually executing Guide 
     kind: "input",
     origin: { id: "input", source: "local" },
   });
-  noteSessionComputerTool(sessionId, token, "tool", "computer_request_guide");
+  noteSessionComputerTool(sessionId, token, "tool", "computer_windows");
   expect(get()).toBeNull();
   publishSessionActivity({
     sessionId,
@@ -25,11 +25,12 @@ it("binds only an accepted original local input and an actually executing Guide 
     inputId: "input",
     disposition: "started",
   });
-  noteSessionComputerTool(sessionId, token, "tool", "computer_observe");
+  noteSessionComputerTool(sessionId, token, "tool", "computer_unknown");
   expect(get()).toBeNull();
-  noteSessionComputerTool(sessionId, token, "tool", "computer_request_guide");
+  noteSessionComputerTool(sessionId, token, "tool", "computer_windows");
   const wait = get();
   expect(wait?.signal.aborted).toBe(false);
+  expect(wait?.toolName).toBe("computer_windows");
   expect(getSessionComputerWait(sessionId, {}, "input", "tool")).toBeNull();
   noteSessionComputerTool(sessionId, {}, "tool");
   expect(get()).toBe(wait);
@@ -42,7 +43,7 @@ it.each(["remote", "scheduler", "extension", "unknown"] as const)(
   "%s input cannot create a waiting proof",
   (source) => {
     const token = {};
-    const sessionId = `guide-${source}`;
+    const sessionId = `desktop-${source}`;
     publishSessionActivity({ sessionId, token, kind: "input", origin: { id: "input", source } });
     publishSessionActivity({
       sessionId,
@@ -51,7 +52,7 @@ it.each(["remote", "scheduler", "extension", "unknown"] as const)(
       inputId: "input",
       disposition: "started",
     });
-    noteSessionComputerTool(sessionId, token, "tool", "computer_request_guide");
+    noteSessionComputerTool(sessionId, token, "tool", "computer_windows");
     expect(getSessionComputerWait(sessionId, token, "input", "tool")).toBeNull();
     publishSessionActivity({ sessionId, token, kind: "exit" });
   },
@@ -59,7 +60,7 @@ it.each(["remote", "scheduler", "extension", "unknown"] as const)(
 it("revokes waiting proof synchronously on access changes, abort and SDK-generated follow-up cancellation", () => {
   for (const kind of ["access", "abort", "followup"] as const) {
     const token = {};
-    const sessionId = `guide-revoke-${kind}`;
+    const sessionId = `desktop-revoke-${kind}`;
     publishSessionActivity({
       sessionId,
       token,
@@ -73,7 +74,7 @@ it("revokes waiting proof synchronously on access changes, abort and SDK-generat
       inputId: "input",
       disposition: "started",
     });
-    noteSessionComputerTool(sessionId, token, "tool", "computer_request_guide");
+    noteSessionComputerTool(sessionId, token, "tool", "computer_windows");
     const wait = getSessionComputerWait(sessionId, token, "input", "tool");
     if (kind === "access") publishSessionActivity({ sessionId, kind });
     else if (kind === "abort") publishSessionActivity({ sessionId, token, kind });

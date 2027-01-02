@@ -35,6 +35,7 @@ export const VOICE_LANGUAGES = ["auto", "zh", "en", "de", "es", "fr"] as const;
 export type VoiceLanguage = (typeof VOICE_LANGUAGES)[number];
 export const VOICE_MODEL_IDS = [
   "whisper:small",
+  "whisper:small-cuda",
   "whisper:turbo",
   "parakeet:v3",
   "canary:180m-flash",
@@ -51,6 +52,13 @@ export const VOICE_MODELS: readonly {
     id: "whisper:small",
     title: "Whisper small",
     bytes: 375485327,
+    languages: VOICE_LANGUAGES,
+    languageNote: "multilingual",
+  },
+  {
+    id: "whisper:small-cuda",
+    title: "Whisper small · NVIDIA CUDA",
+    bytes: 3009101187,
     languages: VOICE_LANGUAGES,
     languageNote: "multilingual",
   },
@@ -173,6 +181,7 @@ export interface VoiceModelStatus {
 }
 export interface VoiceSnapshot {
   models: VoiceModelStatus[];
+  notice?: { id: string; code: "cpuFallback" };
 }
 export interface VoiceReleaseRequest {
   id: string;

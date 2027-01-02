@@ -10,6 +10,7 @@ import { disposeContinuousVoiceHost } from "./continuousLifecycle";
 import { DictationController } from "./dictation";
 import { VoiceModelStore } from "./modelStore";
 import { OfflineVoiceRuntime } from "./offlineRuntime";
+import { createSpeechProcess } from "./speechProcess";
 import { ensureVoiceVadModel } from "./vadModel";
 import { VoiceVadRuntime } from "./vadRuntime";
 import { VoiceService } from "./voiceService";
@@ -45,26 +46,12 @@ export function getVoiceHost() {
     root: path.join(app.getPath("userData"), "voice-models"),
     changed: (snapshot) => getMainWindow()?.webContents.send(VOICE_IPC.changed, snapshot),
   });
-  const runtime = new OfflineVoiceRuntime(() => {
-    const env: NodeJS.ProcessEnv = {};
-    for (const key of [
-      "SystemRoot",
-      "WINDIR",
-      "SystemDrive",
-      "PATH",
-      "TEMP",
-      "TMP",
-      "USERPROFILE",
-      "LOCALAPPDATA",
-      "APPDATA",
-    ]) {
-      if (process.env[key]) env[key] = process.env[key];
-    }
-    return utilityProcess.fork(path.join(__dirname, "offlineWorker.js"), [], {
-      serviceName: "PiDesk Speech",
-      env,
-      stdio: "ignore",
-    });
+  const runtime = new OfflineVoiceRuntime(createSpeechProcess, {
+    onCpuFallback: (id) =>
+      getMainWindow()?.webContents.send(VOICE_IPC.changed, {
+        ...models.snapshot(),
+        notice: { id, code: "cpuFallback" },
+      }),
   });
   const service = new VoiceService({ settings: () => getSettings().voice, models, runtime });
   const audio = new VoiceAudioStore(path.join(app.getPath("userData"), "voice-pending-audio"));

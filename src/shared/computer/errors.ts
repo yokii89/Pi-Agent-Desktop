@@ -1,8 +1,9 @@
 /** Bounded host codes that let the Runtime recover without exposing native/provider diagnostics. */
 export const COMPUTER_RECOVERABLE_ERRORS = [
+  "COMPUTER_SELECTION",
+  "COMPUTER_TARGET",
+  "COMPUTER_PAUSED",
   "COMPUTER_STALE_OBSERVATION",
-  "COMPUTER_GUIDE_FOREGROUND",
-  "COMPUTER_GUIDE_BOUNDS",
   "COMPUTER_PLAN",
   "COMPUTER_PERMISSION",
   "COMPUTER_MODE",

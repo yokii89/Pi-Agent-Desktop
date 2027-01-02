@@ -16,12 +16,13 @@ const taskFlag = args[0] === "--live-task";
 const task = taskFlag ? args.splice(0, 2)[1] : undefined;
 if (taskFlag && task !== "reconciliation") throw new Error("Expected live task reconciliation");
 const observeOnly = args[0] === "--observe-only" && args.length === 1;
-const guideRequestsOnly = args[0] === "--guide-requests" && args.length === 1;
-const sdkOnly = args[0] === "--sdk-only" && args.length === 1;
+const uiOnly = args[0] === "--ui-only" && args.length === 1;
+const crossAppOnly = args[0] === "--cross-app-only" && args.length === 1;
+const sdkOnly = crossAppOnly || (args[0] === "--sdk-only" && args.length === 1);
 const live = args[0] === "--live-newapi" && args.length === 3;
-if ((args.length && !observeOnly && !guideRequestsOnly && !sdkOnly && !live) || (task && !live))
+if ((args.length && !observeOnly && !sdkOnly && !uiOnly && !live) || (task && !live))
   throw new Error(
-    "Expected [--packaged directory] [--live-task reconciliation] [--observe-only | --guide-requests | --sdk-only | --live-newapi credential model]",
+    "Expected [--packaged directory] [--live-task reconciliation] [--observe-only | --sdk-only | --cross-app-only | --ui-only | --live-newapi credential model]",
   );
 const report =
   task || sdkOnly
@@ -64,24 +65,20 @@ const run = (exe: string, args: string[], env = process.env, windowsHide = true)
   });
 try {
   // Paid-model runs exercise the SDK path; native input has its own independent gate.
-  if (!observeOnly && !guideRequestsOnly && !sdkOnly && !live)
+  const nativeChecks = !observeOnly && !sdkOnly && !uiOnly && !live;
+  if (nativeChecks)
     await run(process.execPath, [
       "scripts/computerUse/nativeCheck.ts",
       ...(packaged ? ["--packaged", packaged] : []),
     ]);
-  if (!observeOnly && !guideRequestsOnly && !sdkOnly && !live)
+  if (nativeChecks)
     await run(process.execPath, [
       "scripts/computerUse/backgroundCheck.ts",
       ...(packaged ? ["--packaged", packaged] : []),
     ]);
-  if (!observeOnly && !guideRequestsOnly && !sdkOnly && !live)
+  if (nativeChecks)
     await run(process.execPath, [
       "scripts/computerUse/backgroundFaultCheck.ts",
-      ...(packaged ? ["--packaged", packaged] : []),
-    ]);
-  if (!observeOnly && !guideRequestsOnly && !sdkOnly && !live)
-    await run(process.execPath, [
-      "scripts/computerUse/guideCheck.ts",
       ...(packaged ? ["--packaged", packaged] : []),
     ]);
   let host = path.join(temp, "host");
@@ -156,7 +153,7 @@ try {
           resolveId(source, importer) {
             if (
               importer &&
-              /\/(?:DesktopVoiceInput|ContinuousVoiceInput|ContinuousVoiceStatus|SessionVoiceControls|ComputerControl|ComputerGuideRequest|TitleBar|SessionHeader|TaskInputToolbar|ContextUsageChip|NavHistory|useT|useVoiceRecording)\.tsx?$/.test(
+              /\/(?:DesktopVoiceInput|ContinuousVoiceInput|ContinuousVoiceStatus|SessionVoiceControls|ComputerControl|ComputerSessionTask|TitleBar|SessionHeader|TaskInputToolbar|ContextUsageChip|NavHistory|useT|useVoiceRecording)\.tsx?$/.test(
                 importer.replace(/\\/g, "/"),
               ) &&
               /^(?:\.\.\/)+stores\/(?:sessionStore|uiStore|composerStore|extensionViewStore)$/.test(
@@ -218,8 +215,9 @@ try {
       PIDESK_COMPUTER_LIVE_TASK: task,
       PIDESK_COMPUTER_LIVE_REPORT: report,
       PIDESK_COMPUTER_OBSERVE_ONLY: observeOnly ? "1" : undefined,
-      PIDESK_COMPUTER_GUIDE_REQUEST_ONLY: guideRequestsOnly ? "1" : undefined,
       PIDESK_COMPUTER_SDK_ONLY: sdkOnly ? "1" : undefined,
+      PIDESK_COMPUTER_CROSS_APP_ONLY: crossAppOnly ? "1" : undefined,
+      PIDESK_COMPUTER_UI_ONLY: uiOnly ? "1" : undefined,
       ELECTRON_RUN_AS_NODE: undefined,
     },
     false,

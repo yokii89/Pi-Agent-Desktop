@@ -5,14 +5,11 @@ import {
   type ComputerCompletionReview,
 } from "../../shared/computer/completion";
 import { isRecoverableComputerError } from "../../shared/computer/errors";
-import { COMPUTER_GUIDE_LIMITS } from "../../shared/computer/guide";
-import { COMPUTER_GUIDE_REQUEST_LIMITS } from "../../shared/computer/guideRequest";
 import type {
   ComputerPermission,
   ComputerServiceRequest,
   ComputerServiceResult,
 } from "../../shared/computer/tasks";
-import { COMPUTER_TASK_LIMITS } from "../../shared/computer/tasks";
 import { getPlanBridge } from "../native/plan/bridge";
 import { callNativeService } from "../native/serviceClient";
 
@@ -24,8 +21,6 @@ export class ComputerTaskService {
   private pending = 0;
   private completionGoal?: string;
   private reviews = new Set<AbortController>();
-  private guideCall?: { inputId: string; callId: string };
-  private feedbackInput?: PromptOrigin;
   private permission: () => ComputerPermission | null = () => null;
   bindPermission(resolve: () => ComputerPermission | null): void {
     this.permission = resolve;
@@ -42,10 +37,6 @@ export class ComputerTaskService {
   }
   async acceptSdkInput(source: string, text?: string): Promise<void> {
     if (!this.origin) return;
-    if (source === "rpc" && this.feedbackInput) {
-      this.feedbackInput = undefined;
-      return;
-    }
     if (source === "rpc" && this.awaitingSdkInput) {
       this.awaitingSdkInput = false;
       this.completionGoal =
@@ -57,37 +48,12 @@ export class ComputerTaskService {
     this.settle();
     await this.cancel(origin.id);
   }
-  /** Only a trusted host command for this still-running Guide may steer without replacing its turn. */
-  async feedback(
-    inputId: string,
-    callId: string,
-    origin: PromptOrigin,
-    deliver: () => Promise<unknown>,
-  ): Promise<unknown> {
-    if (
-      this.closed ||
-      this.feedbackInput ||
-      origin.source !== "local" ||
-      !origin.id ||
-      this.origin?.id !== inputId ||
-      this.guideCall?.inputId !== inputId ||
-      this.guideCall.callId !== callId ||
-      this.permission() === null
-    )
-      throw new Error("VOICE_GUIDE_CHANGED");
-    this.feedbackInput = origin;
-    try {
-      return await deliver();
-    } finally {
-      this.feedbackInput = undefined;
-    }
-  }
   async run(
     request:
-      | Omit<Extract<ComputerServiceRequest, { action: "requestGuide" }>, "inputId">
+      | Omit<Extract<ComputerServiceRequest, { action: "windows" }>, "inputId">
+      | Omit<Extract<ComputerServiceRequest, { action: "selectWindow" }>, "inputId">
       | Omit<Extract<ComputerServiceRequest, { action: "observe" }>, "inputId">
       | Omit<Extract<ComputerServiceRequest, { action: "locate" }>, "inputId">
-      | Omit<Extract<ComputerServiceRequest, { action: "demo" }>, "inputId">
       | Omit<Extract<ComputerServiceRequest, { action: "act" }>, "inputId">
       | Omit<Extract<ComputerServiceRequest, { action: "finish" }>, "inputId">,
     signal?: AbortSignal,
@@ -113,11 +79,6 @@ export class ComputerTaskService {
     };
     signal?.addEventListener("abort", cancel, { once: true });
     this.pending++;
-    const guideCall =
-      request.action === "demo" && request.step.annotations && request.callId
-        ? { inputId: origin.id, callId: request.callId }
-        : undefined;
-    if (guideCall) this.guideCall = guideCall;
     let reviewAbort: AbortController | undefined;
     const current = () => {
       signal?.throwIfAborted();
@@ -125,20 +86,19 @@ export class ComputerTaskService {
         throw new Error("COMPUTER_AUTHORITY");
     };
     try {
-      const result = await callNativeService(
-        { service: "computer", request: { ...request, inputId: origin.id } },
+      let result = await callNativeService(
+        {
+          service: "computer",
+          request: { ...request, inputId: origin.id, goal: this.completionGoal },
+        },
         signal,
-        request.action === "requestGuide"
-          ? { timeoutMs: COMPUTER_GUIDE_REQUEST_LIMITS.transportMs }
-          : request.action === "act"
-            ? { timeoutMs: COMPUTER_TASK_LIMITS.confirmationMs + 20_000 }
-            : request.action === "demo" && request.step.annotations
-              ? { timeoutMs: COMPUTER_GUIDE_LIMITS.waitMs + 20_000 }
-              : undefined,
+        // Local consent and pause waits have no task deadline; individual native calls remain bounded.
+        { timeoutMs: null },
       );
       current();
-      if (result.value.kind === "finishReview") {
+      while (result.value.kind === "finishReview") {
         if (request.action !== "finish") throw new Error("COMPUTER_RESPONSE");
+        if (reviewAbort) this.reviews.delete(reviewAbort);
         reviewAbort = new AbortController();
         this.reviews.add(reviewAbort);
         const reviewSignal = signal
@@ -158,13 +118,16 @@ export class ComputerTaskService {
               inputId: origin.id,
               reviewId: result.value.review.id,
               decision,
+              callId: request.callId,
             },
           },
           signal,
+          { timeoutMs: null },
         );
         current();
-        if (completed.value.kind !== "finish") throw new Error("COMPUTER_RESPONSE");
-        return completed.value;
+        if (completed.value.kind !== "finish" && completed.value.kind !== "finishReview")
+          throw new Error("COMPUTER_RESPONSE");
+        result = completed;
       }
       return result.value;
     } catch (error) {
@@ -173,7 +136,6 @@ export class ComputerTaskService {
       throw error;
     } finally {
       if (reviewAbort) this.reviews.delete(reviewAbort);
-      if (guideCall && this.guideCall === guideCall) this.guideCall = undefined;
       this.pending--;
       signal?.removeEventListener("abort", cancel);
     }
@@ -188,8 +150,6 @@ export class ComputerTaskService {
     this.completionGoal = undefined;
     this.origin = undefined;
     this.awaitingSdkInput = false;
-    this.guideCall = undefined;
-    this.feedbackInput = undefined;
   }
   async close(): Promise<void> {
     if (this.closed) return;

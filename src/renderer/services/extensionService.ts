@@ -7,7 +7,7 @@ import type {
   PiPackageSetResourceEnabledRequest,
   PiPackagesSnapshot,
 } from "../../shared/ipc";
-import type { SkillsRequest, TelegramRequest } from "../../shared/nativeServices";
+import type { TelegramRequest } from "../../shared/nativeServices";
 import { unwrap } from "./ipc";
 
 function api() {
@@ -18,9 +18,6 @@ function api() {
 
 /** 扩展页与 pi packages 的渲染层服务。 */
 export const extensionService = {
-  skills(req: SkillsRequest) {
-    return unwrap(api().skills(req));
-  },
   telegram(req: TelegramRequest) {
     return unwrap(api().telegram(req));
   },

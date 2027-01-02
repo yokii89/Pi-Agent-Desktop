@@ -41,7 +41,6 @@ async function setup() {
     flush: vi.fn(async () => ({ speech: false, segments: [] as Float32Array[] })),
   };
   const submit = vi.fn(async (_binding: unknown, _text: string) => {});
-  const feedback = vi.fn(async () => {});
   const interrupt = vi.fn(async () => {});
   const token = {};
   const changed = vi.fn();
@@ -58,7 +57,6 @@ async function setup() {
     audio: openAudio,
     vad,
     submit,
-    feedback,
     interrupt,
     model: async () => "verified.onnx",
     bind: (sessionId) => ({ sessionId, token }),
@@ -95,7 +93,6 @@ async function setup() {
     service,
     vad,
     submit,
-    feedback,
     interrupt,
     changed,
     feed,
@@ -185,7 +182,6 @@ it("ordinary busy speech remains visible even if AI becomes idle before the phra
   f.setState({ kind: "idle" });
   await f.sentence();
   expect(f.submit).not.toHaveBeenCalled();
-  expect(f.feedback).not.toHaveBeenCalled();
   expect(f.controller.snapshot().items[0].destination).toBe("waiting");
   f.controller.reconcile();
   await tick();
@@ -199,40 +195,9 @@ it.each(["generating", "executing"] as const)(
     await f.sentence();
     expect(f.controller.snapshot().items[0].destination).toBe("waiting");
     expect(f.submit).not.toHaveBeenCalled();
-    expect(f.feedback).not.toHaveBeenCalled();
     expect(f.interrupt).not.toHaveBeenCalled();
   },
 );
-it("feedback wakes only the exact Guide wait in which speech began", async () => {
-  const f = await setup();
-  const guide = { kind: "guide" as const, inputId: "accepted-local", guideId: "guide-a" };
-  f.setState(guide);
-  await f.sentence();
-  expect(f.feedback).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ sessionId: "original" }),
-    guide,
-    "a complete phrase",
-  );
-  expect(f.controller.snapshot().items[0].destination).toBe("feedback");
-  await f.feed({ speech: true, segments: [] });
-  f.setState({ ...guide, guideId: "guide-b" });
-  await f.sentence();
-  expect(f.feedback).toHaveBeenCalledOnce();
-  expect(f.controller.snapshot().items[1].destination).toBe("waiting");
-});
-it("a rejected Guide race retains text and never retries as a normal prompt", async () => {
-  const f = await setup();
-  f.setState({ kind: "guide", inputId: "input", guideId: "guide" });
-  f.feedback.mockRejectedValueOnce(new Error("VOICE_GUIDE_CHANGED"));
-  await f.sentence();
-  expect(f.controller.snapshot().items[0]).toMatchObject({
-    destination: "waiting",
-    error: "VOICE_GUIDE_CHANGED",
-  });
-  expect(f.submit).not.toHaveBeenCalled();
-  await tick();
-  expect(f.feedback).toHaveBeenCalledOnce();
-});
 it("empty STT results produce no message; failure pauses and retires both workers", async () => {
   const f = await setup();
   f.service.transcribe.mockResolvedValueOnce("   ");

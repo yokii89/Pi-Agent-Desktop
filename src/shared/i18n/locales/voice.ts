@@ -1,6 +1,32 @@
 import { defineMessages } from "../types";
 
 export const voiceMessages = defineMessages({
+  "voice.cuda.description": {
+    "zh-CN":
+      "可选 NVIDIA 加速，需要兼容的显卡驱动。下载约 3 GB（含运行库），安装及缓存约占 6 GB 磁盘。无需安装 CUDA Toolkit；初始化失败时自动使用 CPU 并提示。普通 Whisper small 默认使用 CPU。",
+    "en-US":
+      "Optional NVIDIA acceleration; requires a compatible graphics driver. About 3 GB to download including runtime libraries, and 6 GB of disk space with the cache. No CUDA Toolkit required. If initialization fails, transcription switches to the CPU with a notice. Standard Whisper small uses the CPU by default.",
+  },
+  "voice.notice.cpuFallback": {
+    "zh-CN": "NVIDIA 初始化失败，本次已切换到 CPU 转写，识别速度可能变慢。",
+    "en-US": "NVIDIA initialization failed. This transcription is using the CPU and may be slower.",
+  },
+  "voice.error.VOICE_GPU": {
+    "zh-CN":
+      "NVIDIA 加速无法运行。请检查显卡驱动或可用显存，或在语音设置中选择普通 Whisper small 使用 CPU。已识别文字已保留。",
+    "en-US":
+      "NVIDIA acceleration could not run. Check the graphics driver and available VRAM, or select standard Whisper small in Voice settings to use the CPU. Recognized text is retained.",
+  },
+  "voice.error.VOICE_GPU_INSTALL": {
+    "zh-CN": "NVIDIA 运行库安装失败，请检查可用磁盘空间后重试下载，或选择普通 Whisper small。",
+    "en-US":
+      "NVIDIA runtime installation failed. Check free disk space and retry the download, or select standard Whisper small.",
+  },
+  "voice.error.VOICE_GPU_MISSING": {
+    "zh-CN": "NVIDIA 运行库缺失或校验失败，请在语音设置中重新下载此模型。",
+    "en-US":
+      "NVIDIA runtime files are missing or failed verification. Download this model again in Voice settings.",
+  },
   "voice.error.VOICE_CACHE": {
     "zh-CN": "本机临时音频缓存无法读写，收音已停止。已识别文字已保留。",
     "en-US":
@@ -64,9 +90,9 @@ export const voiceMessages = defineMessages({
   },
   "voice.continuous.sharing": {
     "zh-CN":
-      "Guide 等待时，说话可让 AI 继续引导。窗口共享需另外确认，每轮结束后重新共享。切会话或隐藏窗口会关闭麦克风，返回后需手动开启。",
+      "桌面操作首次启用时同意一次。AI 忙碌时，转写保留为待发送补充。切会话或隐藏窗口会关闭麦克风，返回后需手动开启。",
     "en-US":
-      "Speaking during a Guide wait continues the guidance. Confirm window sharing separately for each run. Switching conversations or hiding the window closes the microphone; start again manually when you return.",
+      "Computer use needs consent on first use. While AI is busy, transcripts stay as unsent supplements. Switching conversations or hiding the window closes the microphone; start again manually when you return.",
   },
   "voice.continuous.start": {
     "zh-CN": "开始监听 · 空闲时自动发送",
@@ -111,15 +137,10 @@ export const voiceMessages = defineMessages({
     "zh-CN": "AI 正在回复，说的话会保留为待发送补充。",
     "en-US": "AI is replying. Your words will stay as unsent supplements.",
   },
-  "voice.continuous.context.guide": {
-    "zh-CN": "Guide 等待操作：语音反馈可结束等待，让 AI 重新观察和讲解。",
-    "en-US":
-      "Guide awaiting your action: voice feedback can end the wait so the AI can observe and explain again.",
-  },
   "voice.continuous.context.executing": {
-    "zh-CN": "桌面正在执行或等待确认。说话会暂存文字；立即停下请点击「停止 AI／桌面任务」。",
+    "zh-CN": "桌面正在自动执行。说话会暂存文字；立即停下请点击「停止 AI／桌面任务」。",
     "en-US":
-      "Desktop execution / confirmation: text stays in the inbox. Use Stop when you need to stop immediately.",
+      "Desktop actions are running automatically. Your words stay in the inbox. Use Stop when you need to stop immediately.",
   },
   "voice.continuous.destination.waiting": {
     "zh-CN": "待发送补充 · 尚未发送",
@@ -132,10 +153,6 @@ export const voiceMessages = defineMessages({
   "voice.continuous.destination.sent": {
     "zh-CN": "已发送到原会话",
     "en-US": "Sent to the original session",
-  },
-  "voice.continuous.destination.feedback": {
-    "zh-CN": "已作为 Guide 反馈交给原会话",
-    "en-US": "Delivered to the original session as Guide feedback",
   },
   "voice.continuous.destination.draft": {
     "zh-CN": "正在保存到原会话草稿",
@@ -172,11 +189,6 @@ export const voiceMessages = defineMessages({
     "zh-CN": "会话或访问状态已变化。文字保留在原会话，可先保存到草稿后再发送。",
     "en-US":
       "The conversation or its access changed. Text stays in the original conversation; save it to the draft before sending again.",
-  },
-  "voice.error.VOICE_GUIDE_CHANGED": {
-    "zh-CN": "Guide 等待已变化，未自动重发。请核对会话与收件箱后决定是否发送。",
-    "en-US":
-      "The Guide wait changed. No automatic retry was made. Check the session and inbox before sending.",
   },
   "voice.error.VOICE_SESSION_BUSY": {
     "zh-CN": "会话正在运行，文字已保留，未自动插队。",
@@ -254,9 +266,9 @@ export const voiceMessages = defineMessages({
   "voice.desktop.shortcut": { "zh-CN": "说话快捷键", "en-US": "Talk shortcut" },
   "voice.desktop.consent": {
     "zh-CN":
-      "先在会话顶栏选择并授权桌面窗口。在 PiDesk 或其他应用中按住快捷键录音，松开后自动转写并提交到原会话。仅在原任务仍有效且会话空闲时提交；否则保留原会话草稿。执行中说话会停止桌面输入，需重新授权后发送新指令。Esc 取消录音，双 Esc 停止桌面任务。保存设置后生效。",
+      "桌面任务有效时，按住快捷键说话，松开后转写到原会话。会话空闲时提交，忙碌时保留草稿；执行中说话先暂停桌面输入，转写只入草稿。Esc 取消录音，双 Esc 停止任务。保存设置后生效。",
     "en-US":
-      "Choose and authorize a desktop window in the session titlebar. Hold the shortcut in PiDesk or another app; releasing transcribes and submits to the original session only while its task is valid and idle. Otherwise, text stays in that session’s draft. Talking during execution stops desktop input; authorize again before sending the new instruction. Esc cancels recording; double Esc stops the task. Save to apply.",
+      "During an active desktop task, hold the shortcut to talk and release to transcribe to the original conversation. Idle conversations receive the message; busy ones keep a draft. Talking during execution pauses desktop input and keeps a draft. Esc cancels recording; double Esc stops the task. Save to apply.",
   },
   "voice.desktop.ready": {
     "zh-CN": "按住 {shortcut} 说话，松开提交",
@@ -267,8 +279,8 @@ export const voiceMessages = defineMessages({
     "en-US": "{shortcut} is in use. Choose another shortcut in Voice input settings",
   },
   "voice.desktop.unavailable": {
-    "zh-CN": "说话快捷键不可用，请停止后重新授权桌面窗口",
-    "en-US": "Talk shortcut unavailable. Stop and authorize the desktop window again",
+    "zh-CN": "说话快捷键不可用，请检查语音设置与桌面任务状态",
+    "en-US": "Talk shortcut unavailable. Check voice settings and desktop task status",
   },
   "voice.desktop.preparing": {
     "zh-CN": "正在准备麦克风，请保持按住",
@@ -292,9 +304,8 @@ export const voiceMessages = defineMessages({
     "en-US": "The task changed. The transcript is in the original session’s draft",
   },
   "voice.desktop.interrupted": {
-    "zh-CN": "桌面输入已停止。新指令已保留在原会话草稿，重新授权后可发送",
-    "en-US":
-      "Desktop input stopped. Review the new instruction in the original draft and authorize again before sending",
+    "zh-CN": "桌面任务已暂停。新指令已保留在原会话草稿，检查后可发送",
+    "en-US": "Desktop task paused. Review and send the new instruction from the original draft",
   },
   "voice.empty": { "zh-CN": "没有识别到语音文字", "en-US": "No speech was transcribed" },
   "voice.capture.idle": { "zh-CN": "开始语音输入", "en-US": "Start voice input" },

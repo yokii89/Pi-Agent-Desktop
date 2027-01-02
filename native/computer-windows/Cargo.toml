@@ -31,7 +31,6 @@ features = [
     "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls",
     "Win32_Security", "Win32_System_Shutdown",
-    "Win32_Storage_Xps",
 ]
 
 [profile.release]

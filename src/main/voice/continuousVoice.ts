@@ -17,13 +17,7 @@ export interface ContinuousVoiceBinding {
   sessionId: string;
   token: object;
 }
-export type ContinuousVoiceState =
-  | { kind: Exclude<ContinuousVoiceContext, "guide"> }
-  | {
-      kind: "guide";
-      inputId: string;
-      guideId: string;
-    };
+export type ContinuousVoiceState = { kind: ContinuousVoiceContext };
 interface Expression {
   context: ContinuousVoiceState;
   text: string;
@@ -66,11 +60,6 @@ interface Dependencies {
   current: (binding: ContinuousVoiceBinding) => boolean;
   context: (binding: ContinuousVoiceBinding) => ContinuousVoiceState;
   submit: (binding: ContinuousVoiceBinding, text: string) => Promise<void>;
-  feedback: (
-    binding: ContinuousVoiceBinding,
-    state: Extract<ContinuousVoiceState, { kind: "guide" }>,
-    text: string,
-  ) => Promise<void>;
   interrupt: (binding: ContinuousVoiceBinding) => Promise<void>;
   changed: (snapshot: ContinuousVoiceSnapshot) => void;
 }
@@ -431,7 +420,7 @@ export class ContinuousVoiceController {
   private room(): boolean {
     if (this.items.length < LIMIT.inboxItems) return true;
     const complete = this.items.findIndex((item) =>
-      ["sent", "feedback", "saved"].includes(item.snapshot.destination),
+      ["sent", "saved"].includes(item.snapshot.destination),
     );
     if (complete < 0) return true;
     this.items.splice(complete, 1);
@@ -487,23 +476,16 @@ export class ContinuousVoiceController {
         };
         this.items.push(item);
         const current = this.deps.context(active.binding);
-        const guide =
-          sentence.expression.context.kind === "guide" &&
-          current.kind === "guide" &&
-          sentence.expression.context.guideId === current.guideId &&
-          sentence.expression.context.inputId === current.inputId;
         const idle = sentence.expression.context.kind === "idle" && current.kind === "idle";
         this.emit();
-        if (active.closing || this.sending() || (!guide && !idle)) continue;
+        if (active.closing || this.sending() || !idle) continue;
         this.delivery = active.binding;
         item.snapshot.destination = "sending";
         this.emit();
         try {
           if (!this.live(active)) throw new Error("VOICE_IDENTITY");
-          if (guide && current.kind === "guide")
-            await this.deps.feedback(active.binding, current, text);
-          else await this.deps.submit(active.binding, text);
-          item.snapshot.destination = guide ? "feedback" : "sent";
+          await this.deps.submit(active.binding, text);
+          item.snapshot.destination = "sent";
         } catch (error) {
           item.snapshot.destination = "waiting";
           item.snapshot.error = this.code(error);

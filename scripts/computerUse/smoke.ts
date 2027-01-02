@@ -187,11 +187,13 @@ void app
       const liveSummary = process.env.PIDESK_COMPUTER_LIVE_MODEL
         ? await checkLiveComputerSession(win)
         : undefined;
-      await checkComputerSession(win);
+      if (process.env.PIDESK_COMPUTER_UI_ONLY !== "1") await checkComputerSession(win);
       if (process.env.PIDESK_COMPUTER_SDK_ONLY === "1") {
         await writeFile(
           resultFile,
-          "Real SDK computer workflow, independent visual/semantic completion review, fresh evidence, authority and JSONL: OK",
+          process.env.PIDESK_COMPUTER_CROSS_APP_ONLY === "1"
+            ? "Real SDK cross-application workflow, two same-title applications, independent readbacks, checkpoint, four isolated reviews, final verified, authority and JSONL: OK"
+            : "Real SDK computer workflow, independent visual/semantic completion review, fresh evidence, authority and JSONL: OK",
           "utf8",
         );
         app.exit(0);
@@ -204,36 +206,31 @@ void app
       );
       assert.deepEqual(control, { ok: true });
       console.log(
-        "Window sharing UI: compact titlebar/stop, one-click consent, explicit multi-window choice, secondary sharing methods/keyboard focus, stale access/snapshot, panel cancellation, session/page cleanup, Chinese/English and exact action confirmation/default reject/host cancellation: OK",
+        "Computer use UI: idle/terminal titlebar hidden, independent bilingual consent, interaction method settings, task-owned window discovery, compact live status, 64 progress updates, navigation/remount retention, pause/resume, original-task return, adjustment drafts, saved outcomes and global stop: OK",
       );
       const voiceControl = await win.webContents.executeJavaScript(
         "ComputerControlProbe.runVoice().then(() => ({ ok: true }), error => ({ ok: false, error: error instanceof Error ? error.stack : String(error) }))",
       );
       assert.deepEqual(voiceControl, { ok: true });
-      const guideControl = await win.webContents.executeJavaScript(
-        "ComputerControlProbe.runGuide().then(() => ({ ok: true }), error => ({ ok: false, error: error instanceof Error ? error.stack : String(error) }))",
-      );
-      assert.deepEqual(guideControl, { ok: true });
       const continuousControl = await win.webContents.executeJavaScript(
         "ComputerControlProbe.runContinuous().then(() => ({ ok: true }), error => ({ ok: false, error: error instanceof Error ? error.stack : String(error) }))",
       );
       assert.deepEqual(continuousControl, { ok: true });
       console.log(
-        "Continuous voice UI: explicit consent, first-session remount, missing-model setup after remount without capture, selectable setup text, four contexts, original draft deduplication, navigation/privacy and startup cancellation: OK",
-      );
-      console.log(
-        "Guide request UI: one-click consent, candidate keyboard focus, incomplete/weak matches, refresh, cancellation during startup, expiry, late push/snapshot, unavailable entries and titlebar stop: OK",
+        "Continuous voice UI: explicit consent, first-session remount, missing-model setup after remount without capture, selectable setup text, three contexts, original draft deduplication, navigation/privacy and startup cancellation: OK",
       );
       await writeFile(
         resultFile,
-        "Opus WebM, trusted-window microphone gate, cancel, multipart STT fixture, original draft, real SDK " +
-          (process.env.PIDESK_COMPUTER_GUIDE_REQUEST_ONLY === "1"
-            ? "Guide request/one-click consent/two-step observation"
-            : process.env.PIDESK_COMPUTER_OBSERVE_ONLY === "1"
-              ? "read-only observe/demo"
-              : "observe/demo/act/finish") +
-          ", foreground confirmation UI and global voice status/original draft/conflict UI: OK" +
-          (liveSummary ? `; live ${process.env.PIDESK_COMPUTER_LIVE_MODEL}: ${liveSummary}` : ""),
+        process.env.PIDESK_COMPUTER_UI_ONLY === "1"
+          ? "Synthetic microphone and Chinese/English first-use consent, compact task status, navigation, pause/resume, global Stop and voice UI: OK"
+          : "Opus WebM, trusted-window microphone gate, cancel, multipart STT fixture, original draft, real SDK " +
+              (process.env.PIDESK_COMPUTER_OBSERVE_ONLY === "1"
+                ? "read-only observe/locate"
+                : "observe/locate/act/finish") +
+              ", automatic-control sharing UI and global voice status/original draft/conflict UI: OK" +
+              (liveSummary
+                ? `; live ${process.env.PIDESK_COMPUTER_LIVE_MODEL}: ${liveSummary}`
+                : ""),
         "utf8",
       );
       app.exit(0);

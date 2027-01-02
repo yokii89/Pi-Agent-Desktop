@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
   type ComputerActionStep,
@@ -12,6 +13,7 @@ import {
   type ComputerCompletionDecision,
   type ComputerCompletionReport,
   type ComputerCompletionReview,
+  type ComputerCompletionStage,
   isComputerCompletionDecision,
 } from "../../shared/computer/completion";
 import {
@@ -19,22 +21,15 @@ import {
   locateComputerElement,
   supportsBackgroundAction,
 } from "../../shared/computer/controls";
-import {
-  COMPUTER_GUIDE_LIMITS,
-  type ComputerGuideInvalidation,
-  resolveComputerGuide,
-} from "../../shared/computer/guide";
-import type { ComputerGuideRequestSnapshot } from "../../shared/computer/guideRequest";
+import { isRecoverableComputerError } from "../../shared/computer/errors";
 import type {
   ComputerNativeAction,
   ComputerObservation,
   ComputerTarget,
   ComputerWindow,
-  ComputerWindowSearch,
 } from "../../shared/computer/protocol";
 import { observationPoint } from "../../shared/computer/protocol";
 import {
-  type ComputerDemoStep,
   type ComputerPermission,
   type ComputerSelection,
   type ComputerServiceRequest,
@@ -43,25 +38,22 @@ import {
   type ComputerTaskSnapshot,
   type ComputerTechnique,
   computerPermissionIncludes,
-  isComputerDemoStep,
   COMPUTER_TASK_LIMITS as LIMIT,
 } from "../../shared/computer/tasks";
 import type { SessionActivity, SessionComputerWait } from "../session/sessionActivity";
 import { checkComputerCompletion, computerCompletionContent } from "./completion";
-import { type ComputerGuideBinding, ComputerGuideRequests } from "./guideRequests";
-import { type ComputerGuideBackend, ComputerGuideStep, settleComputerGuide } from "./guideStep";
-import { computerApplicationLabel, matchComputerGuideWindows } from "./windowMatch";
+import { ComputerCompletionSequence } from "./completionSequence";
+import { ComputerTargetRegistry, type ComputerWindowBackend } from "./targetRegistry";
+import { ComputerTaskEvidence } from "./taskEvidence";
+import { ComputerTaskProgressTracker } from "./taskProgress";
 
-export interface ComputerBackend {
+export interface ComputerBackend extends ComputerWindowBackend {
   windows(signal: AbortSignal): Promise<ComputerWindow[]>;
-  guideWindows?(signal: AbortSignal): Promise<ComputerWindowSearch>;
   observe(target: ComputerTarget, signal: AbortSignal): Promise<ComputerObservation>;
   observeControls?(target: ComputerTarget, signal: AbortSignal): Promise<ComputerObservation>;
   stop(): void;
   act?(request: ComputerNativeAction, signal: AbortSignal): Promise<ComputerReceipt>;
   watch?(enabled: boolean): Promise<void>;
-  guide?: ComputerGuideBackend["guide"];
-  clearGuide?: ComputerGuideBackend["clearGuide"];
 }
 export interface ComputerOwner {
   token: object;
@@ -69,7 +61,6 @@ export interface ComputerOwner {
   vision: boolean;
   modelLabel: string;
   permission: ComputerPermission;
-  guideAvailable?: boolean;
 }
 /** Host-only identity captured at the physical key-down edge. */
 export interface ComputerVoiceBinding {
@@ -80,8 +71,10 @@ export interface ComputerVoiceBinding {
   generation: string;
   title: string;
   interrupted: boolean;
+  voiceRevision?: number;
 }
 interface Task {
+  voiceRevision?: number;
   snapshot: ComputerTaskSnapshot;
   token: object;
   target: ComputerTarget;
@@ -92,14 +85,20 @@ interface Task {
   observation?: ComputerObservation;
   observationAt?: number;
   inFlight: boolean;
-  timer: ReturnType<typeof setTimeout>;
+  targets: ComputerTargetRegistry;
+  windowId: string;
+  evidence: ComputerTaskEvidence;
+  progress: ComputerTaskProgressTracker;
+  finishSummary?: string;
+  completionSequence?: ComputerCompletionSequence;
+  completionCallId?: string;
   generation: string;
   sequence: number;
+  completedSteps: number;
   actions: Map<
     string,
     { signature: string; pending?: Promise<ComputerServiceResult>; receipt?: ComputerReceipt }
   >;
-  confirm?: (approve: boolean) => void;
   lastActionAt?: number;
   baseline?: ComputerObservation;
   completion?: {
@@ -108,16 +107,32 @@ interface Task {
     checks: ComputerFinish["checks"];
     expiresAt: number;
   };
-  guide?: ComputerGuideStep;
-  guideCallId?: string;
 }
 const sameTarget = (a: ComputerTarget, b: ComputerTarget) =>
   a.pid === b.pid && a.created === b.created && a.hwnd === b.hwnd;
 
-/** One application-wide lease, with action-specific local confirmation and no automatic replay. */
+class PausedComputerAction extends Error {
+  constructor(readonly receipt: ComputerReceipt) {
+    super("COMPUTER_PAUSED");
+  }
+}
+
+/** One accepted local desktop task, with per-action validation and no automatic replay. */
 export class ComputerTaskBroker {
-  readonly guideRequests: ComputerGuideRequests;
+  private execution = new AsyncLocalStorage<SessionComputerWait | undefined>();
   private task?: Task;
+  private recent = new Map<string, ComputerTaskSnapshot>();
+  private directory?: {
+    sessionId: string;
+    token: object;
+    inputId: string;
+    targets: ComputerTargetRegistry;
+    abort: AbortController;
+    denied?: boolean;
+    busy?: boolean;
+  };
+  private technique: ComputerTechnique = "foreground";
+  private resumeWaiters = new Set<() => void>();
   private selection?: {
     sessionId: string;
     token: object;
@@ -140,86 +155,39 @@ export class ComputerTaskBroker {
       changed: (snapshot: ComputerTaskSnapshot) => void;
       now?: () => number;
       access: (sessionId: string, token: object) => Promise<ComputerPermission | null>;
-      guideWait?: (binding: ComputerGuideBinding) => SessionComputerWait | null;
-      guideChanged?: (snapshot: ComputerGuideRequestSnapshot) => void;
+      ensureConsent?: (signal: AbortSignal) => Promise<void>;
+      toolWait?: (binding: {
+        sessionId: string;
+        token: object;
+        inputId: string;
+        callId: string;
+      }) => SessionComputerWait | null;
+      revokeInput?: (sessionId: string, token: object, inputId: string) => void;
+      evidenceRoot?: string;
     },
-  ) {
-    this.guideRequests = new ComputerGuideRequests({
-      wait: (binding) => this.deps.guideWait?.(binding) ?? null,
-      available: (sessionId) =>
-        this.closed || !this.deps.visible(sessionId)
-          ? "authority"
-          : !this.deps.enabled()
-            ? "disabled"
-            : null,
-      owner: this.deps.owner,
-      currentToken: this.deps.currentToken,
-      search: this.deps.backend.guideWindows?.bind(this.deps.backend),
-      occupied: () => !!(this.task || this.selectionSession || this.listing),
-      reuse: async (binding, query) => {
-        const task = this.task;
-        if (!task) return null;
-        if (
-          task.snapshot.technique !== "foreground" ||
-          task.snapshot.sessionId !== binding.sessionId ||
-          task.token !== binding.token ||
-          task.inputId !== binding.inputId ||
-          task.snapshot.state !== "active" ||
-          !matchComputerGuideWindows([task.window], query).some((match) => match.match === "strong")
-        )
-          return { kind: "guideRequest", status: "busy", reason: "occupied" };
-        await this.authorized(task, binding.sessionId, binding.token, binding.inputId);
-        return {
-          kind: "guideRequest",
-          status: "shared",
-          taskId: task.snapshot.id,
-          permission: task.snapshot.permission,
-          technique: "foreground",
-          application: computerApplicationLabel(task.window),
-          title: task.snapshot.title,
-          reused: true,
-        };
-      },
-      begin: (binding, window, owner) => {
-        this.available(binding.sessionId);
-        if (this.task || this.selectionSession || this.listing) throw new Error("COMPUTER_BUSY");
-        return this.createTask(
-          binding.sessionId,
-          window,
-          owner,
-          "foreground",
-          "read",
-          binding.inputId,
-        );
-      },
-      changed: (snapshot) => this.deps.guideChanged?.(snapshot),
-      release: () => {
-        if (!this.task && !this.selectionSession && !this.listing) this.deps.backend.stop();
-      },
-      now: this.deps.now,
-    });
-  }
+  ) {}
 
   private now() {
     return this.deps.now?.() ?? Date.now();
   }
-  private available(sessionId: string): void {
-    if (this.closed || !this.deps.enabled() || !this.deps.visible(sessionId))
-      throw new Error("COMPUTER_UNAVAILABLE");
+  private available(_sessionId: string): void {
+    if (this.closed || !this.deps.enabled()) throw new Error("COMPUTER_UNAVAILABLE");
   }
   private async idleOwner(sessionId: string): Promise<ComputerOwner> {
     this.available(sessionId);
+    if (!this.deps.visible(sessionId)) throw new Error("COMPUTER_UNAVAILABLE");
     const token = this.deps.currentToken(sessionId);
     if (!token) throw new Error("COMPUTER_SESSION");
     const owner = await this.deps.owner(sessionId);
     this.available(sessionId);
+    if (!this.deps.visible(sessionId)) throw new Error("COMPUTER_UNAVAILABLE");
     if (owner.token !== token || this.deps.currentToken(sessionId) !== token || !owner.idle)
       throw new Error("COMPUTER_SESSION");
     return owner;
   }
 
   async choices(sessionId: string): Promise<ComputerSelection> {
-    if (this.task || this.guideRequests.busy) throw new Error("COMPUTER_BUSY");
+    if (this.task || this.directory) throw new Error("COMPUTER_BUSY");
     const revision = ++this.revision;
     this.listing?.abort();
     this.selection = undefined;
@@ -278,7 +246,6 @@ export class ComputerTaskBroker {
     technique: ComputerTechnique,
     permission: ComputerPermission,
   ): Promise<ComputerTaskSnapshot> {
-    if (this.guideRequests.busy) throw new Error("COMPUTER_BUSY");
     if (
       (technique !== "foreground" && technique !== "background") ||
       (permission !== "read" && permission !== "write")
@@ -310,6 +277,7 @@ export class ComputerTaskBroker {
     this.selection = undefined;
     this.selectionSession = undefined;
     clearTimeout(this.selectionTimer);
+    this.technique = technique;
     return this.createTask(sessionId, window, owner, technique, permission);
   }
 
@@ -320,6 +288,7 @@ export class ComputerTaskBroker {
     technique: ComputerTechnique,
     permission: ComputerPermission,
     inputId?: string,
+    goal?: string,
   ): ComputerTaskSnapshot {
     if (!computerPermissionIncludes(owner.permission, permission))
       throw new Error("COMPUTER_PERMISSION");
@@ -334,9 +303,15 @@ export class ComputerTaskBroker {
       startedAt: this.now(),
       observations: 0,
       steps: [],
+      goal:
+        typeof goal === "string"
+          ? goal.trim().slice(0, COMPUTER_COMPLETION_LIMITS.goal)
+          : undefined,
     };
-    const timer = setTimeout(() => this.revoke("expired"), LIMIT.taskMs);
-    timer.unref?.();
+    const targets =
+      this.directory?.sessionId === sessionId && this.directory.inputId === inputId
+        ? this.directory.targets
+        : new ComputerTargetRegistry(this.deps.backend);
     this.task = {
       snapshot,
       token: owner.token,
@@ -346,9 +321,13 @@ export class ComputerTaskBroker {
       inputId,
       abort: new AbortController(),
       inFlight: false,
-      timer,
+      targets,
+      windowId: targets.remember(window),
+      evidence: new ComputerTaskEvidence(this.deps.evidenceRoot),
+      progress: new ComputerTaskProgressTracker(),
       generation: randomUUID(),
       sequence: 0,
+      completedSteps: 0,
       actions: new Map(),
     };
     this.emit(this.task);
@@ -356,11 +335,118 @@ export class ComputerTaskBroker {
   }
 
   snapshot(sessionId: string): ComputerTaskSnapshot | null {
-    if (this.task?.snapshot.sessionId !== sessionId) return null;
-    return structuredClone(this.task.snapshot);
+    const value =
+      this.task?.snapshot.sessionId === sessionId ? this.task.snapshot : this.recent.get(sessionId);
+    return value ? structuredClone(value) : null;
+  }
+  active(): ComputerTaskSnapshot | null {
+    return this.task ? structuredClone(this.task.snapshot) : null;
+  }
+  getTechnique(): ComputerTechnique {
+    return this.technique;
+  }
+  setTechnique(value: ComputerTechnique): void {
+    if (value === this.technique) return;
+    this.technique = value;
+    if (this.task) {
+      this.pause("technique_changed");
+      this.task.snapshot.technique = value;
+      this.emit(this.task);
+    }
+  }
+  pause(reason: string): void {
+    const task = this.task;
+    if (!task || task.snapshot.state === "paused") return;
+    task.snapshot.state = "paused";
+    task.snapshot.reason = reason;
+    task.progress.invalidate();
+    task.progress.doing("thinking");
+    task.abort.abort();
+    task.observation = undefined;
+    task.completion = undefined;
+    task.completionSequence = undefined;
+    this.deps.backend.stop();
+    this.emit(task);
+  }
+  async resume(sessionId: string): Promise<void> {
+    const task = this.task;
+    if (!task || task.snapshot.sessionId !== sessionId || task.snapshot.state !== "paused")
+      throw new Error("COMPUTER_AUTHORITY");
+    const owner = await this.deps.owner(sessionId);
+    this.available(sessionId);
+    if (
+      this.task !== task ||
+      this.deps.currentToken(sessionId) !== task.token ||
+      owner.token !== task.token
+    )
+      throw new Error("COMPUTER_AUTHORITY");
+    if (this.technique === "foreground" && !owner.vision) throw new Error("COMPUTER_VISION");
+    const snapshot = structuredClone(task.snapshot);
+    snapshot.state = task.inputId ? "active" : "armed";
+    snapshot.reason = undefined;
+    const live = await this.deps.access(sessionId, task.token);
+    if (this.task !== task || live !== owner.permission) throw new Error("COMPUTER_PERMISSION");
+    snapshot.permission = owner.permission;
+    snapshot.technique = this.technique;
+    this.task = {
+      ...task,
+      snapshot,
+      capability: owner.permission,
+      abort: new AbortController(),
+      generation: randomUUID(),
+      sequence: 0,
+      inFlight: false,
+      actions: new Map(),
+      observation: undefined,
+      completion: undefined,
+      completionSequence: undefined,
+    };
+    this.emit(this.task);
+    for (const wake of [...this.resumeWaiters]) wake();
+  }
+  private async waitForResume(
+    sessionId: string,
+    token: object,
+    request: ComputerServiceRequest,
+  ): Promise<void> {
+    while (this.task?.snapshot.state === "paused") {
+      const task = this.task;
+      if (
+        task.snapshot.sessionId !== sessionId ||
+        task.token !== token ||
+        task.inputId !== request.inputId
+      )
+        throw new Error("COMPUTER_BUSY");
+      const wait = request.callId
+        ? this.deps.toolWait?.({
+            sessionId,
+            token,
+            inputId: request.inputId,
+            callId: request.callId,
+          })
+        : undefined;
+      if (!wait || wait.signal.aborted) throw new Error("COMPUTER_PAUSED");
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          cleanup();
+          resolve();
+        };
+        const cancel = () => {
+          cleanup();
+          reject(new Error("COMPUTER_AUTHORITY"));
+        };
+        const cleanup = () => {
+          this.resumeWaiters.delete(wake);
+          wait.signal.removeEventListener("abort", cancel);
+        };
+        this.resumeWaiters.add(wake);
+        wait.signal.addEventListener("abort", cancel, { once: true });
+        if (wait.signal.aborted) cancel();
+      });
+    }
   }
   holds(sessionId: string): boolean {
-    return this.task?.snapshot.sessionId === sessionId || this.guideRequests.holds(sessionId);
+    return this.task?.snapshot.sessionId === sessionId || this.directory?.sessionId === sessionId;
   }
   voiceBinding(): ComputerVoiceBinding | undefined {
     const task = this.task;
@@ -372,7 +458,8 @@ export class ComputerTaskBroker {
     }
     if (
       this.deps.currentToken(task.snapshot.sessionId) !== task.token ||
-      this.now() - task.snapshot.startedAt >= LIMIT.taskMs
+      !this.deps.visible(task.snapshot.sessionId) ||
+      task.snapshot.state === "paused"
     )
       return undefined;
     return {
@@ -383,6 +470,7 @@ export class ComputerTaskBroker {
       generation: task.generation,
       title: task.snapshot.title,
       interrupted: task.snapshot.state !== "armed" || !!task.inputId,
+      voiceRevision: task.voiceRevision ?? 0,
     };
   }
   /** Synchronous final check immediately before prompt ingress; switching back cannot revive a lease. */
@@ -395,6 +483,7 @@ export class ComputerTaskBroker {
       current.token === binding.token &&
       current.taskId === binding.taskId &&
       current.generation === binding.generation &&
+      current.voiceRevision === binding.voiceRevision &&
       sameTarget(current.target, binding.target)
     );
   }
@@ -420,21 +509,12 @@ export class ComputerTaskBroker {
     }
   }
   viewing(sessionId: string | null): void {
-    this.guideRequests.viewing(sessionId);
-    const owner = this.task?.snapshot.sessionId ?? this.selectionSession;
-    if (owner && owner !== sessionId) this.invalidate("session_changed");
+    if (this.task && this.task.snapshot.sessionId !== sessionId)
+      this.task.voiceRevision = (this.task.voiceRevision ?? 0) + 1;
+    if (this.selectionSession && this.selectionSession !== sessionId && !this.task)
+      this.invalidate("selection_changed");
   }
 
-  guideInvalidated(event: ComputerGuideInvalidation): void {
-    const task = this.task;
-    if (!task?.guide?.invalidate(event)) return;
-    task.observation = undefined;
-    if (task.snapshot.guide)
-      task.snapshot.guide.state = event.reason === "expired" ? "expired" : "changed";
-    this.emit(task);
-  }
-
-  /** Snapshot only this active Guide wait; it is never a general busy-input exemption. */
   hasExecutingAction(sessionId: string, token: object): boolean {
     const task = this.task;
     return (
@@ -445,46 +525,159 @@ export class ComputerTaskBroker {
       [...task.actions.values()].some((action) => !!action.pending)
     );
   }
-  guideVoiceState(
+  private async desktopRequest(
     sessionId: string,
     token: object,
-  ): { inputId: string; guideId: string; callId: string } | undefined {
-    const task = this.task;
+    request: Extract<ComputerServiceRequest, { action: "windows" | "selectWindow" }>,
+  ): Promise<ComputerServiceResult> {
+    const binding = { sessionId, token, inputId: request.inputId, callId: request.callId ?? "" };
+    const wait = this.deps.toolWait?.(binding);
+    if (this.deps.toolWait && (!wait || wait.signal.aborted)) throw new Error("COMPUTER_AUTHORITY");
+    if (this.selectionSession || this.listing) throw new Error("COMPUTER_BUSY");
     if (
-      !task ||
-      task.token !== token ||
-      task.snapshot.sessionId !== sessionId ||
-      task.snapshot.state !== "active" ||
-      task.snapshot.guide?.state !== "waiting" ||
-      !task.guide ||
-      !task.inputId ||
-      !task.guideCallId ||
-      this.deps.currentToken(sessionId) !== token ||
-      !this.deps.visible(sessionId)
+      this.task &&
+      (this.task.snapshot.sessionId !== sessionId ||
+        this.task.token !== token ||
+        this.task.inputId !== request.inputId)
     )
-      return undefined;
-    return { inputId: task.inputId, guideId: task.guide.request.guideId, callId: task.guideCallId };
-  }
-  /** Called after SDK steer accepted. Identity prevents a late response waking a newer wait. */
-  releaseGuideVoice(sessionId: string, token: object, guideId: string): void {
-    const state = this.guideVoiceState(sessionId, token);
-    if (!state || state.guideId !== guideId) return;
-    const request = this.task?.guide?.request;
-    if (request) this.guideInvalidated({ ...request, reason: "cleared" });
+      throw new Error("COMPUTER_BUSY");
+    if (
+      this.directory &&
+      (this.directory.sessionId !== sessionId ||
+        this.directory.token !== token ||
+        this.directory.inputId !== request.inputId)
+    )
+      throw new Error("COMPUTER_BUSY");
+    this.directory ??= {
+      sessionId,
+      token,
+      inputId: request.inputId,
+      targets: this.task?.targets ?? new ComputerTargetRegistry(this.deps.backend),
+      abort: new AbortController(),
+    };
+    const directory = this.directory;
+    if (directory.denied) throw new Error("COMPUTER_CONSENT");
+    if (directory.busy || this.task?.inFlight) throw new Error("COMPUTER_BUSY");
+    directory.busy = true;
+    const signal = wait
+      ? AbortSignal.any([wait.signal, directory.abort.signal])
+      : directory.abort.signal;
+    const current = () => {
+      signal.throwIfAborted();
+      if (
+        this.closed ||
+        this.directory !== directory ||
+        this.deps.currentToken(sessionId) !== token
+      )
+        throw new Error("COMPUTER_AUTHORITY");
+      this.available(sessionId);
+    };
+    let selectedTask: Task | undefined;
+    try {
+      try {
+        await this.deps.ensureConsent?.(signal);
+      } catch (error) {
+        directory.denied = true;
+        throw error;
+      }
+      current();
+      const owner = await this.deps.owner(sessionId);
+      current();
+      if (owner.token !== token) throw new Error("COMPUTER_AUTHORITY");
+      if (request.action === "windows") {
+        const result = await directory.targets.list(request.query, request.cursor, signal);
+        current();
+        return result;
+      }
+      if (!computerId(request.windowId, 64)) throw new Error("COMPUTER_SELECTION");
+      const window = await directory.targets.resolve(request.windowId, signal);
+      const windowId = directory.targets.remember(window, request.windowId);
+      current();
+      const technique = this.technique;
+      if (technique === "foreground" && !owner.vision) throw new Error("COMPUTER_VISION");
+      const permission = owner.permission;
+      const live = await this.deps.access(sessionId, token);
+      current();
+      if (!computerPermissionIncludes(live, permission)) throw new Error("COMPUTER_PERMISSION");
+      let task = this.task;
+      if (!task) {
+        this.createTask(
+          sessionId,
+          window,
+          owner,
+          technique,
+          permission,
+          request.inputId,
+          request.goal,
+        );
+        task = this.task;
+      } else {
+        current();
+        if (this.task !== task) throw new Error("COMPUTER_AUTHORITY");
+        task.observation = undefined;
+        task.baseline = undefined;
+        task.completion = undefined;
+        task.completionSequence = undefined;
+        task.target = window.target;
+        task.window = structuredClone(window);
+        task.snapshot.title = window.title;
+        task.snapshot.permission = permission;
+        task.snapshot.technique = technique;
+        task.capability = owner.permission;
+      }
+      if (!task) throw new Error("COMPUTER_AUTHORITY");
+      selectedTask = task;
+      task.windowId = windowId;
+      task.progress.doing("observing");
+      this.emit(task);
+      task.inFlight = true;
+      try {
+        const observation = await this.observe(task, sessionId, token, request.inputId);
+        current();
+        return { kind: "observation", ...this.context(task), observation };
+      } finally {
+        task.inFlight = false;
+        if (this.task === task && task.snapshot.state !== "paused") {
+          task.progress.doing("thinking");
+          this.emit(task);
+        }
+      }
+    } catch (error) {
+      if (
+        selectedTask &&
+        this.task === selectedTask &&
+        !isRecoverableComputerError(error instanceof Error ? error.message : "")
+      )
+        this.pause("unavailable");
+      throw error;
+    } finally {
+      directory.busy = false;
+    }
   }
 
   activity(event: SessionActivity): void {
-    this.guideRequests.activity(event);
     if (event.kind === "access") {
+      if (!this.task && this.directory?.sessionId === event.sessionId) {
+        this.directory.abort.abort();
+        this.directory = undefined;
+      }
       if (
         this.selectionSession === event.sessionId ||
         this.task?.snapshot.sessionId === event.sessionId
       )
-        this.invalidate("access_changed");
+        this.pause("access_changed");
       return;
     }
     if (this.selectionSession === event.sessionId) {
       this.invalidate("input_changed");
+    }
+    if (
+      this.directory?.sessionId === event.sessionId &&
+      this.directory.token === event.token &&
+      !(event.kind === "accepted" && event.inputId === this.directory.inputId)
+    ) {
+      this.directory.abort.abort();
+      this.directory = undefined;
     }
     const task = this.task;
     if (!task || task.snapshot.sessionId !== event.sessionId || task.token !== event.token) return;
@@ -512,13 +705,87 @@ export class ComputerTaskBroker {
     token: object,
     request: ComputerServiceRequest,
   ): Promise<ComputerServiceResult> {
-    if (request.action === "requestGuide")
-      return this.guideRequests.request(
-        { sessionId, token, inputId: request.inputId, callId: request.callId },
-        request.query,
-      );
+    let proof: SessionComputerWait | undefined;
+    if (request.action !== "cancel" && this.deps.toolWait) {
+      const wait = request.callId
+        ? this.deps.toolWait({ sessionId, token, inputId: request.inputId, callId: request.callId })
+        : null;
+      const names = {
+        windows: "computer_windows",
+        selectWindow: "computer_select_window",
+        observe: "computer_observe",
+        locate: "computer_locate",
+        act: "computer_act",
+        finish: "computer_finish",
+        completeReview: "computer_finish",
+      };
+      if (
+        !wait ||
+        wait.signal.aborted ||
+        (wait.toolName && wait.toolName !== names[request.action])
+      )
+        throw new Error("COMPUTER_AUTHORITY");
+      proof = wait;
+    }
+    try {
+      return await this.execution.run(proof, () => this.dispatch(sessionId, token, request));
+    } catch (error) {
+      const task = this.task;
+      if (
+        task?.snapshot.sessionId === sessionId &&
+        task.token === token &&
+        task.inputId === request.inputId
+      ) {
+        if (task.snapshot.state === "paused") {
+          if (!proof || proof.signal.aborted) throw new Error("COMPUTER_PAUSED");
+          // Keep the real SDK invocation pending so agent settlement cannot erase Resume.
+          // Resumption returns evidence requirements, never replays the interrupted request.
+          await this.waitForResume(sessionId, token, request);
+          if (proof.signal.aborted) throw new Error("COMPUTER_AUTHORITY");
+          this.current(sessionId, token, request.inputId);
+          if (!(error instanceof PausedComputerAction))
+            throw new Error("COMPUTER_STALE_OBSERVATION");
+        }
+        if (error instanceof PausedComputerAction && proof && !proof.signal.aborted) {
+          const resumed = this.current(sessionId, token, request.inputId);
+          resumed.snapshot.lastReceipt = error.receipt;
+          this.emit(resumed);
+          return {
+            kind: "action",
+            ...this.context(resumed),
+            receipt: error.receipt,
+            requiresObservation: true,
+          };
+        }
+      }
+      throw error;
+    }
+  }
+
+  private operationSignal(task: Task): AbortSignal {
+    const proof = this.execution.getStore();
+    return proof ? AbortSignal.any([task.abort.signal, proof.signal]) : task.abort.signal;
+  }
+
+  private async dispatch(
+    sessionId: string,
+    token: object,
+    request: ComputerServiceRequest,
+  ): Promise<ComputerServiceResult> {
+    if (request.action !== "cancel") await this.waitForResume(sessionId, token, request);
+    if (request.action === "windows" || request.action === "selectWindow")
+      return this.desktopRequest(sessionId, token, request);
     if (request.action === "cancel") {
-      this.guideRequests.cancelInput(sessionId, token, request.inputId);
+      this.deps.revokeInput?.(sessionId, token, request.inputId);
+      if (
+        this.directory?.sessionId === sessionId &&
+        this.directory.token === token &&
+        this.directory.inputId === request.inputId
+      ) {
+        this.directory.abort.abort();
+        this.directory = undefined;
+        if (!this.task) this.deps.backend.stop();
+      }
       if (
         this.task?.snapshot.sessionId === sessionId &&
         this.task.token === token &&
@@ -529,7 +796,13 @@ export class ComputerTaskBroker {
     }
     const task = this.current(sessionId, token, request.inputId);
     await this.authorized(task, sessionId, token, request.inputId);
-    if (request.action !== "completeReview") task.completion = undefined;
+    if (!task.snapshot.goal && typeof request.goal === "string")
+      task.snapshot.goal = request.goal.trim().slice(0, COMPUTER_COMPLETION_LIMITS.goal);
+    if (request.action !== "completeReview") {
+      task.completion = undefined;
+      task.completionSequence = undefined;
+      task.completionCallId = undefined;
+    }
     if (request.action === "act") {
       if (!computerId(request.callId, 128) || !isComputerActionStep(request.step))
         throw new Error("COMPUTER_STEP");
@@ -549,8 +822,23 @@ export class ComputerTaskBroker {
         };
       }
       if (task.inFlight) throw new Error("COMPUTER_BUSY");
-      if (task.sequence >= LIMIT.steps) throw new Error("COMPUTER_BUDGET");
+      if (task.sequence >= Number.MAX_SAFE_INTEGER - 1) {
+        task.generation = randomUUID();
+        task.sequence = 0;
+        task.observation = undefined;
+        this.deps.backend.stop();
+        throw new Error("COMPUTER_STALE_OBSERVATION");
+      }
+      for (const [id, item] of task.actions) {
+        if (
+          !item.pending &&
+          !this.deps.toolWait?.({ sessionId, token, inputId: request.inputId, callId: id })
+        )
+          task.actions.delete(id);
+      }
       task.inFlight = true;
+      task.progress.doing("acting", step.description);
+      this.emit(task);
       const item: {
         signature: string;
         pending?: Promise<ComputerServiceResult>;
@@ -565,11 +853,21 @@ export class ComputerTaskBroker {
         .finally(() => {
           item.pending = undefined;
           task.inFlight = false;
+          if (this.task === task && task.snapshot.state !== "paused") {
+            task.progress.doing("thinking");
+            this.emit(task);
+          }
         });
       return item.pending;
     }
     if (task.inFlight) throw new Error("COMPUTER_BUSY");
     task.inFlight = true;
+    task.progress.doing(
+      request.action === "finish" || request.action === "completeReview"
+        ? "verifying"
+        : "observing",
+    );
+    this.emit(task);
     try {
       if (request.action === "locate") {
         if (!isComputerLocator(request.locator)) throw new Error("COMPUTER_LOCATOR");
@@ -596,6 +894,7 @@ export class ComputerTaskBroker {
       }
       if (request.action === "finish") {
         if (!isComputerFinish(request.evidence)) throw new Error("COMPUTER_EVIDENCE");
+        task.completionCallId = request.callId;
         return await this.finish(
           task,
           sessionId,
@@ -605,6 +904,7 @@ export class ComputerTaskBroker {
         );
       }
       if (request.action === "completeReview") {
+        if (request.callId !== task.completionCallId) throw new Error("COMPUTER_STALE_OBSERVATION");
         if (!computerId(request.reviewId) || !isComputerCompletionDecision(request.decision))
           throw new Error("COMPUTER_EVIDENCE");
         return await this.completeReview(
@@ -616,111 +916,25 @@ export class ComputerTaskBroker {
           structuredClone(request.decision),
         );
       }
-      if (request.action !== "demo" || !isComputerDemoStep(request.step))
-        throw new Error("COMPUTER_STEP");
-      if (task.snapshot.steps.length >= LIMIT.steps) throw new Error("COMPUTER_BUDGET");
-      this.validateStep(task, request.step);
-      await this.geometry(task, request.step);
-      await this.authorized(task, sessionId, token, request.inputId);
-      if (request.step.annotations)
-        return await this.guide(
-          task,
-          sessionId,
-          token,
-          request.inputId,
-          request.step,
-          request.callId,
-        );
-      task.snapshot.steps.push({
-        id: randomUUID(),
-        description: request.step.description.trim(),
-        at: this.now(),
-      });
-      this.emit(task);
-      return { kind: "demo", ...this.context(task), status: "demonstrated", injected: false };
+      throw new Error("COMPUTER_STEP");
     } catch (error) {
       if (
-        error instanceof Error &&
-        [
-          "COMPUTER_STALE_OBSERVATION",
-          "COMPUTER_GUIDE_FOREGROUND",
-          "COMPUTER_GUIDE_BOUNDS",
-        ].includes(error.message)
+        task.snapshot.state === "paused" ||
+        (error instanceof Error && isRecoverableComputerError(error.message))
       )
         throw error;
-      if (this.task === task) this.revoke("unavailable");
+      if (this.task === task) this.pause("unavailable");
       throw error;
     } finally {
       task.inFlight = false;
-    }
-  }
-
-  private async guide(
-    task: Task,
-    sessionId: string,
-    token: object,
-    inputId: string,
-    step: ComputerDemoStep,
-    callId?: string,
-  ): Promise<ComputerServiceResult> {
-    const observation = task.observation;
-    if (!observation) throw new Error("COMPUTER_STALE_OBSERVATION");
-    const backend = this.deps.backend;
-    if (task.snapshot.technique !== "foreground") throw new Error("COMPUTER_GUIDE_FOREGROUND");
-    if (!backend.guide || !backend.clearGuide || !step.annotations)
-      throw new Error("COMPUTER_MODE");
-    const marks = resolveComputerGuide(observation, step.annotations);
-    const guide = new ComputerGuideStep({
-      guideId: randomUUID(),
-      taskId: task.snapshot.id,
-      generation: task.generation,
-      observationId: observation.observationId,
-      target: task.target,
-      marks,
-      expiresAtMs: this.now() + COMPUTER_GUIDE_LIMITS.waitMs,
-    });
-    task.guide = guide;
-    task.guideCallId = callId;
-    const description = step.description.trim();
-    try {
-      const reason = await guide.run(
-        { guide: backend.guide, clearGuide: backend.clearGuide },
-        task.abort.signal,
-        () => {
-          task.snapshot.guide = { id: guide.request.guideId, state: "waiting", description };
-          task.snapshot.steps.push({ id: guide.request.guideId, description, at: this.now() });
-          this.emit(task);
-        },
-      );
-      await this.authorized(task, sessionId, token, inputId);
-      task.observation = undefined;
-      const state: "expired" | "changed" = reason === "expired" ? "expired" : "changed";
-      task.snapshot.guide = { id: guide.request.guideId, state, description };
-      this.emit(task);
-      const result = {
-        kind: "demo" as const,
-        ...this.context(task),
-        status: "demonstrated" as const,
-        injected: false as const,
-        guide: { id: guide.request.guideId, state, reason },
-      };
-      if (reason === "target" || reason === "unavailable") {
-        this.revoke("target_unavailable");
-        return result;
-      }
-      if (!["input", "content", "geometry"].includes(reason)) return result;
-      await settleComputerGuide(task.abort.signal);
-      const fresh = await this.observe(task, sessionId, token, inputId);
-      return { ...result, observation: fresh };
-    } catch (error) {
-      task.observation = undefined;
-      if (error instanceof Error && error.message === "Computer helper: stale_guide")
-        throw new Error("COMPUTER_STALE_OBSERVATION");
-      throw error;
-    } finally {
-      if (task.guide === guide) {
-        task.guide = undefined;
-        task.guideCallId = undefined;
+      if (
+        this.task === task &&
+        task.snapshot.state !== "paused" &&
+        !task.completion &&
+        !task.completionSequence
+      ) {
+        task.progress.doing("thinking");
+        this.emit(task);
       }
     }
   }
@@ -731,25 +945,37 @@ export class ComputerTaskBroker {
     token: object,
     inputId: string,
   ): Promise<ComputerObservation> {
+    return this.observeWindow(task, sessionId, token, inputId, task.windowId);
+  }
+  private async observeWindow(
+    task: Task,
+    sessionId: string,
+    token: object,
+    inputId: string,
+    windowId: string,
+  ): Promise<ComputerObservation> {
     await this.authorized(task, sessionId, token, inputId);
-    this.current(sessionId, token, inputId);
-    if (task.snapshot.observations >= LIMIT.observations) throw new Error("COMPUTER_BUDGET");
+    const window = await task.targets.resolve(windowId, this.operationSignal(task));
+    await this.authorized(task, sessionId, token, inputId);
     task.observation = undefined;
     const observation =
       task.snapshot.technique === "background"
-        ? await this.deps.backend.observeControls?.(task.target, task.abort.signal)
-        : await this.deps.backend.observe(task.target, task.abort.signal);
+        ? await this.deps.backend.observeControls?.(window.target, this.operationSignal(task))
+        : await this.deps.backend.observe(window.target, this.operationSignal(task));
     await this.authorized(task, sessionId, token, inputId);
     if (
       !observation ||
       (observation.source === "uia") !== (task.snapshot.technique === "background")
     )
       throw new Error("COMPUTER_MODE");
-    if (!sameTarget(task.target, observation.target)) throw new Error("COMPUTER_TARGET");
+    if (!sameTarget(window.target, observation.target)) throw new Error("COMPUTER_TARGET");
     if (task.lastActionAt !== undefined && observation.captureStartedAtMs <= task.lastActionAt)
       throw new Error("COMPUTER_STALE_OBSERVATION");
-    task.observation = observation;
-    task.baseline ??= structuredClone(observation);
+    task.evidence.observe(windowId, observation);
+    if (windowId === task.windowId) {
+      task.observation = observation;
+      task.baseline = task.evidence.read(windowId).baseline;
+    }
     task.observationAt = this.now();
     task.snapshot.observations++;
     this.emit(task);
@@ -770,6 +996,7 @@ export class ComputerTaskBroker {
   private context(task: Task): ComputerTaskContext {
     return {
       taskId: task.snapshot.id,
+      windowId: task.windowId,
       permission: task.snapshot.permission,
       technique: task.snapshot.technique,
     };
@@ -785,28 +1012,37 @@ export class ComputerTaskBroker {
     try {
       permission = await this.deps.access(sessionId, token);
     } catch {
-      if (this.task === task) this.revoke("access_changed");
+      if (this.task === task) this.pause("access_changed");
       throw new Error("COMPUTER_PERMISSION");
     }
-    this.current(sessionId, token, inputId);
+    if (this.current(sessionId, token, inputId) !== task) throw new Error("COMPUTER_AUTHORITY");
     if (
       permission !== task.capability ||
       !computerPermissionIncludes(permission, task.snapshot.permission)
     ) {
-      this.revoke("access_changed");
+      this.pause("access_changed");
       throw new Error("COMPUTER_PERMISSION");
     }
   }
 
-  private async geometry(task: Task, step: ComputerDemoStep): Promise<void> {
+  private async geometry(
+    task: Task,
+    step: {
+      observationId: string;
+      description: string;
+      elementId?: string;
+      x?: number;
+      y?: number;
+    },
+  ): Promise<void> {
     this.validateStep(task, step);
-    const windows = await this.deps.backend.windows(task.abort.signal);
-    const w = windows.find((v) => sameTarget(v.target, task.target));
+    const w = await task.targets
+      .current(task.target, this.operationSignal(task))
+      .catch(() => undefined);
     const o = task.observation;
     if (!w) {
       task.observation = undefined;
-      // A disappeared/replaced target cannot retain authority after an old approval.
-      if (this.task === task && !task.abort.signal.aborted) this.revoke("target_unavailable");
+      // A disappeared/replaced target cannot retain the original window grant.
       throw new Error("COMPUTER_STALE_OBSERVATION");
     }
     if (!o || w.dpi !== o.geometry.dpi || w.bounds.some((n, i) => n !== o.geometry.bounds[i])) {
@@ -831,11 +1067,7 @@ export class ComputerTaskBroker {
     const binding = { taskId: task.snapshot.id, generation: task.generation, sequence };
     const reference = { ...step, ...step.action };
     const supported = () => {
-      if (task.snapshot.technique === "background")
-        this.validateStep(task, {
-          observationId: step.observationId,
-          description: step.description,
-        });
+      this.validateStep(task, task.snapshot.technique === "background" ? step : reference);
       const id = "elementId" in step.action ? step.action.elementId : undefined;
       const element = id ? task.observation?.elements.find((e) => e.id === id) : undefined;
       if (
@@ -849,57 +1081,16 @@ export class ComputerTaskBroker {
       supported();
       await this.geometry(task, reference);
       supported();
-      this.current(sessionId, token, inputId);
+      if (this.current(sessionId, token, inputId) !== task) throw new Error("COMPUTER_AUTHORITY");
       await this.deps.backend.watch?.(false);
       await this.executable(task, sessionId, token, inputId);
-      const o = task.observation;
-      const elementId = "elementId" in step.action ? step.action.elementId : undefined;
-      const element = o?.elements.find((e) => e.id === elementId);
-      const approve = await new Promise<boolean>((resolve) => {
-        let settled = false;
-        const done = (value: boolean) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          task.abort.signal.removeEventListener("abort", abort);
-          task.confirm = undefined;
-          task.snapshot.confirmation = undefined;
-          resolve(value);
-        };
-        const abort = () => done(false);
-        const timer = setTimeout(() => done(false), LIMIT.confirmationMs);
-        task.confirm = done;
-        task.abort.signal.addEventListener("abort", abort, { once: true });
-        task.snapshot.confirmation = {
-          id: randomUUID(),
-          step: structuredClone(step),
-          targetLabel: element
-            ? `${element.name} (${element.automationId || element.role})`
-            : `${"x" in step.action ? step.action.x : ""}, ${"y" in step.action ? step.action.y : ""}`,
-          expiresAt: this.now() + LIMIT.confirmationMs,
-        };
-        this.emit(task);
-      });
-      this.current(sessionId, token, inputId);
-      if (!approve) {
-        const receipt: ComputerReceipt = {
-          ...binding,
-          startedAtMs,
-          finishedAtMs: this.now(),
-          status: "rejected",
-          verification: "unknown",
-          method: "none",
-          reason: "confirmation_denied",
-        };
-        task.snapshot.lastReceipt = receipt;
-        this.revoke("confirmation_denied");
-        return { kind: "action", ...this.context(task), receipt, requiresObservation: true };
-      }
-      await this.executable(task, sessionId, token, inputId);
       await this.geometry(task, reference);
-      supported();
       await this.executable(task, sessionId, token, inputId);
+      if (this.current(sessionId, token, inputId) !== task) throw new Error("COMPUTER_AUTHORITY");
+      supported();
       task.observation = undefined;
+      task.evidence.action(task.windowId);
+      task.progress.action(task.windowId, task.snapshot.title, step.description);
       dispatched = true;
       const receipt = await this.deps.backend.act?.(
         {
@@ -909,9 +1100,9 @@ export class ComputerTaskBroker {
           observationId: step.observationId,
           action: step.action,
         },
-        task.abort.signal,
+        this.operationSignal(task),
       );
-      this.current(sessionId, token, inputId);
+      if (this.current(sessionId, token, inputId) !== task) throw new Error("COMPUTER_AUTHORITY");
       if (
         !receipt ||
         receipt.taskId !== binding.taskId ||
@@ -922,8 +1113,9 @@ export class ComputerTaskBroker {
         throw new Error("COMPUTER_RECEIPT");
       task.lastActionAt = receipt.finishedAtMs;
       task.snapshot.lastReceipt = receipt;
+      task.completedSteps++;
       task.snapshot.steps.push({
-        id: `${sequence}`,
+        id: `${task.generation}:${sequence}`,
         description: step.description,
         at: this.now(),
       });
@@ -937,6 +1129,19 @@ export class ComputerTaskBroker {
         requiresObservation: false,
       };
     } catch (error) {
+      if (task.snapshot.state === "paused") {
+        if (dispatched)
+          throw new PausedComputerAction({
+            ...binding,
+            status: "uncertain",
+            verification: "unknown",
+            method: "none",
+            reason: "result_unavailable",
+            startedAtMs,
+            finishedAtMs: this.now(),
+          });
+        throw new Error("COMPUTER_PAUSED");
+      }
       if (this.task !== task || task.abort.signal.aborted) throw error;
       if (!dispatched) {
         if (
@@ -970,26 +1175,6 @@ export class ComputerTaskBroker {
     }
   }
 
-  /** The response is valid only for the currently displayed action; stale confirmations never transfer. */
-  async confirm(sessionId: string, confirmationId: string, approve: boolean): Promise<void> {
-    const task = this.task;
-    if (
-      !task ||
-      task.snapshot.sessionId !== sessionId ||
-      task.snapshot.confirmation?.id !== confirmationId ||
-      !task.inputId
-    )
-      throw new Error("COMPUTER_CONFIRMATION");
-    this.current(sessionId, task.token, task.inputId);
-    if (approve) await this.executable(task, sessionId, task.token, task.inputId);
-    if (this.task !== task || task.snapshot.confirmation?.id !== confirmationId)
-      throw new Error("COMPUTER_CONFIRMATION");
-    if (this.now() >= task.snapshot.confirmation.expiresAt)
-      throw new Error("COMPUTER_CONFIRMATION");
-    task.confirm?.(approve);
-    this.emit(task);
-  }
-
   private async finish(
     task: Task,
     sessionId: string,
@@ -1001,6 +1186,32 @@ export class ComputerTaskBroker {
       observationId: evidence.observationId,
       description: evidence.summary,
     });
+    if (evidence.windowId && evidence.windowId !== task.windowId)
+      throw new Error("COMPUTER_TARGET");
+    const current = task.observation;
+    if (!current) throw new Error("COMPUTER_EVIDENCE");
+    task.finishSummary = evidence.summary;
+    if (evidence.checkpoint || evidence.targets?.length || task.evidence.written().length > 1) {
+      if (!this.completionExecutable(task))
+        return this.finishResult(task, current, {
+          method: "model",
+          reason: "execution_required",
+        });
+      const sequence = new ComputerCompletionSequence({
+        store: task.evidence,
+        currentId: task.windowId,
+        evidence,
+        capture: (id) => this.observeWindow(task, sessionId, token, inputId, id),
+        title: (id) => task.targets.known(id)?.title ?? "",
+        now: () => this.now(),
+        active: () => {
+          if (this.current(sessionId, token, inputId) !== task)
+            throw new Error("COMPUTER_AUTHORITY");
+        },
+      });
+      task.completionSequence = sequence;
+      return this.sequenceResult(task, await sequence.start());
+    }
     const previous = task.observation;
     if (!previous) throw new Error("COMPUTER_EVIDENCE");
     const observation = await this.observe(task, sessionId, token, inputId);
@@ -1039,7 +1250,7 @@ export class ComputerTaskBroker {
   private completionExecutable(task: Task): boolean {
     return (
       task.snapshot.permission === "write" &&
-      task.sequence > 0 &&
+      task.evidence.written().length > 0 &&
       task.snapshot.lastReceipt?.status === "executed"
     );
   }
@@ -1052,6 +1263,8 @@ export class ComputerTaskBroker {
     reviewId: string,
     decision: ComputerCompletionDecision,
   ): Promise<ComputerServiceResult> {
+    if (task.completionSequence)
+      return this.sequenceResult(task, await task.completionSequence.decide(reviewId, decision));
     const pending = task.completion;
     const current = task.observation;
     // Consume before any asynchronous work. Re-observation/action invalidates the review.
@@ -1108,8 +1321,24 @@ export class ComputerTaskBroker {
     task: Task,
     observation: ComputerObservation,
     verification: ComputerCompletionReport,
+    stages?: ComputerCompletionStage[],
   ): ComputerServiceResult {
     const verified = verification.reason === "conditions_met";
+    if (verified) {
+      task.progress.checked(
+        stages ?? [
+          {
+            windowId: task.windowId,
+            title: task.snapshot.title,
+            summary: task.finishSummary ?? task.snapshot.title,
+            conditions: [],
+            evidence: [],
+          },
+        ],
+      );
+    }
+    task.progress.result(verification);
+    this.emit(task);
     if (verified) {
       task.snapshot.verified = true;
       this.revoke("verified");
@@ -1120,10 +1349,51 @@ export class ComputerTaskBroker {
       status: verified ? "verified" : "unverified",
       observation,
       verification,
+      task: {
+        goal: task.snapshot.goal,
+        title: task.snapshot.title,
+        progress: task.progress.snapshot(),
+      },
     };
   }
+  private sequenceResult(
+    task: Task,
+    result: Awaited<ReturnType<ComputerCompletionSequence["start"]>>,
+  ): ComputerServiceResult {
+    if (result.kind === "review")
+      return { kind: "finishReview", ...this.context(task), review: result.review };
+    task.completionSequence = undefined;
+    const observation = task.observation ?? task.evidence.read(task.windowId).latest;
+    if (result.checkpoint && result.report.reason === "conditions_met") {
+      task.progress.checked(result.stages);
+      task.progress.doing("thinking");
+      this.emit(task);
+      return {
+        kind: "finish",
+        ...this.context(task),
+        status: "checkpoint",
+        observation,
+        verification: result.report,
+        task: {
+          goal: task.snapshot.goal,
+          title: task.snapshot.title,
+          progress: task.progress.snapshot(),
+        },
+      };
+    }
+    return this.finishResult(task, observation, result.report, result.stages);
+  }
 
-  private validateStep(task: Task, step: ComputerDemoStep): void {
+  private validateStep(
+    task: Task,
+    step: {
+      observationId: string;
+      description: string;
+      elementId?: string;
+      x?: number;
+      y?: number;
+    },
+  ): void {
     const observation = task.observation;
     if (
       !observation ||
@@ -1138,6 +1408,7 @@ export class ComputerTaskBroker {
 
   private current(sessionId: string, token: object, inputId: string): Task {
     this.available(sessionId);
+    if (this.execution.getStore()?.signal.aborted) throw new Error("COMPUTER_AUTHORITY");
     const task = this.task;
     if (
       !task ||
@@ -1150,19 +1421,33 @@ export class ComputerTaskBroker {
       task.abort.signal.aborted
     )
       throw new Error("COMPUTER_AUTHORITY");
-    if (this.now() - task.snapshot.startedAt >= LIMIT.taskMs) {
-      this.revoke("expired");
-      throw new Error("COMPUTER_EXPIRED");
-    }
     return task;
   }
   stop(sessionId: string): void {
-    this.guideRequests.stop(sessionId);
+    const binding =
+      this.task?.snapshot.sessionId === sessionId
+        ? this.task
+        : this.directory?.sessionId === sessionId
+          ? this.directory
+          : undefined;
+    if (binding?.inputId) this.deps.revokeInput?.(sessionId, binding.token, binding.inputId);
+    if (this.directory?.sessionId === sessionId) {
+      this.directory.abort.abort();
+      this.directory = undefined;
+      if (!this.task) this.deps.backend.stop();
+    }
     if (this.task?.snapshot.sessionId === sessionId) this.revoke("stopped");
     if (this.selectionSession === sessionId) this.invalidate("stopped");
   }
   invalidate(reason: string): void {
-    this.guideRequests.invalidate();
+    if (this.directory)
+      this.deps.revokeInput?.(
+        this.directory.sessionId,
+        this.directory.token,
+        this.directory.inputId,
+      );
+    this.directory?.abort.abort();
+    this.directory = undefined;
     this.revision++;
     this.selection = undefined;
     this.selectionSession = undefined;
@@ -1179,18 +1464,36 @@ export class ComputerTaskBroker {
     const task = this.task;
     if (!task) return;
     this.task = undefined;
-    clearTimeout(task.timer);
+    if (task.inputId) this.deps.revokeInput?.(task.snapshot.sessionId, task.token, task.inputId);
     task.abort.abort();
     task.observation = undefined;
     task.baseline = undefined;
     task.completion = undefined;
+    task.completionSequence = undefined;
+    task.evidence.close();
+    if (this.directory?.targets === task.targets) {
+      this.directory.abort.abort();
+      this.directory = undefined;
+    }
     task.snapshot.state = reason === "verified" ? "finished" : "stopped";
     task.snapshot.verified ??= false;
     task.snapshot.reason = reason;
+    task.progress.doing("thinking");
     this.deps.backend.stop();
     this.emit(task);
+    this.recent.delete(task.snapshot.sessionId);
+    this.recent.set(task.snapshot.sessionId, structuredClone(task.snapshot));
+    if (this.recent.size > 20) {
+      const oldest = this.recent.keys().next().value;
+      if (oldest !== undefined) this.recent.delete(oldest);
+    }
+    for (const wake of [...this.resumeWaiters]) wake();
   }
   private emit(task: Task): void {
+    const excess = task.snapshot.steps.length - LIMIT.recentSteps;
+    if (excess > 0) task.snapshot.steps.splice(0, excess);
+    task.snapshot.totalSteps = task.completedSteps;
+    task.snapshot.progress = task.progress.snapshot();
     this.deps.changed(structuredClone(task.snapshot));
   }
 }

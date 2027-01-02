@@ -88,7 +88,6 @@ struct Sink {
 }
 fn emit(sink: &mut Sink, event: &str) {
     if event != "voiceReleased" {
-        crate::guide::clear(None, "stopped");
         sink.epoch.fetch_add(1, Ordering::SeqCst);
         sink.safety.cancel();
     }
@@ -113,9 +112,6 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             && let Some(sink) = sink.as_mut()
         {
             let down = w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN;
-            if down && k.dwExtraInfo != tag() {
-                crate::guide::user_input();
-            }
             if k.dwExtraInfo == tag() {
                 if down && !sink.safety.injected_allowed() {
                     return LRESULT(1);
@@ -140,19 +136,6 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let m = unsafe { &*(l.0 as *const MSLLHOOKSTRUCT) };
-        if m.dwExtraInfo != tag()
-            && matches!(
-                w.0 as u32,
-                WM_LBUTTONDOWN
-                    | WM_RBUTTONDOWN
-                    | WM_MBUTTONDOWN
-                    | WM_XBUTTONDOWN
-                    | WM_MOUSEWHEEL
-                    | WM_MOUSEHWHEEL
-            )
-        {
-            crate::guide::user_input();
-        }
         if let Some(lock) = SINK.get()
             && let Ok(mut guard) = lock.try_lock()
             && let Some(sink) = guard.as_mut()

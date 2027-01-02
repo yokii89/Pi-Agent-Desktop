@@ -91,8 +91,12 @@ function fixture() {
     voiceBinding: () => f.binding,
     voiceMatches: () => !!f.binding,
     validateVoice: vi.fn(async () => true),
-    snapshot: () => (f.binding ? { id: f.binding.taskId } : null),
-    invalidate: vi.fn(() => {
+    snapshot: () => ({ id: "task" }),
+    active: vi.fn(() => ({ id: "task", sessionId: "s" })),
+    pause: vi.fn(() => {
+      f.binding = undefined;
+    }),
+    stop: vi.fn(() => {
       f.binding = undefined;
     }),
   };
@@ -158,13 +162,14 @@ describe("desktop voice shortcut and monitor lifetime", () => {
     g.host.refresh();
     await flush();
     g.host.event({ v: 2, event: "takeover", epoch: 1, atMs: 1 });
-    expect(g.broker.invalidate).toHaveBeenCalledWith("user_takeover");
+    expect(g.broker.pause).toHaveBeenCalledWith("user_takeover");
     expect(g.retain).toHaveBeenCalledOnce();
     expect(g.release).not.toHaveBeenCalled();
     g.host.event({ v: 2, event: "voicePressed", gestureId: 1, epoch: 2, atMs: 2 });
     expect(g.retain).toHaveBeenCalledTimes(2);
     expect(g.release).toHaveBeenCalledOnce();
-    expect(f.interrupt).toHaveBeenCalledExactlyOnceWith("s");
+    expect(g.broker.pause).toHaveBeenCalledWith("voice_interrupted");
+    expect(f.interrupt).not.toHaveBeenCalled();
     await flush();
     const id = g.host.controller.snapshot().clip?.id;
     if (!id) throw new Error("Missing clip");
@@ -191,12 +196,25 @@ describe("desktop voice shortcut and monitor lifetime", () => {
     expect(f.begin).not.toHaveBeenCalled();
     expect(g.host.controller.snapshot().availability).toBe("waiting");
   });
+  it("a retained terminal snapshot cannot pause a replacement desktop task", async () => {
+    const g = fixture();
+    g.host.refresh();
+    await flush();
+    g.host.event({ v: 2, event: "takeover", epoch: 1, atMs: 1 });
+    g.broker.pause.mockClear();
+    g.broker.active.mockReturnValue({ id: "replacement", sessionId: "other" });
+    g.host.event({ v: 2, event: "voicePressed", gestureId: 1, epoch: 2, atMs: 2 });
+    await flush();
+    expect(g.broker.pause).not.toHaveBeenCalled();
+    expect(f.prompt).not.toHaveBeenCalled();
+  });
   it("cancels on global stop and persisted shortcut changes, disabling the previous native chord", async () => {
     const g = fixture();
     g.host.refresh();
     await flush();
     g.host.event({ v: 2, event: "voicePressed", gestureId: 1, epoch: 1, atMs: 1 });
     g.host.event({ v: 2, event: "stopped", epoch: 2, atMs: 2 });
+    expect(g.broker.stop).toHaveBeenCalledWith("s");
     expect(f.cancel).toHaveBeenCalled();
     f.settings.voice.shortcut = "Control+Shift+F9";
     f.changed?.();

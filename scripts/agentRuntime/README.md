@@ -2,6 +2,10 @@
 
 PiDesk 使用官方 Pi SDK。以下是本分支的实现和验收范围，不代表已发布的安装包。
 
+## Guide 移除后的开发态与归档回归（2027-01-02）
+
+Computer Use 的 Guide 工具、私有反馈命令和专用 SDK steer 路径已删除；普通输入来源验证、工具取消与 Runtime 退出行为保持。开发态 `pnpm check:agent-runtime` 及当前 Windows 解包归档均通过 SDK MCP／包管理／Worker、隔离 NewAPI 凭据目录、调度、Mobile v2、OAuth 续期、模型切换、压缩和重开，[开发态日志](../../temp/guide-cleanup-runtime.log)、[归档日志](../../temp/guide-cleanup-runtime-packaged.log)。全量 `pnpm test:view`、构建与开发态完整 Computer Use 通过；归档语音也通过。归档位于 `temp/guide-cleanup-win/win-unpacked`，未生成或安装 NSIS。归档完整 Computer Use 的 `focus_changed` 失败及独立桌面 SDK 轮次超时仍保留，独立 Runtime 成功不覆盖这些失败；证据及实体设备待验范围见 [桌面验证说明](../computerUse/README.md)。
+
 ## 运行边界
 
 - 唯一会话引擎是内置的 `@earendil-works/pi-coding-agent@1.10.0`。`src/main/agent/` 只读包版本并创建 Electron `utilityProcess`；只有 `src/runtime/` 运行 SDK 和扩展。`tsc` 使用 NodeNext 保留原生 ESM `import()`。HTML 导出和 MCP 连接器依赖包内模块，集中在 `src/runtime/sdkInternals.ts`，随 SDK 版本一起验收。
@@ -12,7 +16,7 @@ PiDesk 使用官方 Pi SDK。以下是本分支的实现和验收范围，不代
 
 ## 内置能力分级验证
 
-`src/shared/nativeFeatures.ts` 是内置能力分级的共享目录。Telegram、技能管理、NewAPI 配置与模型目录由主进程服务管理；会话任务服务由 `openRuntime` 持有，托管于会话隔离进程并跨扩展重载复用；SDK 工具与控制适配器仍留在 `src/runtime/native/`。计划文件与模式控制使用同一开关，任务服务不等同于额外的 OS 进程。
+`src/shared/nativeFeatures.ts` 是内置能力分级的共享目录。Telegram、NewAPI 配置与模型目录由主进程服务管理；会话任务服务由 `openRuntime` 持有，托管于会话隔离进程并跨扩展重载复用；SDK 工具与控制适配器仍留在 `src/runtime/native/`。计划文件与模式控制使用同一开关，任务服务不等同于额外的 OS 进程。技能由 Pi 原生机制加载，应用不再提供内置技能管理或分发预置技能包。
 
 ```powershell
 pnpm exec vitest run --config src/main/vitest.config.ts extension/newapi/service.test.ts session/piAuth.test.ts session/nativeRuntimeLifecycle.test.ts session/nativeTaskServices.test.ts session/nativeBackgroundServices.test.ts session/nativeAgentExecution.test.ts session/nativeAgentTools.test.ts
@@ -21,7 +25,7 @@ pnpm exec tsc -p tsconfig.main.json
 node scripts/agentRuntime/check.ts --native
 ```
 
-纯逻辑测试覆盖 NewAPI 同端点/凭据并发发现合并、缓存写入与清理顺序、隔离凭据、服务复用及异常关闭、并发计划文件不覆盖、重载期间 Bash 输出与通知保留、子代理结果只投递到当前绑定以及退出取消。`--native` 使用内置能力与本机回环模型，不加载外部扩展、不访问付费模型；其中真实执行 NewAPI 登录、结构化提问、计划门禁、子代理、并行工作流、技能安装/重载，检查图片生成工具与命令已移除，并检查运行中的 Bash 作业与子代理结果在重载后仍可使用。随后验证 Windows 进程归属、停止与重启后的孤儿作业恢复。需已安装 Git Bash，非默认位置使用 `PIDESK_TEST_BASH`。
+纯逻辑测试覆盖 NewAPI 同端点/凭据并发发现合并、缓存写入与清理顺序、隔离凭据、服务复用及异常关闭、并发计划文件不覆盖、重载期间 Bash 输出与通知保留、子代理结果只投递到当前绑定以及退出取消；旧版技能管理开关会被忽略且不影响其他内置偏好。`--native` 使用内置能力与本机回环模型，不加载外部扩展、不访问付费模型；其中真实执行 NewAPI 登录、结构化提问、计划门禁、子代理、并行工作流与扩展重载，确认用户技能仍由 Pi 加载，已移除的技能管理命令和预置技能不会出现，检查图片生成工具与命令已移除，并检查运行中的 Bash 作业与子代理结果在重载后仍可使用。随后验证 Windows 进程归属、停止与重启后的孤儿作业恢复。需已安装 Git Bash，非默认位置使用 `PIDESK_TEST_BASH`。
 
 NewAPI 缓存失效统一通过应用服务排队，纯逻辑测试验证清理后迟到的目录成功/失败响应不会覆盖新缓存。Runtime 生命周期用例另验证模型短连和设置 Worker 不创建任务作用域，用户会话按父会话中断、任务排空、SDK 释放的顺序幂等退出，任一步骤失败后仍完成后续清理，并保留同时发生的所有清理错误。会话构造失败时排空任务、结算已建立服务的凭据写入并刷新设置；扩展初次绑定失败时释放整个 Runtime，清理失败不覆盖原始启动错误。模型短连同样幂等结算凭据写入并刷新设置。
 

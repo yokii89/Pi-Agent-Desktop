@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { type ChildProcessByStdio, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserWindow } from "electron";
-import type { ComputerTaskSnapshot } from "../../src/shared/computer/tasks";
+import type { ComputerNativeAction, ComputerObservation } from "../../src/shared/computer/protocol";
 import type { PiAgentEvent } from "../../src/shared/ipc";
 
 /** Real SDK + production host and helper, using only the dedicated native fixture. */
@@ -24,6 +23,11 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
   const fixture = spawn(fixtureExe, [], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   fixture.stderr.resume();
   let fixtureOutput = "";
+  let secondFixture: ReturnType<typeof spawn> | undefined;
+  let secondOutput = "";
+  let crossTargets: string[] = [];
+  let crossReviews = 0;
+  let crossActions = 0;
   fixture.stdout.setEncoding("utf8");
   const ready = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Computer SDK fixture timed out")), 5000);
@@ -42,7 +46,6 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
   let round = 0;
   let request = 0;
   let imageSent = false;
-  let demonstration = false;
   let observationId = "";
   let fixtureElement = "";
   let modelError: unknown;
@@ -50,11 +53,6 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
   let backgroundVerified = false;
   let backgroundRead = false;
   let completionReviews = 0;
-  let guideFollowed = false;
-  let automaticShares = 0;
-  let automaticGuides = 0;
-  let voiceFeedbacks = 0;
-  let voiceAcceptedAt = 0;
   const server = createServer(async (req, res) => {
     try {
       assert.equal(req.url, "/v1/chat/completions");
@@ -72,7 +70,7 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
             m.content.startsWith("Independently verify completion of a local desktop task"),
         )
       ) {
-        assert.ok(round === 3 || round === 4);
+        assert.ok(round === 3 || round === 4 || round === 14);
         assert.equal(body.tools?.length ?? 0, 0, "completion review has no executable tools");
         const users = body.messages.filter((m) => m.role === "user");
         assert.equal(users.length, 1, "review uses only isolated task evidence");
@@ -82,15 +80,27 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
         const goal = data.find((d) => d.originalGoal);
         assert.equal(
           goal?.originalGoal,
-          round === 3
-            ? "Enter bilingual fixture text and verify the result"
-            : "Enter background bilingual fixture text and verify the result",
+          round === 14
+            ? "Update both dedicated applications and verify each result"
+            : round === 3
+              ? "Enter bilingual fixture text and verify the result"
+              : "Enter background bilingual fixture text and verify the result",
         );
         assert.equal(goal.criteria[0].kind, round === 3 ? "visual" : "semantic");
         assert.equal(content.filter((c) => c.type === "image_url").length, round === 3 ? 2 : 0);
         const before = data.find((d) => d.stage === "baseline");
         const after = data.find((d) => d.stage === "fresh");
-        const expected = round === 3 ? "SDK 前台 English" : "SDK 后台 English";
+        const expected =
+          round === 14
+            ? after.controls.find((c: { automationId: string }) => c.automationId === "1")?.value
+            : round === 3
+              ? "SDK 前台 English"
+              : "SDK 后台 English";
+        if (round === 14) {
+          assert.ok(["Cross app A", "Cross app B"].includes(expected));
+          assert.ok(["stage", "task"].includes(goal.scope));
+          if (goal.scope === "task") assert.equal(goal.stages.length, 2);
+        }
         assert.notEqual(
           before.controls.find((c: { automationId: string }) => c.automationId === "1")?.value,
           expected,
@@ -100,7 +110,8 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
           expected,
         );
         assert.ok(data.every((d) => !JSON.stringify(d).includes("hwnd")));
-        completionReviews++;
+        if (round === 14) crossReviews++;
+        else completionReviews++;
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         for (const [delta, finish_reason] of [
           [
@@ -128,13 +139,34 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
         return;
       }
       const registered = (body.tools ?? []).map((tool) => tool.function.name);
-      assert.ok(registered.includes("computer_observe"));
-      assert.ok(registered.includes("computer_demo_step"));
-      assert.equal(registered.includes("computer_act"), [3, 4, 8, 13].includes(round));
-      assert.ok(registered.includes("computer_request_guide"));
+      assert.ok(
+        registered.includes("computer_observe"),
+        `Expected desktop tools in round ${round}, request ${request + 1}; registered: ${registered.join(", ")}`,
+      );
+      assert.equal(registered.includes("computer_act"), [3, 4, 14].includes(round));
+      assert.ok(registered.includes("computer_windows"));
+      assert.ok(registered.includes("computer_select_window"));
       assert.ok(registered.includes("computer_finish"));
-      assert.ok(registered.includes("computer_locate"));
+      assert.deepEqual(
+        registered.filter((name) => name.startsWith("computer_")).sort(),
+        [
+          "computer_windows",
+          "computer_select_window",
+          "computer_observe",
+          "computer_locate",
+          "computer_finish",
+          ...([3, 4, 14].includes(round) ? ["computer_act"] : []),
+        ].sort(),
+      );
       request++;
+      const lastTool = body.messages.filter((message) => message.role === "tool").at(-1);
+      if (
+        typeof lastTool?.content === "string" &&
+        /^Application service [a-z ]+$/.test(lastTool.content)
+      )
+        throw new Error(
+          `SDK desktop tool failed in round ${round}, request ${request}: ${lastTool.content}`,
+        );
       const emit = (delta: object, finish_reason: string | null = null) =>
         res.write(
           `data: ${JSON.stringify({ id: `computer-${round}-${request}`, object: "chat.completion.chunk", model: "fixture-vision", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
@@ -154,71 +186,73 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
         });
         emit({}, "tool_calls");
       };
-      if (round >= 7 && request === 1) {
-        call("computer_request_guide", {
-          applicationHint: "pidesk-computer-fixture.exe",
-          titleHint: "PiDesk Computer Fixture",
-          purpose: "Teach me to press the fixture button in two steps",
-        });
-      } else if (round === 12 || round === 13) {
+      if (round === 14) {
         const tool = body.messages.filter((m) => m.role === "tool").at(-1);
-        assert.ok(tool && typeof tool.content === "string");
-        const value = JSON.parse(tool.content);
-        if (request === 2) {
-          assert.equal(value.status, "shared");
-          assert.equal(value.permission, "read");
-          assert.equal(value.technique, "foreground");
-          automaticShares++;
-          call("computer_observe", {});
-        } else if (request === 4 || request === 6) {
-          assert.equal(value.kind, "demo");
-          assert.equal(value.injected, false);
-          assert.equal(value.guide.reason, "cleared");
-          assert.equal(value.observation, undefined);
-          assert.ok(
-            Date.now() - voiceAcceptedAt < 5000,
-            "voice feedback must not wait for the 60s Guide timeout",
+        const value = request === 1 ? undefined : JSON.parse(String(tool?.content));
+        const observation = value?.observation ?? value;
+        const field = observation?.elements?.find(
+          (e: { automationId: string }) => e.automationId === "1",
+        );
+        if (request === 1) call("computer_windows", { query: "PiDesk Computer Fixture" });
+        else if (request === 2) {
+          assert.equal(value.kind, "windows");
+          assert.equal(value.windows.length, 2);
+          assert.ok(!/hwnd|created|"pid"/.test(String(tool?.content)));
+          crossTargets = value.windows.map((window: { id: string }) => window.id);
+          call("computer_select_window", { windowId: crossTargets[0] });
+        } else if (request === 3 || request === 7) {
+          assert.ok(field);
+          assert.equal(observation.source, "uia");
+          call("computer_act", {
+            observationId: observation.observationId,
+            description: "Update a dedicated application",
+            action: {
+              kind: "type",
+              elementId: field.id,
+              mode: "replace",
+              text: request === 3 ? "Cross app A" : "Cross app B",
+            },
+          });
+        } else if (request === 4 || request === 8) {
+          assert.equal(value.receipt.status, "executed");
+          const button = observation.elements.find(
+            (e: { automationId: string }) => e.automationId === "3",
           );
-          const feedback = `Continuous voice feedback ${round}/${request === 4 ? 1 : 2}`;
-          assert.ok(
-            body.messages.some(
-              (m) => m.role === "user" && JSON.stringify(m.content).includes(feedback),
-            ),
-            "SDK steering must reach the same conversation",
-          );
-          voiceFeedbacks++;
-          call("computer_observe", {});
+          assert.ok(button);
+          call("computer_act", {
+            observationId: observation.observationId,
+            description: "Record independent application readback",
+            action: { kind: "click", elementId: button.id },
+          });
+        } else if (request === 5 || request === 9) {
+          const expected = request === 5 ? "Cross app A" : "Cross app B";
+          assert.equal(field.value, expected);
+          call("computer_finish", {
+            windowId: request === 5 ? crossTargets[0] : crossTargets[1],
+            observationId: observation.observationId,
+            summary: request === 5 ? "First application complete" : "Both applications complete",
+            ...(request === 5 ? { checkpoint: true } : {}),
+            checks: [{ elementId: field.id, property: "value", equals: expected }],
+            criteria: [{ kind: "semantic", condition: `The Name field displays ${expected}` }],
+          });
+        } else if (request === 6) {
+          assert.equal(value.status, "checkpoint");
+          call("computer_select_window", { windowId: crossTargets[1] });
         } else {
-          assert.equal(value.permission, "read");
-          assert.equal(value.technique, "foreground");
-          assert.ok(value.observationId);
-          assert.notEqual(value.observationId, observationId);
-          observationId = value.observationId;
-          if (request === 7) {
-            emit({ content: "Voice feedback continued the same read-only Guide twice." });
-            emit({}, "stop");
-          } else {
-            call("computer_demo_step", {
-              observationId,
-              description: "Tell me when you need help",
-              annotations: [{ kind: "box", x: 10, y: 10, width: 100, height: 60, label: "Guide" }],
-            });
-          }
+          assert.equal(request, 10);
+          assert.equal(value.status, "verified");
+          emit({ content: "Both applications independently verified." });
+          emit({}, "stop");
         }
+      } else if (round >= 9 && request === 1) {
+        call("computer_windows", { query: "PiDesk Computer Fixture" });
       } else if (round >= 9) {
         const tool = body.messages.filter((m) => m.role === "tool").at(-1);
         assert.ok(tool && typeof tool.content === "string");
         if (round === 9) {
-          const value = JSON.parse(tool.content);
-          assert.equal(value.kind, "guideRequest");
-          assert.equal(value.status, request === 2 ? "cancelled" : "unavailable");
-          if (request === 2)
-            call("computer_request_guide", {
-              applicationHint: "pidesk-computer-fixture.exe",
-              purpose: "A repeated request after cancellation must not show another card",
-            });
+          assert.equal(tool.content, request === 2 ? "COMPUTER_CONSENT" : "COMPUTER_AUTHORITY");
+          if (request === 2) call("computer_windows", { query: "PiDesk Computer Fixture" });
           else {
-            assert.equal(value.reason, "already_requested");
             emit({ content: "Continue with text help after cancellation." });
             emit({}, "stop");
           }
@@ -227,60 +261,8 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
           emit({ content: "Only an original local input can request sharing." });
           emit({}, "stop");
         }
-      } else if ((round === 7 || round === 8) && request === 2) {
-        const tool = body.messages.filter((m) => m.role === "tool").at(-1);
-        assert.ok(tool && typeof tool.content === "string");
-        const value = JSON.parse(tool.content);
-        assert.equal(value.kind, "guideRequest");
-        assert.equal(value.status, "shared");
-        assert.equal(value.permission, "read");
-        assert.equal(value.technique, "foreground");
-        assert.equal(value.title, "PiDesk Computer Fixture");
-        assert.equal(value.reused, false);
-        assert.ok(!/choiceId|requestId|hwnd|created/.test(tool.content));
-        automaticShares++;
-        call("computer_observe", {});
       } else if (request === 1) {
         call("computer_observe", {});
-      } else if (round === 6 || round === 7 || round === 8) {
-        const step = request - (round === 6 ? 0 : 1);
-        const tool = body.messages.filter((m) => m.role === "tool").at(-1);
-        assert.ok(tool && typeof tool.content === "string");
-        const value = JSON.parse(tool.content);
-        const observation = value.observation ?? value;
-        assert.equal(value.permission, "read");
-        assert.equal(value.technique, "foreground");
-        assert.ok(text.includes("data:image/jpeg;base64,"));
-        observationId = observation.observationId;
-        if (step >= 3) {
-          assert.equal(value.kind, "demo");
-          assert.equal(value.injected, false);
-          assert.equal(value.guide.state, "changed");
-          assert.ok(["input", "content"].includes(value.guide.reason));
-          assert.ok(observation.observationId);
-        }
-        if (step <= 3) {
-          const button = observation.elements.find(
-            (e: { automationId: string }) => e.automationId === "3",
-          );
-          assert.ok(button);
-          call("computer_demo_step", {
-            observationId: observation.observationId,
-            description: "请自己点击 Press me，标注不会挡住点击",
-            annotations: [{ kind: "box", elementId: button.id, label: "点击 Press me" }],
-            // A live provider also supplied these legacy hints alongside annotations.
-            elementId: button.id,
-            x: 1,
-            y: 1,
-          });
-        } else {
-          guideFollowed = true;
-          if (round !== 6) automaticGuides++;
-          emit({
-            content: "Guide showed two steps and independently observed after the user acted.",
-          });
-          emit({}, "stop");
-        }
       } else if (round === 5) {
         const tool = body.messages.filter((m) => m.role === "tool").at(-1);
         assert.ok(tool && typeof tool.content === "string");
@@ -294,144 +276,93 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
             observationId: value.observationId,
             selector: { automationId: "1", role: 50004 },
           });
-        } else if (request === 3) {
-          assert.equal(value.status, "matched");
-          call("computer_demo_step", {
-            observationId: value.observationId,
-            elementId: value.element.id,
-            description: "Suggest a field change without input",
-          });
         } else {
-          assert.equal(value.injected, false);
+          assert.equal(request, 3);
+          assert.equal(value.status, "matched");
           backgroundRead = true;
           emit({ content: "Read-only background suggestion" });
           emit({}, "stop");
         }
-      } else if (round === 4) {
-        const tool = body.messages.filter((m) => m.role === "tool").at(-1);
-        assert.ok(
-          tool && typeof tool.content === "string" && tool.content.trimStart().startsWith("{"),
-          `Background tool JSON at step ${request}`,
-        );
-        const value = JSON.parse(tool.content);
-        const o = value.observation ?? value;
-        if (request === 2) {
-          assert.equal(o.source, "uia");
-          assert.equal(value.technique, "background");
-          assert.equal(value.permission, "write");
-          call("computer_locate", {
-            observationId: o.observationId,
-            selector: { automationId: "1", role: 50004 },
-          });
-        } else if (request === 3 || request === 5) {
-          assert.equal(value.kind, "location");
-          assert.equal(value.status, "matched");
-          call("computer_act", {
-            observationId: value.observationId,
-            description:
-              request === 3 ? "Replace the background field" : "Invoke the background button once",
-            action:
-              request === 3
-                ? {
-                    kind: "type",
-                    elementId: value.element.id,
-                    mode: "replace",
-                    text: "SDK 后台 English",
-                  }
-                : { kind: "click", elementId: value.element.id },
-          });
-        } else if (request === 4 || request === 6) {
-          assert.equal(value.receipt.status, "executed");
-          assert.equal(value.receipt.method, "uia");
-          assert.equal(o.source, "uia");
-          assert.equal(
-            win.isFocused(),
-            true,
-            "background SDK actions must preserve the other foreground window",
-          );
-          if (request === 4)
-            call("computer_locate", {
-              observationId: o.observationId,
-              selector: { automationId: "3" },
-            });
-          else {
-            const input = o.elements.find((e: { automationId: string }) => e.automationId === "1");
-            assert.equal(input?.value, "SDK 后台 English");
-            call("computer_finish", {
-              observationId: o.observationId,
-              summary: "Background text survived independent readback",
-              criteria: [
-                {
-                  kind: "semantic",
-                  condition: "The Name field contains the requested bilingual text",
-                },
-              ],
-            });
-          }
-        } else {
-          assert.equal(value.status, "verified");
-          assert.equal(value.verification.method, "model");
-          backgroundVerified = true;
-          emit({ content: "Verified background controls" });
-          emit({}, "stop");
-        }
-      } else if (round === 3) {
+      } else if (round === 3 || round === 4) {
         const tool = body.messages.filter((m) => m.role === "tool").at(-1);
         assert.ok(tool && typeof tool.content === "string");
         assert.ok(
           tool.content.trimStart().startsWith("{"),
-          "SDK desktop tool failed before JSON result at step " +
-            request +
-            ": " +
-            (/^(COMPUTER_[A-Z_]+|Application service timeout)$/.test(tool.content)
-              ? tool.content
-              : "non-JSON tool error"),
+          `Expected tool JSON in round ${round}, request ${request}; error: ${/^(COMPUTER_[A-Z_]+|Application service [a-z ]+)$/.test(tool.content) ? tool.content : "non-JSON result"}`,
         );
-        const value = JSON.parse(tool.content as string);
+        const value = JSON.parse(tool.content);
         const o = value.observation ?? value;
-        if (request === 2) {
-          const input = o.elements.find((e: { automationId: string }) => e.automationId === "1");
+        const background = round === 4;
+        const expected = background ? "SDK 后台 English" : "SDK 前台 English";
+        const firstType = background ? 3 : 2;
+        const clickAt = background ? 11 : 9;
+        if (value.kind === "action") {
+          assert.equal(
+            value.receipt.status,
+            "executed",
+            `SDK round ${round}, request ${request}: ${value.receipt.reason ?? value.receipt.status}`,
+          );
+          assert.ok(o.captureStartedAtMs > value.receipt.finishedAtMs);
+          if (background) {
+            assert.equal(o.source, "uia");
+            assert.equal(o.image, undefined);
+            assert.equal(win.isFocused(), true, "background preserves the other foreground window");
+          }
+        }
+        if (background && (request === 2 || request === 10)) {
+          call("computer_locate", {
+            observationId: o.observationId,
+            selector: {
+              automationId: request === 2 ? "1" : "3",
+              role: request === 2 ? 50004 : 50000,
+            },
+          });
+        } else if (request >= firstType && request < firstType + 7) {
+          const n = request - firstType + 1;
+          const input =
+            value.element ??
+            o.elements.find((e: { automationId: string }) => e.automationId === "1");
           assert.ok(input);
           call("computer_act", {
             observationId: o.observationId,
-            description: "Replace fixture name with bilingual text",
+            description: `Automatic bilingual step ${n}`,
             action: {
               kind: "type",
               elementId: input.id,
               mode: "replace",
-              text: "SDK 前台 English",
+              text: n === 7 ? expected : `${expected} ${n}`,
             },
           });
-        } else if (request === 3) {
-          assert.equal(value.receipt.status, "executed");
-          assert.ok(o.captureStartedAtMs > value.receipt.finishedAtMs);
-          const button = o.elements.find((e: { automationId: string }) => e.automationId === "3");
+        } else if (request === clickAt) {
+          const button =
+            value.element ??
+            o.elements.find((e: { automationId: string }) => e.automationId === "3");
           assert.ok(button);
           call("computer_act", {
             observationId: o.observationId,
-            description: "Press fixture button once",
+            description: "Invoke the fixture once as the eighth automatic action",
             action: { kind: "click", elementId: button.id },
           });
-        } else if (request === 4) {
-          assert.equal(value.receipt.status, "executed");
+        } else if (request === clickAt + 1) {
           const input = o.elements.find((e: { automationId: string }) => e.automationId === "1");
-          assert.equal(input?.value, "SDK 前台 English");
+          assert.equal(input?.value, expected);
           call("computer_finish", {
             observationId: o.observationId,
-            summary: "Bilingual input is visible in the fixture",
-            checks: [{ elementId: input.id, property: "value", equals: "SDK 前台 English" }],
+            summary: "Eight automatic actions completed with bilingual readback",
+            checks: [{ elementId: input.id, property: "value", equals: expected }],
             criteria: [
               {
-                kind: "visual",
-                condition: "The Name field visibly displays the requested bilingual text",
+                kind: background ? "semantic" : "visual",
+                condition: "The Name field displays the requested bilingual text",
               },
             ],
           });
         } else {
           assert.equal(value.status, "verified");
           assert.equal(value.verification.method, "model");
-          executionVerified = true;
-          emit({ content: "Verified bilingual fixture result" });
+          if (background) backgroundVerified = true;
+          else executionVerified = true;
+          emit({ content: "Verified eight automatic actions" });
           emit({}, "stop");
         }
       } else if (round === 0 && request === 2) {
@@ -458,30 +389,33 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
         }
         assert.ok(observationId && fixtureElement);
         assert.ok(!text.includes("fixture-secret"));
-        call("computer_demo_step", {
+        call("computer_locate", {
           observationId,
-          elementId: fixtureElement,
-          description: "Propose pressing the fixture button",
+          selector: { automationId: "3", role: 50000 },
         });
       } else {
         if (round === 0) {
           const tool = body.messages.filter((message) => message.role === "tool").at(-1);
-          demonstration =
-            typeof tool?.content === "string" && JSON.parse(tool.content).injected === false;
-          assert.ok(demonstration, "demo tool must return injected:false");
+          assert.ok(typeof tool?.content === "string");
+          const location = JSON.parse(tool.content);
+          assert.equal(location.status, "matched");
+          assert.equal(location.element.id, fixtureElement);
         } else {
           // A fresh task cannot be activated by remote or origin-less prompts.
           const tool = body.messages.filter((message) => message.role === "tool").at(-1);
           assert.ok(JSON.stringify(tool).includes("COMPUTER_AUTHORITY"));
         }
         emit({
-          content: round === 0 ? "Demonstrated, no input performed" : "Desktop access denied",
+          content:
+            round === 0
+              ? "Observed and located the button; press it yourself"
+              : "Desktop access denied",
         });
         emit({}, "stop");
       }
       res.end("data: [DONE]\n\n");
     } catch (error) {
-      modelError = error;
+      modelError ??= error;
       if (!res.headersSent) res.writeHead(500);
       res.end();
     }
@@ -509,6 +443,81 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
   const settings: typeof import("../../src/main/settings/settings") = require(
     main("settings/settings.js"),
   );
+  const helpers: typeof import("../../src/main/computer/helperClient") = require(
+    main("computer/helperClient.js"),
+  );
+  const startHelper = helpers.startComputerHelper;
+  const dispatched = new Map<number, number>();
+  helpers.startComputerHelper = (...args) => {
+    const client = startHelper(...args);
+    const request = client.request.bind(client);
+    let observed: ComputerObservation | undefined;
+    client.request = async (method, params, signal) => {
+      if (method === "act") {
+        try {
+          const action = params as ComputerNativeAction;
+          assert.ok(
+            round === 3 || round === 4 || round === 14,
+            "only fixture execution rounds may dispatch",
+          );
+          assert.ok(observed);
+          assert.deepEqual(action.target, observed.target);
+          assert.equal(action.observationId, observed.observationId);
+          const n = (dispatched.get(round) ?? 0) + 1;
+          const a = action.action;
+          const control =
+            "elementId" in a ? observed.elements.find((e) => e.id === a.elementId) : undefined;
+          if (round === 14) {
+            const pids = [fixtureOutput, secondOutput].map((text) =>
+              Number(/ready pid=([0-9]+)/.exec(text)?.[1]),
+            );
+            assert.ok(pids.includes(action.target.pid));
+            assert.equal(action.mode, "background");
+            assert.ok(n <= 4);
+            assert.equal(control?.automationId, n % 2 ? "1" : "3");
+            if (n % 2) {
+              assert.equal(a.kind, "type");
+              if (a.kind !== "type") throw new Error("Invalid cross-application fixture action");
+              assert.equal(a.text, n === 1 ? "Cross app A" : "Cross app B");
+              assert.equal(a.mode, "replace");
+            } else assert.equal(a.kind, "click");
+            crossActions++;
+          } else if (n <= 7) {
+            assert.equal(control?.automationId, "1");
+            const expected = round === 3 ? "SDK 前台 English" : "SDK 后台 English";
+            assert.equal(a.kind, "type");
+            if (a.kind !== "type") throw new Error("Invalid fixture action");
+            assert.equal(a.mode, "replace");
+            assert.equal(a.text, n === 7 ? expected : `${expected} ${n}`);
+          } else {
+            assert.equal(n, 8);
+            assert.equal(control?.automationId, "3");
+            assert.equal(a.kind, "click");
+          }
+          dispatched.set(round, n);
+        } catch (error) {
+          modelError ??= error;
+          throw error;
+        }
+      }
+      const result = await request(method, params, signal);
+      if (method === "desktopWindows" && round === 14) {
+        const page =
+          result as import("../../src/shared/computer/protocol").ComputerNativeWindowPage;
+        const pids = [fixtureOutput, secondOutput].map((text) =>
+          Number(/ready pid=([0-9]+)/.exec(text)?.[1]),
+        );
+        return {
+          ...page,
+          windows: page.windows.filter((window) => pids.includes(window.target.pid)),
+        };
+      }
+      if (method === "observe" || method === "observeControls")
+        observed = result as ComputerObservation;
+      return result;
+    };
+    return client;
+  };
   const host: typeof import("../../src/main/computer/computerHost") = require(
     main("computer/computerHost.js"),
   );
@@ -534,6 +543,8 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
         defaultModel: "fixture-vision",
         defaultProjectTrust: "never",
         retry: { enabled: false },
+        // This deterministic endpoint handles desktop turns and completion review only.
+        compaction: { enabled: false },
       }),
     );
     await writeFile(
@@ -576,9 +587,28 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
     };
     assert.equal(state.computerAvailable, true);
     coordinator.markRuntimeReady(sessionId);
-    const broker = host.getComputerHost().broker;
+    const desktop = host.getComputerHost();
+    const broker = desktop.broker;
+    assert.equal(
+      desktop.consent.snapshot().accepted,
+      false,
+      "old enabled flag is not device consent",
+    );
+    const firstConsent = desktop.consent.request();
+    assert.ok(firstConsent.requestId);
+    desktop.consent.decide({ requestId: firstConsent.requestId, accept: true });
+    assert.equal(desktop.consent.allowed, true);
+    const runComputer = broker.run.bind(broker);
+    broker.run = async (...args) => {
+      try {
+        return await runComputer(...args);
+      } catch (error) {
+        if (args[2].action === "act") modelError ??= error;
+        throw error;
+      }
+    };
     const observeOnly = process.env.PIDESK_COMPUTER_OBSERVE_ONLY === "1";
-    const guideRequestsOnly = process.env.PIDESK_COMPUTER_GUIDE_REQUEST_ONLY === "1";
+    const crossAppOnly = process.env.PIDESK_COMPUTER_CROSS_APP_ONLY === "1";
     const views: typeof import("../../src/main/view/viewHost") = require(main("view/viewHost"));
     const catalog: typeof import("../../src/main/extension/contributionCatalog") = require(
       main("extension/contributionCatalog"),
@@ -587,12 +617,12 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       .getCatalogSnapshot(cwd)
       .entries.filter((entry) => entry.placement === "access-mode")
       .map((entry) => entry.key);
-    for (round of guideRequestsOnly
-      ? [7, 8, 9, 10, 11, 12, 13]
+    for (round of crossAppOnly
+      ? [14]
       : observeOnly
         ? [0, 1, 2, 5]
-        : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
-      const writable = [3, 4, 8, 13].includes(round);
+        : [0, 1, 2, 3, 4, 5, 9, 10, 11, 14]) {
+      const writable = [3, 4, 14].includes(round);
       await api.promptSession(sessionId, writable ? "/plan off" : "/plan on", { source: "local" });
       const modeDeadline = Date.now() + 10000;
       while (!views.areSessionAccessModesConfirmed(sessionId, modeKeys)) {
@@ -608,6 +638,12 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       assert.equal(win.isVisible(), true, "verification main window must be visible");
       assert.equal(win.isMinimized(), false);
       assert.equal(coordinator.getWatchedSession(), sessionId);
+      // Give newly spawned fixture helpers the verification shell's foreground ownership.
+      // Keep the message loop free while Windows confirms the actual focused window.
+      win.focus();
+      const focusDeadline = Date.now() + 1000;
+      while (!win.isFocused() && Date.now() < focusDeadline) await delay(15);
+      assert.equal(win.isFocused(), true, "the SDK verification shell must own foreground");
       if (round < 7) {
         const choice = (await broker.choices(sessionId)).choices.find(
           (value) => value.title === "PiDesk Computer Fixture",
@@ -621,6 +657,28 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
         );
       }
       if (round === 4 || round === 5) win.focus();
+      if (round === 9) {
+        broker.invalidate("consent_reset");
+        desktop.consent.reset();
+      }
+      if (round === 14) {
+        secondFixture = spawn(fixtureExe, [], {
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        secondFixture.stderr?.resume();
+        secondFixture.stdout?.setEncoding("utf8");
+        secondFixture.stdout?.on("data", (chunk: string) => {
+          secondOutput += chunk;
+        });
+        const deadline = Date.now() + 5000;
+        while (!secondOutput.includes("ready pid=")) {
+          assert.ok(Date.now() < deadline, "second SDK fixture must start");
+          await delay(15);
+        }
+        broker.setTechnique("background");
+        win.focus();
+      }
       const options =
         round === 10
           ? { source: "remote" as const }
@@ -634,154 +692,49 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       assert.equal(
         await api.promptSession(
           sessionId,
-          round >= 7
-            ? "Teach me to use the already open PiDesk Computer Fixture in two steps"
+          round === 14
+            ? "Update both dedicated applications and verify each result"
             : round === 3
               ? "Enter bilingual fixture text and verify the result"
               : round === 4
                 ? "Enter background bilingual fixture text and verify the result"
-                : "Observe and demonstrate only",
+                : "Observe and locate only, then explain in text",
           options,
         ),
         "started",
       );
-      const until = Date.now() + 20000;
-      const followedGuides = new Set<string>();
+      const until = Date.now() + 40000;
       let decidedRequest: string | undefined;
       while (!stream.some((event) => event.type === "agent_settled")) {
         if (modelError) throw modelError;
         assert.ok(Date.now() < until, "SDK desktop round must settle");
-        const confirmation = broker.snapshot(sessionId)?.confirmation;
-        const guide: ComputerTaskSnapshot["guide"] = broker.snapshot(sessionId)?.guide;
-        const sharing = broker.guideRequests.snapshot(sessionId);
-        if (
-          round >= 7 &&
-          (round <= 9 || round === 12 || round === 13) &&
-          sharing?.state === "choosing" &&
-          decidedRequest !== sharing.requestId
-        ) {
-          decidedRequest = sharing.requestId;
-          assert.equal(broker.snapshot(sessionId), null, "no task exists before local consent");
-          assert.equal(sharing.modelLabel, "Local Vision Fixture");
-          assert.equal(sharing.choices.length, 1);
-          assert.equal(sharing.choices[0].title, "PiDesk Computer Fixture");
-          await assert.rejects(broker.choices(sessionId), /COMPUTER_BUSY/);
-          await broker.guideRequests.decide(
-            round === 9
-              ? { sessionId, requestId: sharing.requestId, action: "cancel" }
-              : {
-                  sessionId,
-                  requestId: sharing.requestId,
-                  action: "approve",
-                  choiceId: sharing.choices[0].choiceId,
-                },
-          );
-          if (round !== 9)
-            assert.equal(
-              broker.snapshot(sessionId)?.permission,
-              "read",
-              "full access is only the upper bound",
-            );
-        }
-        if (
-          (round === 12 || round === 13) &&
-          guide?.state === "waiting" &&
-          !followedGuides.has(guide.id)
-        ) {
-          followedGuides.add(guide.id);
-          const token = api.getSessionProcessToken(sessionId);
-          assert.ok(token);
-          const liveGuide = broker.guideVoiceState(sessionId, token);
-          assert.ok(liveGuide);
-          assert.equal(liveGuide.guideId, guide.id);
-          await assert.rejects(
-            api.guideFeedbackSession(sessionId, {}, liveGuide.inputId, liveGuide.callId, "forged"),
-            /VOICE_GUIDE_CHANGED/,
-          );
-          broker.releaseGuideVoice(sessionId, token, "stale-guide");
-          assert.equal(broker.guideVoiceState(sessionId, token)?.guideId, guide.id);
-          voiceAcceptedAt = Date.now();
-          await api.guideFeedbackSession(
-            sessionId,
-            token,
-            liveGuide.inputId,
-            liveGuide.callId,
-            `Continuous voice feedback ${round}/${followedGuides.size}`,
-          );
-          broker.releaseGuideVoice(sessionId, token, guide.id);
-        }
-        if (
-          [6, 7, 8].includes(round) &&
-          guide?.state === "waiting" &&
-          !followedGuides.has(guide.id)
-        ) {
-          followedGuides.add(guide.id);
-          // The disposable shell owns foreground activation authority. Keep its message
-          // loop free while the child probe switches to the exact fixture window.
-          win.focus();
-          await delay(50);
-          assert.equal(
-            win.isFocused(),
-            true,
-            "the disposable verification shell must own foreground before its user probe",
-          );
-          const identity = /ready pid=([0-9]+) hwnd=(-?[0-9]+)/.exec(fixtureOutput);
-          assert.ok(identity);
-          const probe: ChildProcessByStdio<null, Readable, Readable> = spawn(
-            fixtureExe,
-            ["--guide-click-probe", identity[2], identity[1]],
-            {
-              windowsHide: true,
-              stdio: ["ignore", "pipe", "pipe"],
-              timeout: 5000,
-            },
-          );
-          let probeOutput = "";
-          probe.stdout.setEncoding("utf8");
-          probe.stderr.setEncoding("utf8");
-          probe.stdout.on("data", (chunk: string) => {
-            probeOutput += chunk;
-          });
-          probe.stderr.on("data", (chunk: string) => {
-            probeOutput += chunk;
-          });
-          const probeCode = await new Promise<number | null>((resolve, reject) => {
-            probe.once("error", reject);
-            probe.once("close", resolve);
-          });
-          assert.equal(
-            probeCode,
-            0,
-            `Only the dedicated SDK fixture receives simulated user clicks: ${probeOutput}`,
-          );
-        }
-        if (round >= 3 && confirmation) {
-          assert.equal(broker.snapshot(sessionId)?.title, "PiDesk Computer Fixture");
-          assert.ok(["click", "type"].includes(confirmation.step.action.kind));
-          await broker.confirm(sessionId, confirmation.id, true);
+        assert.equal("confirmation" in (broker.snapshot(sessionId) ?? {}), false);
+        const consent = desktop.consent.snapshot();
+        if (consent.requestId && decidedRequest !== consent.requestId) {
+          assert.equal(round, 9, "saved consent is reused across local tasks");
+          decidedRequest = consent.requestId;
+          assert.equal(broker.active(), null);
+          desktop.consent.decide({ requestId: consent.requestId, accept: false });
         }
         await delay(15);
       }
       if (modelError) throw modelError;
+      if (round === 9) {
+        const consent = desktop.consent.request();
+        assert.ok(consent.requestId);
+        desktop.consent.decide({ requestId: consent.requestId, accept: true });
+      }
       assert.equal(broker.holds(sessionId), false);
+      if (round === 3 || round === 4)
+        console.log(
+          `Computer SDK ${round === 3 ? "foreground" : "background"}: eight automatic actions settled without confirmation`,
+        );
       const tools = stream.filter((event) => event.type === "tool_execution_end");
       assert.equal(
         tools.length,
-        round === 12 || round === 13
-          ? 6
-          : round === 7 || round === 8
-            ? 4
-            : round === 0 || round === 9
-              ? 2
-              : round === 5 || round === 6
-                ? 3
-                : round === 4
-                  ? 6
-                  : round === 3
-                    ? 4
-                    : 1,
+        round === 14 ? 9 : [0, 5, 9].includes(round) ? 2 : round === 4 ? 12 : round === 3 ? 10 : 1,
       );
-      if (round === 4 || round === 5)
+      if (round === 4 || round === 5 || round === 14)
         assert.ok(
           tools.every((e) => !JSON.stringify(e).includes('"type":"image"')),
           "background tools must return text-only evidence",
@@ -789,38 +742,54 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       assert.ok(
         tools.every(
           (event) =>
-            event.type === "tool_execution_end" && event.isError === [1, 2, 10, 11].includes(round),
+            event.type === "tool_execution_end" &&
+            event.isError === [1, 2, 9, 10, 11].includes(round),
         ),
       );
     }
-    if (!guideRequestsOnly) assert.ok(imageSent && demonstration);
-    assert.equal(completionReviews, observeOnly || guideRequestsOnly ? 0 : 2);
-    assert.equal(guideFollowed, !observeOnly);
-    assert.equal(automaticShares, observeOnly ? 0 : 4);
-    assert.equal(voiceFeedbacks, observeOnly ? 0 : 4);
-    assert.equal(automaticGuides, observeOnly ? 0 : 2);
-    if (!guideRequestsOnly)
+    if (!crossAppOnly) {
+      assert.ok(imageSent);
+      assert.equal(dispatched.get(3) ?? 0, observeOnly ? 0 : 8);
+      assert.equal(dispatched.get(4) ?? 0, observeOnly ? 0 : 8);
+      assert.equal(completionReviews, observeOnly ? 0 : 2);
+    }
+    if (!observeOnly) {
+      assert.equal(crossActions, 4);
+      assert.equal(
+        crossReviews,
+        4,
+        "checkpoint stage, two final stages and the full goal are isolated reviews",
+      );
+      const readbacks = [fixtureOutput, secondOutput]
+        .map((text) => /pressed name=(Cross app [AB])/.exec(text)?.[1])
+        .sort();
+      assert.deepEqual(readbacks, ["Cross app A", "Cross app B"]);
+      console.log(
+        "Computer cross-application SDK: real discovery/selection, two same-title processes, independent readbacks, phase checkpoint and four isolated reviews, final verified: OK",
+      );
+    }
+    if (!crossAppOnly)
       assert.ok(
         backgroundRead,
         "Plan mode must complete real background observe, locate and suggestions",
       );
     assert.ok(
       fixtureOutput.split("pressed name=SDK 前台 English").length - 1 ===
-        (observeOnly || guideRequestsOnly ? 0 : 1),
+        (observeOnly || crossAppOnly ? 0 : 1),
       "only the explicitly authorized foreground turn invokes the native button once",
     );
-    assert.equal(executionVerified, !observeOnly && !guideRequestsOnly);
-    assert.equal(backgroundVerified, !observeOnly && !guideRequestsOnly);
-    if (guideRequestsOnly) assert.equal(fixtureOutput.split("pressed name=").length - 1, 4);
-    else
-      assert.equal(
-        fixtureOutput.split("pressed name=SDK 后台 English").length - 1,
-        observeOnly ? 0 : 7,
-      );
+    assert.equal(executionVerified, !observeOnly && !crossAppOnly);
+    assert.equal(backgroundVerified, !observeOnly && !crossAppOnly);
+    assert.equal(
+      fixtureOutput.split("pressed name=SDK 后台 English").length - 1,
+      observeOnly || crossAppOnly ? 0 : 1,
+      "only the authorized background action invokes the button; read-only help adds no clicks",
+    );
     const messages = await api.fetchSessionMessages(sessionId);
     const jsonl = await readFile(state.sessionFile, "utf8");
     assert.ok(!jsonl.includes("finishReview") && !jsonl.includes("reviewId"));
-    assert.ok(jsonl.includes('"type":"image"') && jsonl.includes(observationId));
+    if (crossAppOnly) assert.equal(jsonl.includes('"type":"image"'), false);
+    else assert.ok(jsonl.includes('"type":"image"') && jsonl.includes(observationId));
     assert.ok(!jsonl.includes("fixture-secret"));
     const projected = remote.projectRemoteMessages(messages);
     assert.ok(projected.length > 0);
@@ -832,14 +801,7 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
       ),
     );
     assert.ok(!JSON.stringify(projected).includes("base64"));
-    if (!observeOnly) {
-      assert.ok(
-        jsonl.includes("Continuous voice feedback 12/1") &&
-          jsonl.includes("Continuous voice feedback 13/2"),
-      );
-      assert.ok(!jsonl.includes("canInterrupt") && !jsonl.includes("continuousVoice:snapshot"));
-    }
-    // A host visibility change revokes a prepared task before another input can use it.
+    // Navigation/visibility preserves the logical task; an explicit stop consumes its execution.
     await api.promptSession(sessionId, "/plan on", { source: "local" });
     const finalModeDeadline = Date.now() + 10000;
     while (!views.areSessionAccessModesConfirmed(sessionId, modeKeys)) {
@@ -854,19 +816,17 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
     } = await broker.choices(sessionId);
     await broker.begin(sessionId, choice.id, "foreground", "read");
     win.hide();
+    assert.equal(broker.holds(sessionId), true);
+    broker.stop(sessionId);
     assert.equal(broker.holds(sessionId), false);
     console.log(
-      guideRequestsOnly
-        ? "Computer Guide request: production host/native metadata, real SDK original-input continuation, local one-click read grant under plan and full access, two user-operated steps, denial/no-reprompt/remote and unknown-source rejection: OK"
+      crossAppOnly
+        ? "Computer cross-application: production host/SDK/JSONL, background evidence/privacy, hidden task retention and explicit stop: OK"
         : observeOnly
-          ? "Computer P1: production host, real SDK read-only observation/demo/JSONL, zero input, remote/unknown denial, hidden-window revocation: OK"
-          : "Computer P1/P2/background: production host, real SDK observe/locate/act/finish, foreground and background bilingual input, one button each, focus preserved, fresh evidence/JSONL, remote/unknown denial and hidden-window revocation: OK",
+          ? "Computer read-only: production host/SDK/JSONL, remote/unknown denial, hidden task retention and explicit stop: OK"
+          : "Computer foreground/background: first-use consent reused across SDK tasks, eight actions each, isolated completion review, JSONL/privacy, reset/decline, hidden task retention and explicit stop: OK",
     );
-    if (!observeOnly)
-      console.log(
-        "Continuous Guide feedback: four real SDK steers across plan/full access, immediate wait settlement, fresh observations, original conversation/JSONL, no read-to-write upgrade or stale Runtime acceptance: OK",
-      );
-    if (!observeOnly && !guideRequestsOnly)
+    if (!observeOnly && !crossAppOnly)
       console.log(
         "Computer completion review: real SDK foreground visual and background semantic review, original local goal, isolated tool-free model requests, independent host recapture and final verified results: OK",
       );
@@ -880,10 +840,17 @@ export async function checkComputerSession(win: BrowserWindow): Promise<void> {
     coordinator.noteWatchedSession(null);
     windows.getMainWindow = getWindow;
     locator.computerHelperPath = getHelperPath;
+    helpers.startComputerHelper = startHelper;
     if (fixture.exitCode === null && fixture.pid)
       spawnSync(
         path.join(process.env.SystemRoot ?? "C:/Windows", "System32/taskkill.exe"),
         ["/PID", String(fixture.pid), "/T", "/F"],
+        { windowsHide: true, stdio: "ignore" },
+      );
+    if (secondFixture?.exitCode === null && secondFixture.pid)
+      spawnSync(
+        path.join(process.env.SystemRoot ?? "C:/Windows", "System32/taskkill.exe"),
+        ["/PID", String(secondFixture.pid), "/T", "/F"],
         { windowsHide: true, stdio: "ignore" },
       );
     server.closeAllConnections();

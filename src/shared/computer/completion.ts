@@ -25,6 +25,15 @@ export interface ComputerCompletionReview {
   criteria: ComputerCompletionCriterion[];
   baseline: ComputerObservation;
   observation: ComputerObservation;
+  scope?: "stage" | "task";
+  stages?: ComputerCompletionStage[];
+}
+export interface ComputerCompletionStage {
+  windowId: string;
+  title: string;
+  summary: string;
+  conditions: string[];
+  evidence: string[];
 }
 export type ComputerCompletionDecision =
   | { status: "reviewed"; verdict: ComputerCompletionVerdict }
@@ -42,7 +51,9 @@ export interface ComputerCompletionReport {
     | "review_timeout"
     | "review_invalid"
     | "review_expired"
-    | "evidence_changed";
+    | "evidence_changed"
+    | "targets_unverified"
+    | "target_unavailable";
   criteria?: ComputerCompletionVerdict["criteria"];
   goal?: CompletionState;
 }

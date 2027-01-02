@@ -54,11 +54,7 @@ import {
   noteRuntimeSessionFile,
   noteSessionSpawned,
 } from "./runtimeCoordinator";
-import {
-  getSessionComputerWait,
-  noteSessionComputerTool,
-  publishSessionActivity,
-} from "./sessionActivity";
+import { noteSessionComputerTool, publishSessionActivity } from "./sessionActivity";
 import { clearSessionCwd, noteSessionCwd } from "./sessionCwdRegistry";
 import { publishSessionEvent, publishSessionUiEvent } from "./sessionEvents";
 import {
@@ -857,35 +853,6 @@ export function promptSession(
         throw error;
       },
     );
-}
-
-/** Dedicated local ingress; remote prompt/queue APIs cannot select this operation or its provenance. */
-export async function guideFeedbackSession(
-  sessionId: SessionId,
-  token: object,
-  inputId: string,
-  callId: string,
-  text: string,
-): Promise<void> {
-  if (
-    getSessionProcessToken(sessionId) !== token ||
-    !getSessionComputerWait(sessionId, token, inputId, callId)
-  )
-    throw new Error("VOICE_GUIDE_CHANGED");
-  const disposition = parseDisposition(
-    await request(
-      sessionId,
-      {
-        op: "guideFeedback",
-        message: text,
-        inputId,
-        callId,
-        origin: { id: randomUUID(), source: "local" },
-      },
-      5000,
-    ),
-  );
-  if (disposition !== "queued") throw new Error("VOICE_GUIDE_CHANGED");
 }
 
 function toStringArray(value: unknown): string[] {

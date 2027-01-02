@@ -228,7 +228,7 @@ async function checkBrowser() {
         },
       );
     await report.check(
-      `${browser} rebuild during confirmation rejects old DOM controls without duplicate clicks`,
+      `${browser} rebuild during preflight rejects old DOM controls without duplicate clicks`,
       async () => {
         const { baseline, task } = await select(page, true);
         try {
@@ -243,7 +243,7 @@ async function checkBrowser() {
             }),
           );
           await form.rebuild();
-          await task.broker.confirm(task.sessionId, pending.confirmation.id, true);
+          pending.resume();
           const stale = await pending.operation;
           assert.equal(stale.kind, "action");
           assert.equal(stale.receipt.status, "rejected");

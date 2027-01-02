@@ -32,12 +32,8 @@ const f = vi.hoisted(() => {
     flush: vi.fn(async () => ({ speech: false, segments: [] })),
   };
   const broker = {
-    guideVoiceState: vi.fn<() => { inputId: string; callId: string; guideId: string } | undefined>(
-      () => undefined,
-    ),
     hasExecutingAction: vi.fn(() => false),
     stop: vi.fn(),
-    releaseGuideVoice: vi.fn(),
   };
   return {
     windowEvents,
@@ -51,7 +47,6 @@ const f = vi.hoisted(() => {
     watched: "session" as string | null,
     state: "idle",
     prompt: vi.fn(async () => "started"),
-    feedback: vi.fn(async () => {}),
     abort: vi.fn(async () => {}),
     activity: undefined as ((event: SessionActivity) => void) | undefined,
   };
@@ -90,7 +85,6 @@ vi.mock("../session/piSession", () => ({
   getSessionProcessToken: () => f.token,
   hasPendingSessionRequests: () => false,
   promptSession: f.prompt,
-  guideFeedbackSession: f.feedback,
   abortSession: f.abort,
 }));
 vi.mock("../session/runtimeCoordinator", () => ({
@@ -117,7 +111,6 @@ beforeEach(() => {
   f.watched = "session";
   f.state = "idle";
   f.vad.accept.mockResolvedValue({ speech: false, segments: [] });
-  f.broker.guideVoiceState.mockReturnValue(undefined);
   f.broker.hasExecutingAction.mockReturnValue(false);
 });
 afterEach(async () => {
@@ -172,30 +165,6 @@ it("only the viewed real Runtime accepts local idle input, with a second idle ga
   expect(host.controller.snapshot().listening).toBeUndefined();
   expect(continuousVoiceHolds("session")).toBe(false);
 });
-it("rechecks the same Guide and wakes it only after the SDK acknowledges steering", async () => {
-  const host = getContinuousVoiceHost();
-  f.state = "running";
-  f.broker.guideVoiceState.mockReturnValue({
-    inputId: "original",
-    callId: "call",
-    guideId: "guide",
-  });
-  await host.controller.start(17, "session");
-  let accept!: () => void;
-  f.feedback.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        accept = resolve;
-      }),
-  );
-  await finishExpression(host.controller);
-  expect(f.feedback).toHaveBeenCalledWith("session", f.token, "original", "call", "local words");
-  expect(f.broker.releaseGuideVoice).not.toHaveBeenCalled();
-  accept();
-  await tick();
-  expect(f.broker.releaseGuideVoice).toHaveBeenCalledWith("session", f.token, "guide");
-  expect(f.prompt).not.toHaveBeenCalled();
-});
 it.each([
   "hide",
   "minimize",
@@ -220,7 +189,6 @@ it("leaving the session or changing its access mode stops local input without gr
   f.activity?.({ kind: "access", sessionId: "session" });
   expect(host.controller.snapshot().ended?.reason).toBe("VOICE_IDENTITY");
   expect(f.prompt).not.toHaveBeenCalled();
-  expect(f.feedback).not.toHaveBeenCalled();
 });
 it("activity after microphone closure updates the send action without automatically submitting", async () => {
   const host = getContinuousVoiceHost();

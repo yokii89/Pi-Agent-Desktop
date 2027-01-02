@@ -7,8 +7,6 @@ mod capture;
 #[cfg(windows)]
 mod frame;
 #[cfg(windows)]
-mod guide;
-#[cfg(windows)]
 mod hooks;
 #[cfg(windows)]
 mod input;
@@ -20,7 +18,6 @@ mod windows;
 
 use protocol::{Command, Request, VERSION, check, now_ms, read_frame, write_frame};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -73,7 +70,6 @@ fn run() -> Result<(), String> {
                         fixture_input,
                         &mut desktop,
                         &worker_safety,
-                        &worker_tx,
                     )
                 })
                 .and_then(|value| {
@@ -85,19 +81,21 @@ fn run() -> Result<(), String> {
             }
         }
     });
-    let mut seen = HashSet::new();
+    let mut last_id = 0u128;
     let mut hello = false;
     let mut input = std::io::stdin().lock();
     while let Some(request) = read_frame(&mut input).map_err(|_| "invalid_protocol")? {
-        if !seen.insert(request.id.clone()) || seen.len() > 4096 {
-            return Err("duplicate_or_exhausted_id".into());
+        let id = request.id.parse::<u128>().map_err(|_| "invalid_id")?;
+        if id <= last_id {
+            return Err("duplicate_id".into());
         }
+        last_id = id;
         let result = match request.command {
             Command::Hello if !hello => {
                 hello = true;
                 Ok(
                     json!({"protocolVersion":VERSION,"phase":"p2","epoch":epoch.load(Ordering::SeqCst),
-                    "capabilities":["windows","windowCapture","uiaRead","holdToTalk","configurableVoice","stop","foregroundInput","takeover","inputGuardian","backgroundUia","uiaLocate","guideOverlay","guideWindowSearch"],
+                    "capabilities":["windows","windowCapture","uiaRead","holdToTalk","configurableVoice","stop","foregroundInput","takeover","inputGuardian","backgroundUia","uiaLocate","continuousDesktop"],
                     "fixtureInput":fixture_input,"maxRequestBytes":protocol::MAX_REQUEST,
                     "maxResponseBytes":protocol::MAX_RESPONSE}),
                 )
@@ -105,16 +103,11 @@ fn run() -> Result<(), String> {
             Command::Stop if hello => {
                 let next = epoch.fetch_add(1, Ordering::SeqCst) + 1;
                 safety.cancel();
-                guide::clear(None, "stopped");
                 Ok(json!({"epoch":next,"stoppedAtMs":now_ms()}))
             }
             Command::VoiceShortcut { shortcut } if hello => check(&epoch, &request)
                 .and_then(|_| hook.configure_voice(shortcut))
                 .map(|_| json!(null)),
-            Command::ClearGuide { ref guide_id } if hello => check(&epoch, &request).map(|_| {
-                guide::clear(Some(guide_id), "cleared");
-                json!(null)
-            }),
             Command::Watch { enabled: false } if hello => {
                 safety.cancel();
                 Ok(json!(null))
@@ -142,7 +135,6 @@ fn run() -> Result<(), String> {
     }
     epoch.fetch_add(1, Ordering::SeqCst);
     safety.cancel();
-    guide::clear(None, "stopped");
     drop(hook);
     Ok(())
 }

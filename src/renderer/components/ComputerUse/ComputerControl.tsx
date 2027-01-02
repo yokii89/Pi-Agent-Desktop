@@ -1,307 +1,160 @@
-import { Desktop, Stop } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  ComputerChoice,
-  ComputerPermission,
-  ComputerTaskSnapshot,
-  ComputerTechnique,
-} from "../../../shared/computer/tasks";
+import { Desktop, Pause, Play, Stop } from "@phosphor-icons/react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../../hooks/useT";
-import { computerErrorKey, computerService } from "../../services/computerService";
-import { useExtensionViewStore } from "../../stores/extensionViewStore";
+import {
+  computerErrorKey,
+  computerService,
+  computerTaskLive,
+  computerTaskStatusKey,
+} from "../../services/computerService";
+import { computerTaskState } from "../../services/computerTaskState";
 import { useSessionMeta } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
-import { ComputerActionConfirmation } from "./ComputerActionConfirmation";
 import styles from "./ComputerControl.module.css";
 import { ComputerControlPanel } from "./ComputerControlPanel";
 
-/** The session titlebar keeps sharing visible independently of composer remounts and panel closure. */
+/** Stay subscribed across pages; only a live desktop task occupies the titlebar. */
 export function ComputerControl() {
   const t = useT();
-  const { activeSessionId, ensureSession, phase, modelLabel } = useSessionMeta();
-  const { showToast } = useUiStore();
-  const { accessModeRows, accessModeSelection, modeTransitioning } = useExtensionViewStore();
-  const accessReady = accessModeSelection !== "unresolved" && !modeTransitioning;
-  const accessIdentity = JSON.stringify([
-    accessModeSelection,
-    modeTransitioning,
-    accessModeRows.map((row) => [row.liveViewId, row.liveActive, row.liveConfirmed]),
-  ]);
-  const [panelSession, setPanelSession] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [choices, setChoices] = useState<ComputerChoice[]>([]);
-  const [choice, setChoice] = useState("");
-  const [technique, setTechnique] = useState<ComputerTechnique>("foreground");
-  const [permission, setPermission] = useState<ComputerPermission | null>(null);
-  const [foregroundAvailable, setForegroundAvailable] = useState(false);
-  const [snapshot, setSnapshot] = useState<ComputerTaskSnapshot | null>(null);
-  const [error, setError] = useState("");
-  const revision = useRef(0);
-  const opening = useRef(0);
-  const activeRef = useRef(activeSessionId);
-  activeRef.current = activeSessionId;
-  const sharing =
-    snapshot !== null &&
-    (snapshot.state === "armed" || snapshot.state === "active") &&
-    snapshot.sessionId === activeSessionId;
-  const open = panelSession !== null && panelSession === activeSessionId;
+  const { activeSessionId, getSessionFileById, openSessionFile } = useSessionMeta();
+  const { showToast, navigate, page } = useUiStore();
+  const tasks = useSyncExternalStore(computerTaskState.subscribe, computerTaskState.getSnapshot);
+  const snapshot = tasks.active;
+  const [panelTask, setPanelTask] = useState<{
+    id: string;
+    sessionId: string | null;
+    page: string;
+  } | null>(null);
+  const events = useRef(0);
 
   useEffect(() => {
-    revision.current++;
-    setPanelSession((current) => (current === activeSessionId ? current : null));
-    setBusy(false);
-    setChoices([]);
-    setChoice("");
-    setPermission(null);
-    setSnapshot(null);
-    let live = true;
-    let updates = 0;
-    if (activeSessionId)
-      void computerService
-        .snapshot(activeSessionId)
-        .then((value) => {
-          if (live && updates === 0) setSnapshot(value);
-        })
-        .catch(() => {});
+    let mounted = true;
+    const at = events.current;
     const unsubscribe = computerService.onChanged((value) => {
-      if (value.sessionId === activeRef.current) {
-        updates++;
-        setSnapshot(value);
-        if (value.state === "stopped" || value.state === "finished") {
-          revision.current++;
-          setBusy(false);
-          setPermission(null);
-          setChoices([]);
-          setChoice("");
-        }
-      }
+      events.current++;
+      computerTaskState.receive(value);
     });
+    void computerService
+      .active()
+      .then((value) => {
+        if (mounted && value && events.current === at) computerTaskState.receive(value);
+      })
+      .catch(() => {});
     return () => {
-      live = false;
-      revision.current++;
+      mounted = false;
       unsubscribe();
-      if (activeSessionId) void computerService.stop(activeSessionId).catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    let mounted = true;
+    const at = events.current;
+    void computerService
+      .snapshot(activeSessionId)
+      .then((value) => {
+        if (mounted && value && events.current === at) computerTaskState.receive(value);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
     };
   }, [activeSessionId]);
 
-  async function openPanel() {
-    const current = ++opening.current;
-    try {
-      const sessionId = await ensureSession("manual");
-      if (current !== opening.current || !sessionId) return;
-      if (activeRef.current && activeRef.current !== sessionId) return;
-      setPanelSession(sessionId);
-    } catch {
-      if (current === opening.current) showToast(t("computer.error"));
-    }
-  }
+  useEffect(() => {
+    setPanelTask((current) =>
+      current?.id === snapshot?.id &&
+      current?.sessionId === activeSessionId &&
+      current?.page === page
+        ? current
+        : null,
+    );
+  }, [snapshot?.id, activeSessionId, page]);
 
-  const loadTargets = useCallback(
+  const revealTask = useCallback(
     async (sessionId: string) => {
-      const current = ++revision.current;
-      setBusy(true);
-      setChoices([]);
-      setChoice("");
-      setPermission(null);
-      setError("");
       try {
-        const values = await computerService.choices(sessionId);
-        if (current !== revision.current || activeRef.current !== sessionId) return;
-        setChoices(values.choices);
-        setChoice(values.choices.length === 1 ? values.choices[0].id : "");
-        setPermission(values.permission);
-        setForegroundAvailable(values.foregroundAvailable);
-      } catch (error) {
-        if (current === revision.current) setError(t(computerErrorKey(error)));
-      } finally {
-        if (current === revision.current) setBusy(false);
-      }
-    },
-    [t],
-  );
-
-  useEffect(() => {
-    // Invalidate the displayed scope when a live mode registration or transaction changes.
-    void accessIdentity;
-    revision.current++;
-    setPermission(null);
-    setBusy(false);
-  }, [accessIdentity]);
-
-  // A grant push may precede begin's IPC response. It must not invalidate that response.
-  // Session creation can change activeSessionId; load after that render has committed.
-  useEffect(() => {
-    // A confirmed mode can change while accessReady remains true.
-    void accessIdentity;
-    if (panelSession && panelSession === activeSessionId && !sharing && accessReady)
-      void loadTargets(panelSession);
-  }, [panelSession, activeSessionId, sharing, loadTargets, accessIdentity, accessReady]);
-
-  useEffect(
-    () => () => {
-      opening.current++;
-    },
-    [],
-  );
-
-  async function begin() {
-    const sessionId = activeSessionId;
-    if (
-      !sessionId ||
-      !open ||
-      sharing ||
-      !choice ||
-      busy ||
-      !permission ||
-      !accessReady ||
-      phase === "running" ||
-      (technique === "foreground" && !foregroundAvailable)
-    )
-      return;
-    const current = ++revision.current;
-    setBusy(true);
-    setError("");
-    try {
-      const value = await computerService.begin(sessionId, choice, technique, permission);
-      if (current === revision.current && activeRef.current === sessionId) {
-        setSnapshot(value);
-        setPanelSession(null);
-      }
-    } catch (error) {
-      if (current === revision.current) {
-        setError(t(computerErrorKey(error)));
-        setPermission(null);
-      }
-    } finally {
-      if (current === revision.current) setBusy(false);
-    }
-  }
-  async function stop() {
-    const sessionId = activeSessionId;
-    if (!sessionId) return;
-    const taskId = snapshot?.id;
-    revision.current++;
-    const current = ++opening.current;
-    try {
-      await computerService.stop(sessionId);
-      if (activeRef.current !== sessionId) return;
-      setSnapshot((value) => (value?.id === taskId ? null : value));
-      if (current !== opening.current) return;
-      setPanelSession(null);
-      setChoice("");
-    } catch {
-      if (current === opening.current && activeRef.current === sessionId)
-        showToast(t("computer.error"));
-    }
-  }
-  async function changeTechnique(value: ComputerTechnique) {
-    if (value === (sharing ? snapshot.technique : technique) || busy) return;
-    const sessionId = activeSessionId;
-    const current = ++opening.current;
-    revision.current++;
-    if (sharing && sessionId) {
-      setBusy(true);
-      try {
-        await computerService.stop(sessionId);
+        const file = getSessionFileById(sessionId) ?? `pending:${sessionId}`;
+        await openSessionFile(file);
+        navigate("session");
+        setPanelTask(null);
       } catch {
-        if (current === opening.current && activeRef.current === sessionId)
-          setError(t("computer.error"));
-        return;
-      } finally {
-        if (current === opening.current && activeRef.current === sessionId) setBusy(false);
+        showToast(t("computer.task.returnFailed"));
       }
-      if (current !== opening.current || activeRef.current !== sessionId) return;
-      setSnapshot(null);
-    }
-    setTechnique(value);
-  }
-  function close() {
-    opening.current++;
-    revision.current++;
-    setPanelSession(null);
-    setBusy(false);
-    if (!sharing && activeSessionId) void computerService.stop(activeSessionId).catch(() => {});
-  }
+    },
+    [getSessionFileById, openSessionFile, navigate, showToast, t],
+  );
+  useEffect(
+    () =>
+      computerService.onReveal((request) => {
+        const task = computerTaskState.getSnapshot().active;
+        if (!task || task.id !== request.taskId || task.sessionId !== request.sessionId) return;
+        void revealTask(request.sessionId);
+        if (request.error) showToast(t(computerErrorKey(new Error(request.error))));
+      }),
+    [revealTask, showToast, t],
+  );
 
-  const permissionKey = !accessReady
-    ? "computer.permissionPending"
-    : snapshot?.permission === "read"
-      ? "computer.readPermission"
-      : "computer.writePermission";
-  const sharingTitle = sharing
-    ? [
-        `${t("computer.sharing")} ${snapshot.title}`,
-        t(permissionKey),
-        t(
-          snapshot.technique === "background"
-            ? "computer.backgroundMode"
-            : "computer.foregroundMode",
-        ),
-        ...(snapshot.guide?.state === "waiting" ? [t("computer.guideWaiting")] : []),
-      ].join("\n")
-    : t("computer.title");
-
+  if (!computerTaskLive(snapshot)) return null;
+  const open =
+    panelTask?.id === snapshot.id &&
+    panelTask.sessionId === activeSessionId &&
+    panelTask.page === page;
+  const elsewhere = snapshot.sessionId !== activeSessionId || page !== "session";
   return (
     <div className={styles.control}>
       <button
         type="button"
         className={styles.trigger}
-        data-sharing={sharing || undefined}
+        data-sharing
         aria-label={t("computer.title")}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={sharingTitle}
-        onClick={() => void openPanel()}
+        title={`${t(computerTaskStatusKey(snapshot))} · ${snapshot.title}`}
+        onClick={() => setPanelTask({ id: snapshot.id, sessionId: activeSessionId, page })}
       >
-        <Desktop size={20} weight={sharing ? "fill" : "regular"} />
-        {sharing && (
-          <span role="status" className={styles.status}>
-            <span className={styles.scope}>
-              {t(
-                !accessReady
-                  ? "computer.compactPending"
-                  : snapshot.permission === "read"
-                    ? "computer.compactRead"
-                    : "computer.compactWrite",
-              )}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className={styles.target}>{snapshot.title}</span>
-          </span>
-        )}
+        <Desktop size={20} weight="fill" />
+        <span role="status" className={styles.status}>
+          <span className={styles.scope}>{t(computerTaskStatusKey(snapshot))}</span>
+          <span aria-hidden="true">·</span>
+          <span className={styles.target}>{snapshot.title}</span>
+        </span>
       </button>
-      {sharing && (
-        <button
-          type="button"
-          className={styles.trigger}
-          onClick={() => void stop()}
-          title={t("computer.stop")}
-          aria-label={t("computer.stop")}
-        >
-          <Stop size={20} weight="regular" />
-        </button>
-      )}
+      <button
+        type="button"
+        className={styles.trigger}
+        title={t(snapshot.state === "paused" ? "computer.resume" : "computer.task.pause")}
+        aria-label={t(snapshot.state === "paused" ? "computer.resume" : "computer.task.pause")}
+        onClick={() =>
+          void (
+            snapshot.state === "paused"
+              ? computerService.resume(snapshot.sessionId, snapshot.id)
+              : computerService.pause(snapshot)
+          ).catch((error) => showToast(t(computerErrorKey(error))))
+        }
+      >
+        {snapshot.state === "paused" ? <Play size={20} /> : <Pause size={20} />}
+      </button>
+      <button
+        type="button"
+        className={styles.trigger}
+        title={t("computer.stop")}
+        aria-label={t("computer.stop")}
+        onClick={() =>
+          void computerService
+            .stop(snapshot.sessionId, snapshot.id)
+            .catch((error) => showToast(t(computerErrorKey(error))))
+        }
+      >
+        <Stop size={20} />
+      </button>
       <ComputerControlPanel
+        key={snapshot.id}
         open={open}
-        busy={busy}
-        running={phase === "running"}
-        snapshot={sharing ? snapshot : null}
-        modelLabel={modelLabel}
-        choices={choices}
-        choice={choice}
-        error={error}
-        technique={technique}
-        permission={accessReady ? permission : null}
-        foregroundAvailable={foregroundAvailable}
-        accessReady={accessReady}
-        onTechniqueChange={(value) => void changeTechnique(value)}
-        onClose={close}
-        onChoiceChange={setChoice}
-        onRefresh={() => activeSessionId && void loadTargets(activeSessionId)}
-        onBegin={() => void begin()}
-        onStop={() => void stop()}
+        snapshot={snapshot}
+        onClose={() => setPanelTask(null)}
+        onReturn={elsewhere ? () => void revealTask(snapshot.sessionId) : undefined}
       />
-      <ComputerActionConfirmation snapshot={sharing && accessReady ? snapshot : null} />
     </div>
   );
 }

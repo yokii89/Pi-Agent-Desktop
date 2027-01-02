@@ -217,6 +217,9 @@ export function VoiceSettingsPanel() {
                     </span>
                   </div>
                   <p className={styles.note}>{t(`voice.languages.${model.languageNote}`)}</p>
+                  {model.id === "whisper:small-cuda" && (
+                    <p className={styles.note}>{t("voice.cuda.description")}</p>
+                  )}
                 </div>
                 <div className={styles.modelActions}>
                   {pending ? (

@@ -25,6 +25,13 @@ afterEach(() => {
   for (const b of brokers.splice(0)) b.close();
   vi.useRealTimers();
 });
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
 async function fixture(
   technique: ComputerTechnique = "foreground",
   permission: ComputerPermission = "write",
@@ -76,11 +83,12 @@ async function fixture(
     stop: vi.fn(),
   };
   const access = vi.fn<() => Promise<ComputerPermission | null>>(async () => permission);
+  const currentToken = vi.fn(() => token);
   const changed = vi.fn<(s: ComputerTaskSnapshot) => void>();
   const broker = new ComputerTaskBroker({
     backend,
     owner: async () => ({ token, idle: true, vision: true, modelLabel: "Vision", permission }),
-    currentToken: () => token,
+    currentToken,
     visible: () => true,
     enabled: () => true,
     changed,
@@ -120,23 +128,26 @@ async function fixture(
   };
   const act = (callId = "call-1", requested = step) =>
     broker.run("s", token, { action: "act", inputId: "local", callId, step: requested });
-  const confirm = async (approve = true) => {
-    await vi.waitFor(() => expect(broker.snapshot("s")?.confirmation).toBeDefined());
-    const id = broker.snapshot("s")?.confirmation?.id;
-    if (!id) throw new Error("fixture");
-    await broker.confirm("s", id, approve);
-    return id;
+  const pauseValidation = () => {
+    const entered = gate();
+    const paused = gate();
+    backend.watch.mockImplementationOnce(async () => {
+      entered.release();
+      await paused.promise;
+    });
+    return { entered: entered.promise, resume: paused.release };
   };
   return {
     broker,
     backend,
     access,
+    currentToken,
     changed,
     act,
     step,
-    confirm,
     observe,
     token,
+    pauseValidation,
     advance: (ms: number) => {
       now += ms;
     },
@@ -146,35 +157,78 @@ async function fixture(
   };
 }
 
-it("requires an executing mode and host plan permission before asking for confirmation", async () => {
-  const demo = await fixture("foreground", "read");
-  await expect(demo.act()).rejects.toThrow("COMPUTER_PERMISSION");
-  expect(demo.backend.act).not.toHaveBeenCalled();
+it("requires write permission and current host access before any dispatch", async () => {
+  const read = await fixture("foreground", "read");
+  await expect(read.act()).rejects.toThrow("COMPUTER_PERMISSION");
+  expect(read.backend.act).not.toHaveBeenCalled();
   const plan = await fixture();
   plan.access.mockResolvedValue(null);
-  await expect(plan.act()).rejects.toThrow("COMPUTER_PERMISSION");
-  expect(plan.broker.snapshot("s")?.confirmation).toBeUndefined();
+  await expect(plan.act()).rejects.toThrow("COMPUTER_PAUSED");
+  expect(plan.broker.snapshot("s")?.state).toBe("paused");
+  expect(plan.backend.act).not.toHaveBeenCalled();
 });
+it.each(["foreground", "background"] as const)(
+  "%s executes eight supported actions after a single local share",
+  async (technique) => {
+    const f = await fixture(technique);
+    let step = f.step;
+    for (let i = 0; i < 8; i++) {
+      const elementId = "elementId" in step.action ? step.action.elementId : "";
+      const actions: ComputerActionStep["action"][] =
+        technique === "background"
+          ? [
+              { kind: "type", elementId, mode: "replace", text: `Step ${i} 中文` },
+              { kind: "click", elementId },
+            ]
+          : [
+              { kind: "type", elementId, mode: "replace", text: `Step ${i} 中文` },
+              { kind: "click", elementId },
+              { kind: "scroll", elementId, direction: "down", amount: 1 },
+              { kind: "doubleClick", elementId },
+              { kind: "shortcut", elementId, shortcut: "End" },
+            ];
+      const requested = { ...step, action: actions[i % actions.length] };
+      const result = await f.act(`step-${i}`, requested);
+      expect(result).toMatchObject({
+        kind: "action",
+        receipt: { status: "executed", sequence: i + 1 },
+        requiresObservation: false,
+      });
+      if (result.kind !== "action" || !result.observation) throw new Error("fixture");
+      expect(result.observation.captureStartedAtMs).toBeGreaterThan(result.receipt.finishedAtMs);
+      expect(f.backend.act.mock.calls[i][0]).toMatchObject({
+        target,
+        mode: technique,
+        action: requested.action,
+      });
+      step = {
+        ...step,
+        observationId: result.observation.observationId,
+        action: { ...f.step.action, elementId: result.observation.elements[0].id },
+      };
+    }
+    expect(f.backend.act).toHaveBeenCalledTimes(8);
+    await expect(f.act("stale")).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    expect(f.broker.snapshot("s")?.steps).toHaveLength(8);
+    expect(f.changed.mock.calls.every(([s]) => !("confirmation" in s))).toBe(true);
+    if (technique === "background") expect(f.backend.observe).not.toHaveBeenCalled();
+  },
+);
 it("observes, locates and verifies background controls without using the screenshot backend", async () => {
   const f = await fixture("background");
   expect(f.backend.observe).not.toHaveBeenCalled();
   expect(f.backend.observeControls).toHaveBeenCalledOnce();
-  const location = await f.broker.run("s", f.token, {
-    action: "locate",
-    inputId: "local",
-    locator: {
-      observationId: f.step.observationId,
-      selector: { automationId: "input", role: 50004 },
-    },
-  });
-  expect(location).toMatchObject({
-    kind: "location",
-    status: "matched",
-    element: { id: "elementId" in f.step.action ? f.step.action.elementId : "" },
-  });
-  const pending = f.act();
-  await f.confirm();
-  const result = await pending;
+  await expect(
+    f.broker.run("s", f.token, {
+      action: "locate",
+      inputId: "local",
+      locator: {
+        observationId: f.step.observationId,
+        selector: { automationId: "input", role: 50004 },
+      },
+    }),
+  ).resolves.toMatchObject({ kind: "location", status: "matched" });
+  const result = await f.act();
   expect(f.backend.act.mock.calls[0][0]).toMatchObject({ mode: "background", target });
   if (result.kind !== "action" || !result.observation) throw new Error("fixture");
   expect(result.observation).toMatchObject({ source: "uia" });
@@ -205,21 +259,17 @@ it.each([
   { kind: "scroll", elementId: "element", direction: "down", amount: 1 },
   { kind: "shortcut", elementId: "element", shortcut: "Enter" },
   { kind: "type", elementId: "element", mode: "insert", text: "x" },
-] as const)(
-  "background refuses $kind before confirmation with no input fallback",
-  async (action) => {
-    const f = await fixture("background");
-    const elementId = "elementId" in f.step.action ? f.step.action.elementId : "";
-    const step = {
-      ...f.step,
-      action: { ...action, ...("elementId" in action ? { elementId } : {}) },
-    };
-    await expect(f.act("restricted", step)).rejects.toThrow("COMPUTER_BACKGROUND_ACTION");
-    expect(f.backend.act).not.toHaveBeenCalled();
-    expect(f.broker.snapshot("s")?.confirmation).toBeUndefined();
-    expect(f.broker.holds("s")).toBe(true);
-  },
-);
+] as const)("background refuses $kind without input fallback", async (action) => {
+  const f = await fixture("background");
+  const elementId = "elementId" in f.step.action ? f.step.action.elementId : "";
+  const step = {
+    ...f.step,
+    action: { ...action, ...("elementId" in action ? { elementId } : {}) },
+  };
+  await expect(f.act("restricted", step)).rejects.toThrow("COMPUTER_BACKGROUND_ACTION");
+  expect(f.backend.act).not.toHaveBeenCalled();
+  expect(f.broker.holds("s")).toBe(true);
+});
 it("background requires a current enabled and visible control with the actual supported pattern", async () => {
   for (const change of [
     { enabled: false },
@@ -230,8 +280,7 @@ it("background requires a current enabled and visible control with the actual su
     const frame = await f.backend.observeControls();
     Object.assign(frame.elements[0], change);
     f.backend.observeControls.mockResolvedValue(frame);
-    const observed = await f.observe();
-    if (observed.kind !== "observation") throw new Error("fixture");
+    await f.observe();
     await expect(
       f.act("unsupported", {
         ...f.step,
@@ -240,7 +289,6 @@ it("background requires a current enabled and visible control with the actual su
       }),
     ).rejects.toThrow("COMPUTER_BACKGROUND_ACTION");
     expect(f.backend.act).not.toHaveBeenCalled();
-    expect(f.broker.snapshot("s")?.confirmation).toBeUndefined();
   }
 });
 it("background locations expire with observations, retain ambiguity, and cannot cross task bindings", async () => {
@@ -256,46 +304,48 @@ it("background locations expire with observations, retain ambiguity, and cannot 
   await f.observe();
   await expect(run()).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
   locator.observationId = frame.observationId;
-  const result = await run();
-  expect(result).toMatchObject({ status: "ambiguous", matches: 2 });
-  expect("element" in result).toBe(false);
+  expect(await run()).toMatchObject({ status: "ambiguous", matches: 2 });
   locator.selector.name = "Absent";
   await expect(run()).resolves.toMatchObject({ status: "missing", matches: 0 });
   f.advance(COMPUTER_TASK_LIMITS.observationMs + 1);
   await expect(run()).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
 });
-it.each(["session_changed", "window_hidden", "suspended", "runtime_exit"])(
-  "background revocation by %s settles approval and forbids late execution",
+it.each(["session_changed", "window_hidden", "suspended", "runtime_exit", "disabled", "takeover"])(
+  "background revocation by %s prevents a late dispatch",
   async (reason) => {
     const f = await fixture("background");
+    const pause = f.pauseValidation();
     const pending = f.act();
     const rejected = expect(pending).rejects.toThrow("COMPUTER_AUTHORITY");
-    await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
-    const id = f.broker.snapshot("s")?.confirmation?.id ?? "";
+    await pause.entered;
     f.broker.invalidate(reason);
+    pause.resume();
     await rejected;
-    await expect(f.broker.confirm("s", id, true)).rejects.toThrow("COMPUTER_CONFIRMATION");
     expect(f.backend.act).not.toHaveBeenCalled();
+    await expect(f.act()).rejects.toThrow("COMPUTER_AUTHORITY");
   },
 );
-it("background plan changes revoke the task and restoring access cannot revive it", async () => {
+it("background access loss pauses without dispatch and requires explicit resume with fresh evidence", async () => {
   const f = await fixture("background");
-  const plan = f.act();
-  const rejected = expect(plan).rejects.toThrow("COMPUTER_AUTHORITY");
-  await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
+  const pause = f.pauseValidation();
+  const pending = f.act();
+  const rejected = expect(pending).rejects.toThrow("COMPUTER_PAUSED");
+  await pause.entered;
   f.access.mockResolvedValue(null);
-  await expect(f.confirm()).rejects.toThrow("COMPUTER_PERMISSION");
+  pause.resume();
   await rejected;
   expect(f.backend.act).not.toHaveBeenCalled();
   f.access.mockResolvedValue("write");
-  await expect(f.act()).rejects.toThrow("COMPUTER_AUTHORITY");
+  await expect(f.act()).rejects.toThrow("COMPUTER_PAUSED");
+  await f.broker.resume("s");
+  await expect(f.act()).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+  const fresh = await f.observe();
+  expect(fresh.kind).toBe("observation");
 });
 it("background uncertain results cannot replay an action", async () => {
   const f = await fixture("background");
   f.backend.act.mockRejectedValueOnce(new Error("provider disconnected"));
-  const pending = f.act("uncertain");
-  await f.confirm();
-  await expect(pending).resolves.toMatchObject({
+  await expect(f.act("uncertain")).resolves.toMatchObject({
     receipt: { status: "uncertain" },
     requiresObservation: true,
   });
@@ -303,34 +353,46 @@ it("background uncertain results cannot replay an action", async () => {
   await expect(f.act("new")).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
   expect(f.backend.act).toHaveBeenCalledOnce();
 });
-it("binds local approval to exact action parameters, Runtime and current target", async () => {
+it("binds exact action parameters to the shared Runtime, input and target without a prompt", async () => {
   const f = await fixture();
+  const pause = f.pauseValidation();
   const pending = f.act();
-  await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
-  const confirmation = f.broker.snapshot("s")?.confirmation;
-  expect(confirmation?.step).toEqual(f.step);
+  await pause.entered;
+  for (const [sessionId, token, inputId] of [
+    ["other", f.token, "local"],
+    ["s", {}, "local"],
+    ["s", f.token, "other"],
+  ] as const)
+    await expect(
+      f.broker.run(sessionId, token, { action: "act", inputId, callId: "wrong", step: f.step }),
+    ).rejects.toThrow("COMPUTER_AUTHORITY");
+  if (f.step.action.kind !== "type") throw new Error("fixture");
+  f.step.action.text = "Changed after acceptance";
   expect(f.backend.act).not.toHaveBeenCalled();
-  await expect(f.broker.confirm("other", confirmation?.id ?? "", true)).rejects.toThrow(
-    "COMPUTER_CONFIRMATION",
-  );
-  await expect(f.broker.confirm("s", "stale-id", true)).rejects.toThrow("COMPUTER_CONFIRMATION");
-  await f.confirm();
+  pause.resume();
   const result = await pending;
   expect(result).toMatchObject({
     kind: "action",
     receipt: { status: "executed", sequence: 1 },
     requiresObservation: false,
   });
+  expect(f.backend.act.mock.calls[0][0]).toMatchObject({
+    target,
+    action: { kind: "type", text: "中文 English" },
+  });
   if (result.kind !== "action" || !result.observation) throw new Error("fixture");
-  expect(result.observation.captureStartedAtMs).toBeGreaterThan(result.receipt.finishedAtMs);
   expect(result.observation.elements[0].value).toBe("中文 English");
   expect(f.backend.watch).toHaveBeenCalledWith(false);
 });
 it("coalesces duplicate in-flight actions and returns cached receipts without injecting again", async () => {
   const f = await fixture();
+  const pause = f.pauseValidation();
   const first = f.act();
+  await pause.entered;
   const duplicate = f.act();
-  await f.confirm();
+  await expect(f.act("different")).rejects.toThrow("COMPUTER_BUSY");
+  await expect(f.observe()).rejects.toThrow("COMPUTER_BUSY");
+  pause.resume();
   await Promise.all([first, duplicate]);
   expect(f.backend.act).toHaveBeenCalledOnce();
   await expect(f.act()).resolves.toMatchObject({
@@ -341,27 +403,48 @@ it("coalesces duplicate in-flight actions and returns cached receipts without in
   await expect(f.act("call-1", { ...f.step, description: "changed" })).rejects.toThrow(
     "COMPUTER_DUPLICATE",
   );
-  expect(f.backend.act).toHaveBeenCalledOnce();
 });
 it.each(["plan", "geometry", "freshness"])(
-  "rechecks %s after approval before any injection",
+  "rechecks %s after asynchronous preflight before any injection",
   async (reason) => {
     const f = await fixture();
+    const pause = f.pauseValidation();
     const pending = f.act();
     const rejected = expect(pending).rejects.toThrow();
-    await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
+    await pause.entered;
     if (reason === "plan") f.access.mockResolvedValue(null);
     if (reason === "geometry") f.backend.windows.mockResolvedValue([{ ...window, dpi: 144 }]);
     if (reason === "freshness") f.advance(COMPUTER_TASK_LIMITS.observationMs + 1);
-    if (reason === "plan") await expect(f.confirm()).rejects.toThrow("COMPUTER_PERMISSION");
-    else await f.confirm();
+    pause.resume();
     await rejected;
     expect(f.backend.act).not.toHaveBeenCalled();
   },
 );
-
 it.each(["foreground", "background"] as const)(
-  "%s read permission supports observe, locate and suggestions while rejecting every write",
+  "%s rechecks freshness after the final asynchronous permission lookup",
+  async (technique) => {
+    const f = await fixture(technique);
+    const pause = f.pauseValidation();
+    const pending = f.act();
+    const rejected = expect(pending).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    await pause.entered;
+    const entered = gate();
+    const lookup = gate();
+    f.access.mockResolvedValueOnce("write").mockImplementationOnce(async () => {
+      entered.release();
+      await lookup.promise;
+      return "write";
+    });
+    pause.resume();
+    await entered.promise;
+    f.advance(COMPUTER_TASK_LIMITS.observationMs + 1);
+    lookup.release();
+    await rejected;
+    expect(f.backend.act).not.toHaveBeenCalled();
+  },
+);
+it.each(["foreground", "background"] as const)(
+  "%s read permission supports observe and locate while rejecting every write",
   async (technique) => {
     const f = await fixture(technique, "read");
     const observed = await f.observe();
@@ -387,17 +470,6 @@ it.each(["foreground", "background"] as const)(
       permission: "read",
       technique,
     });
-    await expect(
-      f.broker.run("s", f.token, {
-        action: "demo",
-        inputId: "local",
-        step: {
-          observationId: observed.observation.observationId,
-          elementId,
-          description: "Suggest replacing the field",
-        },
-      }),
-    ).resolves.toMatchObject({ status: "demonstrated", injected: false });
     for (const action of [
       { kind: "click" as const, elementId },
       { kind: "type" as const, elementId, mode: "replace" as const, text: "forbidden" },
@@ -410,108 +482,106 @@ it.each(["foreground", "background"] as const)(
         }),
       ).rejects.toThrow("COMPUTER_PERMISSION");
     expect(f.backend.act).not.toHaveBeenCalled();
-    expect(f.broker.snapshot("s")?.confirmation).toBeUndefined();
   },
 );
-
 it.each(["read", null] as const)(
-  "access invalidation to %s cancels approval before a late permission response",
+  "access invalidation to %s prevents execution after a late write response",
   async (permission) => {
     const f = await fixture();
+    const pause = f.pauseValidation();
     const pending = f.act();
-    const rejected = expect(pending).rejects.toThrow("COMPUTER_AUTHORITY");
-    await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
-    const id = f.broker.snapshot("s")?.confirmation?.id ?? "";
-    let release!: (value: ComputerPermission) => void;
-    f.access.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          release = resolve;
-        }),
-    );
-    const approval = f.broker.confirm("s", id, true);
-    const denied = expect(approval).rejects.toThrow();
+    const rejected = expect(pending).rejects.toThrow("COMPUTER_PAUSED");
+    await pause.entered;
+    const entered = gate();
+    const lookup = gate();
+    f.access.mockImplementationOnce(async () => {
+      entered.release();
+      await lookup.promise;
+      return "write";
+    });
+    pause.resume();
+    await entered.promise;
     f.access.mockResolvedValue(permission);
     f.broker.activity({ sessionId: "s", kind: "access" });
-    release("write");
-    await Promise.all([denied, rejected]);
+    lookup.release();
+    await rejected;
     expect(f.backend.act).not.toHaveBeenCalled();
-    expect(f.broker.holds("s")).toBe(false);
-    await expect(f.broker.confirm("s", id, true)).rejects.toThrow("COMPUTER_CONFIRMATION");
+    expect(f.broker.snapshot("s")?.state).toBe("paused");
   },
 );
-
-it("a read-only share cannot upgrade when Runtime tools regain write access", async () => {
+it("a read-only task pauses on capability changes without silently upgrading access", async () => {
   const f = await fixture("background", "read");
   f.access.mockResolvedValue("write");
-  await expect(f.act()).rejects.toThrow("COMPUTER_PERMISSION");
-  expect(f.broker.holds("s")).toBe(false);
+  await expect(f.act()).rejects.toThrow("COMPUTER_PAUSED");
+  expect(f.broker.snapshot("s")).toMatchObject({ state: "paused", permission: "read" });
   f.access.mockResolvedValue("read");
-  await expect(f.observe()).rejects.toThrow("COMPUTER_AUTHORITY");
+  await f.broker.resume("s");
+  await f.observe();
+  await expect(f.act()).rejects.toThrow("COMPUTER_PERMISSION");
   expect(f.backend.act).not.toHaveBeenCalled();
 });
-it("rejecting an action settles the waiter and revokes the lease", async () => {
-  const f = await fixture();
-  const pending = f.act();
-  await f.confirm(false);
-  await expect(pending).resolves.toMatchObject({
-    receipt: { status: "rejected", reason: "confirmation_denied" },
-  });
-  expect(f.backend.act).not.toHaveBeenCalled();
-  expect(f.broker.holds("s")).toBe(false);
-});
-it("stop cancels a pending confirmation immediately and old approval cannot revive it", async () => {
-  const f = await fixture();
-  const pending = f.act();
-  const rejected = expect(pending).rejects.toThrow("COMPUTER_AUTHORITY");
-  await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
-  const id = f.broker.snapshot("s")?.confirmation?.id ?? "";
-  f.broker.stop("s");
-  await rejected;
-  await expect(f.broker.confirm("s", id, true)).rejects.toThrow();
-  expect(f.backend.act).not.toHaveBeenCalled();
-});
+it.each(["stop", "cancel", "runtime", "new_input", "settled"])(
+  "%s during preflight cannot dispatch or revive the old task",
+  async (reason) => {
+    const f = await fixture();
+    const pause = f.pauseValidation();
+    const pending = f.act();
+    const rejected = expect(pending).rejects.toThrow("COMPUTER_AUTHORITY");
+    await pause.entered;
+    if (reason === "stop") f.broker.stop("s");
+    if (reason === "cancel")
+      await f.broker.run("s", f.token, { action: "cancel", inputId: "local" });
+    if (reason === "runtime") f.currentToken.mockReturnValue({});
+    if (reason === "new_input")
+      f.broker.activity({
+        sessionId: "s",
+        token: f.token,
+        kind: "input",
+        origin: { source: "local", id: "next" },
+      });
+    if (reason === "settled")
+      f.broker.activity({ sessionId: "s", token: f.token, kind: "settled" });
+    pause.resume();
+    await rejected;
+    expect(f.backend.act).not.toHaveBeenCalled();
+    await expect(f.act()).rejects.toThrow("COMPUTER_AUTHORITY");
+  },
+);
 it.each(["disappeared", "replaced"])(
-  "background target %s during approval revokes authority before native dispatch",
+  "background target %s during preflight revokes authority before native dispatch",
   async (condition) => {
     const f = await fixture("background");
+    const pause = f.pauseValidation();
     const pending = f.act();
     const rejected = expect(pending).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
-    await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
-    const id = f.broker.snapshot("s")?.confirmation?.id ?? "";
+    await pause.entered;
     f.backend.windows.mockResolvedValue(
       condition === "disappeared" ? [] : [{ ...window, target: { ...target, created: "101" } }],
     );
-    await f.confirm();
+    pause.resume();
     await rejected;
-    expect(f.broker.holds("s")).toBe(false);
-    expect(f.changed.mock.lastCall?.[0]).toMatchObject({
-      state: "stopped",
-      reason: "target_unavailable",
-    });
-    expect(f.changed.mock.lastCall?.[0].confirmation).toBeUndefined();
+    expect(f.broker.holds("s")).toBe(true);
     expect(f.backend.act).not.toHaveBeenCalled();
-    expect(f.backend.stop).toHaveBeenCalledOnce();
-    await expect(f.broker.confirm("s", id, true)).rejects.toThrow("COMPUTER_CONFIRMATION");
-    await expect(f.act()).rejects.toThrow("COMPUTER_AUTHORITY");
+    expect(f.backend.stop).not.toHaveBeenCalled();
+    await expect(f.act("new-call")).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
   },
 );
 it("late target-disappearance results from a revoked task cannot revoke a new grant", async () => {
   const f = await fixture("background");
+  const pause = f.pauseValidation();
   const pending = f.act();
   const rejected = expect(pending).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
-  await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
-  let release: (windows: (typeof window)[]) => void = () => {};
-  let requested = false;
-  const oldWindows = new Promise<(typeof window)[]>((resolve) => {
-    release = resolve;
-  });
+  await pause.entered;
+  const entered = gate();
+  let release!: (windows: (typeof window)[]) => void;
   f.backend.windows.mockImplementationOnce(() => {
-    requested = true;
-    return oldWindows;
+    entered.release();
+    return new Promise((resolve) => {
+      release = resolve;
+    });
   });
-  await f.confirm();
-  await vi.waitFor(() => expect(requested).toBe(true));
+  pause.resume();
+  await entered.promise;
   f.broker.stop("s");
   const {
     choices: [choice],
@@ -523,42 +593,35 @@ it("late target-disappearance results from a revoked task cannot revoke a new gr
   expect(f.broker.snapshot("s")?.id).toBe(next.id);
   expect(f.backend.act).not.toHaveBeenCalled();
 });
-it("confirmation timeout settles the waiter, removes the request and rejects late approval", async () => {
+it("long tasks retain authority while old evidence still expires before dispatch", async () => {
   vi.useFakeTimers();
   const f = await fixture();
+  const pause = f.pauseValidation();
   const pending = f.act();
-  await vi.waitFor(() => expect(f.broker.snapshot("s")?.confirmation).toBeDefined());
-  const id = f.broker.snapshot("s")?.confirmation?.id ?? "";
-  f.advance(COMPUTER_TASK_LIMITS.confirmationMs);
-  await vi.advanceTimersByTimeAsync(COMPUTER_TASK_LIMITS.confirmationMs);
-  await expect(pending).resolves.toMatchObject({ receipt: { status: "rejected" } });
-  expect(f.broker.holds("s")).toBe(false);
-  expect(f.changed.mock.lastCall?.[0].confirmation).toBeUndefined();
-  await expect(f.broker.confirm("s", id, true)).rejects.toThrow("COMPUTER_CONFIRMATION");
+  const rejected = expect(pending).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+  await pause.entered;
+  f.advance(60 * 60_000);
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  pause.resume();
+  await rejected;
+  expect(f.broker.holds("s")).toBe(true);
   expect(f.backend.act).not.toHaveBeenCalled();
 });
 it("lost evidence after successful input returns uncertainty without allowing a replay", async () => {
   const f = await fixture();
   f.backend.observe.mockRejectedValueOnce(new Error("capture disconnected"));
-  const pending = f.act();
-  await f.confirm();
-  await expect(pending).resolves.toMatchObject({
+  await expect(f.act()).resolves.toMatchObject({
     receipt: { status: "uncertain", reason: "result_unavailable" },
     requiresObservation: true,
   });
-  await expect(f.act()).resolves.toMatchObject({
-    replay: true,
-    receipt: { status: "uncertain" },
-  });
+  await expect(f.act()).resolves.toMatchObject({ replay: true, receipt: { status: "uncertain" } });
   expect(f.backend.act).toHaveBeenCalledOnce();
   await expect(f.act("different-call")).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
 });
 it("uncertain execution loses old evidence and cannot be retried without a new observation", async () => {
   const f = await fixture();
   f.backend.act.mockRejectedValueOnce(new Error("lost receipt"));
-  const pending = f.act();
-  await f.confirm();
-  await expect(pending).resolves.toMatchObject({
+  await expect(f.act()).resolves.toMatchObject({
     receipt: { status: "uncertain" },
     requiresObservation: true,
   });
@@ -568,9 +631,7 @@ it("uncertain execution loses old evidence and cannot be retried without a new o
 });
 it("fresh pixels and successful injection cannot verify an unrelated unchanged label", async () => {
   const f = await fixture();
-  const pending = f.act();
-  await f.confirm();
-  const result = await pending;
+  const result = await f.act();
   if (result.kind !== "action" || !result.observation) throw new Error("fixture");
   const o = result.observation;
   await expect(
@@ -588,9 +649,7 @@ it("fresh pixels and successful injection cannot verify an unrelated unchanged l
 });
 it("finishes only after changed task evidence survives an independent fresh capture", async () => {
   const f = await fixture();
-  const pending = f.act();
-  await f.confirm();
-  const result = await pending;
+  const result = await f.act();
   if (result.kind !== "action" || !result.observation) throw new Error("fixture");
   const o = result.observation;
   await expect(
@@ -607,13 +666,11 @@ it("finishes only after changed task evidence survives an independent fresh capt
   expect(f.broker.holds("s")).toBe(false);
   expect(f.changed.mock.lastCall?.[0]).toMatchObject({ state: "finished", verified: true });
 });
-it("keeps result verification available after the last permitted action", async () => {
+it("continues beyond thirty-two actions and bounds recent snapshots", async () => {
   const f = await fixture();
   let step = f.step;
-  for (let i = 0; i < COMPUTER_TASK_LIMITS.steps; i++) {
-    const pending = f.act(`call-${i}`, step);
-    await f.confirm();
-    const result = await pending;
+  for (let i = 0; i < 80; i++) {
+    const result = await f.act(`call-${i}`, step);
     if (result.kind !== "action" || !result.observation) throw new Error("fixture");
     step = {
       ...step,
@@ -621,7 +678,8 @@ it("keeps result verification available after the last permitted action", async 
       action: { ...f.step.action, elementId: result.observation.elements[0].id },
     };
   }
-  await expect(f.act("over-budget", step)).rejects.toThrow("COMPUTER_BUDGET");
+  expect(f.broker.snapshot("s")?.steps).toHaveLength(COMPUTER_TASK_LIMITS.recentSteps);
+  expect(f.broker.snapshot("s")?.totalSteps).toBe(80);
   if (!("elementId" in step.action)) throw new Error("fixture");
   await expect(
     f.broker.run("s", f.token, {
@@ -634,7 +692,7 @@ it("keeps result verification available after the last permitted action", async 
       },
     }),
   ).resolves.toMatchObject({ status: "verified" });
-  expect(f.backend.act).toHaveBeenCalledTimes(COMPUTER_TASK_LIMITS.steps);
+  expect(f.backend.act).toHaveBeenCalledTimes(80);
 });
 
 const reviewed = (fields = {}): ComputerCompletionDecision => ({
@@ -654,7 +712,6 @@ const reviewed = (fields = {}): ComputerCompletionDecision => ({
 async function completionFixture(technique: ComputerTechnique = "foreground", visual = false) {
   const f = await fixture(technique);
   const action = f.act();
-  await f.confirm();
   const result = await action;
   if (result.kind !== "action" || !result.observation) throw new Error("fixture");
   const prepared = await f.broker.run("s", f.token, {
@@ -789,8 +846,8 @@ it("rejects late review results after stop or permission revocation", async () =
   await expect(f.complete()).rejects.toThrow("COMPUTER_AUTHORITY");
   const next = await completionFixture();
   next.access.mockResolvedValue("read");
-  await expect(next.complete()).rejects.toThrow("COMPUTER_PERMISSION");
-  expect(next.broker.holds("s")).toBe(false);
+  await expect(next.complete()).rejects.toThrow("COMPUTER_PAUSED");
+  expect(next.broker.snapshot("s")?.state).toBe("paused");
 });
 it("rechecks the actual state after inference and refuses changed evidence", async () => {
   const f = await completionFixture();

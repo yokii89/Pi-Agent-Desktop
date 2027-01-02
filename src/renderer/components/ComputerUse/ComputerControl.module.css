@@ -29,6 +29,10 @@
   min-width: 0;
   max-width: min(240px, 28vw);
 }
+.trigger:has(.status) {
+  min-width: 0;
+  max-width: min(280px, 30vw);
+}
 .trigger:focus-visible {
   outline: 1px solid var(--color-accent-border);
   outline-offset: 1px;

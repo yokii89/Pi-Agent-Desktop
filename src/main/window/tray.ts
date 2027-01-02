@@ -12,7 +12,16 @@ import { getSettings } from "../settings/settings";
  */
 
 let tray: Tray | null = null;
-let computer: { title: string; stop: () => void } | undefined;
+interface ComputerTrayStatus {
+  title: string;
+  statusKey?: string;
+  stop: () => void;
+  paused?: boolean;
+  pause?: () => void;
+  resume?: () => void;
+  reveal?: () => void;
+}
+let computer: ComputerTrayStatus | undefined;
 let voice: { phase: string; cancel: () => void } | undefined;
 let continuous: { phase: string; stop: () => void } | undefined;
 /** 用户显式选择退出（托盘菜单）时置 true，允许 close 真正销毁窗口。 */
@@ -52,19 +61,41 @@ function createTray(): void {
 
 function refreshTrayMenu(): void {
   if (!tray || tray.isDestroyed()) return;
+  const task = computer;
   tray.setToolTip(
     continuous
       ? `PiDesk · ${t(`voice.continuous.${continuous.phase}`)}`
       : voice
         ? `PiDesk · ${t(`voice.desktop.${voice.phase}`)}`
         : computer
-          ? `PiDesk · ${t("computer.sharing")} ${computer.title}`.slice(0, 120)
+          ? `PiDesk · ${t(computer.statusKey ?? (computer.paused ? "computer.paused" : "computer.active"))} · ${computer.title}`.slice(
+              0,
+              120,
+            )
           : "PiDesk",
   );
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "显示主窗口", click: () => showMainWindow() },
-      ...(computer ? [{ label: t("computer.stop"), click: () => computer?.stop() }] : []),
+      ...(task
+        ? [
+            {
+              label:
+                `${t(task.statusKey ?? (task.paused ? "computer.paused" : "computer.active"))} · ${task.title}`.slice(
+                  0,
+                  160,
+                ),
+              enabled: false,
+            },
+            ...(task.reveal ? [{ label: t("computer.task.return"), click: task.reveal }] : []),
+            ...(task.paused
+              ? [{ label: t("computer.resume"), click: task.resume }]
+              : task.pause
+                ? [{ label: t("computer.task.pause"), click: task.pause }]
+                : []),
+            { label: t("computer.stop"), click: task.stop },
+          ]
+        : []),
       ...(voice ? [{ label: t("voice.capture.cancel"), click: () => voice?.cancel() }] : []),
       ...(continuous
         ? [{ label: t("voice.continuous.stop"), click: () => continuous?.stop() }]
@@ -82,7 +113,7 @@ function refreshTrayMenu(): void {
 }
 
 /** An active computer lease supplies a visible tray status and a model-independent stop action. */
-export function setComputerTrayStatus(status?: { title: string; stop: () => void }): void {
+export function setComputerTrayStatus(status?: ComputerTrayStatus): void {
   computer = status;
   if (status) applyTrayEnabled(true);
   else if (!voice && !continuous && !getSettings().showInTray) {

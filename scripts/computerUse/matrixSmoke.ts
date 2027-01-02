@@ -105,7 +105,7 @@ async function main() {
         id: s.id,
         state: s.state,
         reason: s.reason,
-        pendingConfirmation: !!s.confirmation,
+        steps: s.steps.length,
         observations: s.observations,
       })),
     };
@@ -170,6 +170,8 @@ async function main() {
   let currentClient: ComputerHelperClient | undefined;
   let releaseProbe: ComputerHelperClient | undefined;
   let localUserAvailable = true;
+  let validationPause: { entered: () => void; wait: Promise<void> } | undefined;
+  let resumeValidation: (() => void) | undefined;
   const runCase = async (id: string, check: () => Promise<unknown>) => {
     phase = id;
     await save();
@@ -225,12 +227,15 @@ async function main() {
     await waitFor(() => win?.isVisible() && !win.isMinimized(), "matrix host visible");
     const send = win.webContents.send.bind(win.webContents);
     win.webContents.send = (channel: string, ...args: unknown[]) => {
-      if (channel === "pidesk:computer:changed")
-        snapshots.push(structuredClone(args[0]) as ComputerTaskSnapshot);
+      if (channel === "pidesk:computer:changed") {
+        const snapshot = structuredClone(args[0]) as ComputerTaskSnapshot;
+        snapshots.push(snapshot);
+        if (snapshot.state === "stopped" || snapshot.state === "finished") resumeValidation?.();
+      }
       send(channel, ...args);
     };
-    // Replace only session identity/model availability in this isolated harness. The production
-    // host, lock-screen subscription, revocation, confirmation and native backends remain real.
+    // This isolated harness supplies session/model/access state. The production host,
+    // lock-screen subscription, revocation and native dispatch remain real.
     const windows: typeof import("../../src/main/window/createMainWindow") = require(
       mainPath("window/createMainWindow"),
     );
@@ -255,6 +260,11 @@ async function main() {
     );
     coordinator.getWatchedSession = () => sessionId;
     coordinator.getRuntimeState = () => "idle";
+    const viewHost: typeof import("../../src/main/view/viewHost") = require(
+      mainPath("view/viewHost"),
+    );
+    // No SDK Runtime is created here; live mode registration has its own SDK/Host checks.
+    viewHost.areSessionAccessModesConfirmed = (id) => id === sessionId;
     const settings: typeof import("../../src/main/settings/settings") = require(
       mainPath("settings/settings"),
     );
@@ -272,6 +282,17 @@ async function main() {
     const startHelper = helpers.startComputerHelper;
     helpers.startComputerHelper = (exe, options) => {
       const client = startHelper(exe, options);
+      const request = client.request.bind(client);
+      client.request = async (method, params, signal) => {
+        const result = await request(method, params, signal);
+        if (method === "watch" && validationPause) {
+          const paused = validationPause;
+          validationPause = undefined;
+          paused.entered();
+          await paused.wait;
+        }
+        return result;
+      };
       const id = clients.push(client);
       client.subscribe((event) => hostEvents.push({ client: id, event }));
       client.onClosed(() => closed.push({ client: id, atMs: Date.now() }));
@@ -326,38 +347,37 @@ async function main() {
         action,
       };
     };
-    const startAction = async (action: ComputerAction) => {
+    const startAction = async (action: ComputerAction, pause = false) => {
       const requested = step(action);
-      let settled = false;
-      const pending = run({
-        action: "act",
+      const request = {
+        action: "act" as const,
         inputId,
         callId: `matrix-${++callId}`,
         step: requested,
-      });
-      void pending.then(
-        () => {
-          settled = true;
-        },
-        () => {
-          settled = true;
-        },
-      );
-      await waitFor(
-        () => broker.snapshot(sessionId)?.confirmation || settled,
-        "fixture confirmation",
-      );
-      const confirmation = broker.snapshot(sessionId)?.confirmation;
-      if (!confirmation) {
-        await pending;
-        throw new Error("MISSING_CONFIRMATION");
+      };
+      let entered: Promise<void> | undefined;
+      if (pause) {
+        const wait = new Promise<void>((resolve) => {
+          resumeValidation = resolve;
+        });
+        entered = new Promise<void>((resolve) => {
+          validationPause = { entered: resolve, wait };
+        });
       }
-      assert.deepEqual(confirmation.step.action, requested.action);
-      return { pending, confirmation };
+      const startedAt = Date.now();
+      const pending = run(request);
+      void pending.catch(() => {});
+      if (entered)
+        await Promise.race([
+          entered,
+          pending.then(() => {
+            throw new Error("MISSING_PREFLIGHT");
+          }),
+        ]);
+      return { pending, request, startedAt };
     };
     const act = async (action: ComputerAction) => {
-      const { pending, confirmation } = await startAction(action);
-      await broker.confirm(sessionId, confirmation.id, true);
+      const { pending } = await startAction(action);
       const value = await pending;
       assert.equal(value.kind, "action");
       if (value.kind !== "action") throw new Error("NO_ACTION_RECEIPT");
@@ -532,10 +552,13 @@ async function main() {
         const before = (await command("state")).buttonCount;
         const eventStart = hostEvents.length;
         const sourceStart = native.length;
-        const { pending, confirmation } = await startAction({
-          kind: "click",
-          elementId: element("3").id,
-        });
+        const { pending, request } = await startAction(
+          {
+            kind: "click",
+            elementId: element("3").id,
+          },
+          true,
+        );
         const ended = pending.then(
           () => "unexpected_execution",
           () => "cancelled",
@@ -552,24 +575,25 @@ async function main() {
           .filter((e) => e.event === "physical" && e.kind === "escape" && e.injected === false);
         assert.ok(sources.length >= 2 && sources[1].atMs - sources[0].atMs <= 500);
         assert.ok(!broker.holds(sessionId));
-        await assert.rejects(async () => {
-          await broker.confirm(sessionId, confirmation.id, true);
-        }, /COMPUTER_CONFIRMATION/);
+        await assert.rejects(run(request), /COMPUTER_AUTHORITY/);
         assert.equal((await command("state")).buttonCount, before);
         return {
           sources,
           pendingActionCancelled: true,
-          lateConfirmationRejected: true,
+          staleAuthorityRejected: true,
           buttonInvocations: 0,
         };
       });
       await manualCase("lock_screen_revocation_and_release", async () => {
         await manualStart("lock", 4);
         const before = (await command("state")).buttonCount;
-        const { pending, confirmation } = await startAction({
-          kind: "click",
-          elementId: element("3").id,
-        });
+        const { pending, request, startedAt } = await startAction(
+          {
+            kind: "click",
+            elementId: element("3").id,
+          },
+          true,
+        );
         const ended = pending.then(
           () => "unexpected_execution",
           () => "cancelled",
@@ -581,10 +605,7 @@ async function main() {
         await releaseProbe.ready;
         const holding = releaseProbe.request("fixtureHold", observation.target).catch(() => null);
         await waitFor(
-          () =>
-            native.some(
-              (e) => e.event === "shift" && e.down && e.atMs >= confirmation.expiresAt - 60_000,
-            ),
+          () => native.some((e) => e.event === "shift" && e.down && e.atMs >= startedAt),
           "fixture-owned Shift",
         );
         assert.equal((await command("state")).shiftDown, true);
@@ -629,9 +650,7 @@ async function main() {
             "Fixture-owned Shift must be released after manual unlock",
           );
           assert.equal(state.buttonCount, before, "Lock must cancel the pending button invocation");
-          await assert.rejects(async () => {
-            await broker.confirm(sessionId, confirmation.id, true);
-          }, /COMPUTER_CONFIRMATION/);
+          await assert.rejects(run(request), /COMPUTER_AUTHORITY/);
           await assert.rejects(run({ action: "observe", inputId }), /COMPUTER_AUTHORITY/);
           const stopped = snapshots
             .slice()

@@ -35,7 +35,7 @@ afterEach(() => {
   for (const broker of brokers.splice(0)) broker.close();
   vi.useRealTimers();
 });
-function fixture() {
+function fixture(permission: "read" | "write" = "read") {
   let token: object = {};
   let now = 1000;
   let visible = true;
@@ -45,16 +45,17 @@ function fixture() {
     windows: vi.fn(async (_signal: AbortSignal) => [structuredClone(window)]),
     observe: vi.fn(async () => frame()),
     stop: vi.fn(),
+    act: vi.fn(),
   };
   const owner = vi.fn(async () => ({
     token,
     idle: true,
     vision: true,
     modelLabel: "Vision",
-    permission: "read" as const,
+    permission,
   }));
   const broker = new ComputerTaskBroker({
-    access: async () => "read",
+    access: async () => permission,
     backend,
     owner,
     currentToken: () => token,
@@ -70,7 +71,7 @@ function fixture() {
   };
   const begin = async () => {
     const { choices } = await broker.choices("s");
-    return broker.begin("s", choices[0].id, "foreground", "read");
+    return broker.begin("s", choices[0].id, "foreground", permission);
   };
   const run = () => broker.run("s", token, { action: "observe", inputId: "input-1" });
   return {
@@ -97,7 +98,7 @@ function fixture() {
   };
 }
 
-describe("desktop observation and demo authority", () => {
+describe("desktop observation authority", () => {
   it("rechecks voice Runtime, lease, target and idle status after asynchronous validation", async () => {
     const f = fixture();
     await f.begin();
@@ -126,6 +127,8 @@ describe("desktop observation and demo authority", () => {
       permission: "read" as const,
     });
     await expect(validation).resolves.toBe(false);
+    expect(f.broker.holds("s")).toBe(true);
+    f.broker.stop("s");
     await f.begin();
     expect(f.broker.voiceMatches(binding)).toBe(false);
     const replacement = f.broker.voiceBinding();
@@ -269,7 +272,8 @@ describe("desktop observation and demo authority", () => {
       f.input();
       await f.run();
       f.broker.activity({ sessionId: "s", token: f.token(), kind });
-      expect(f.broker.snapshot("s")).toBeNull();
+      expect(f.broker.active()).toBeNull();
+      expect(f.broker.snapshot("s")).toMatchObject({ state: "stopped", reason: kind });
       expect(f.backend.stop).toHaveBeenCalledOnce();
       expect(f.changed.mock.lastCall?.[0]).toMatchObject({ state: "stopped", reason: kind });
       expect(JSON.stringify(f.changed.mock.calls)).not.toContain("base64");
@@ -297,34 +301,8 @@ describe("desktop observation and demo authority", () => {
     f.input();
     f.backend.observe.mockResolvedValueOnce({ ...frame(), target: { ...target, created: "2000" } });
     await expect(f.run()).rejects.toThrow("COMPUTER_TARGET");
-    expect(f.broker.holds("s")).toBe(false);
+    expect(f.broker.holds("s")).toBe(true);
     expect(f.backend.observe).toHaveBeenCalledOnce();
-  });
-
-  it("demonstrates against current elements or negative-origin screenshot geometry without injecting input", async () => {
-    const f = fixture();
-    await f.begin();
-    f.input();
-    await f.run();
-    const demo = (step: {
-      observationId: string;
-      description: string;
-      elementId?: string;
-      x?: number;
-      y?: number;
-    }) => f.broker.run("s", f.token(), { action: "demo", inputId: "input-1", step });
-    await expect(
-      demo({
-        observationId: "obs-1",
-        description: "Propose clicking button",
-        elementId: "element-1",
-      }),
-    ).resolves.toMatchObject({ kind: "demo", injected: false });
-    await expect(
-      demo({ observationId: "obs-1", description: "Propose clicking point", x: 799, y: 599 }),
-    ).resolves.toMatchObject({ status: "demonstrated", injected: false });
-    expect(f.broker.snapshot("s")?.steps).toHaveLength(2);
-    expect(Object.keys(f.backend).sort()).toEqual(["observe", "stop", "windows"]);
   });
 
   it("invalidates an observation after a window move, DPI change, or disappearance", async () => {
@@ -333,56 +311,64 @@ describe("desktop observation and demo authority", () => {
       [{ ...window, dpi: 192 }],
       [],
     ]) {
-      const f = fixture();
+      const f = fixture("write");
       await f.begin();
       f.input();
       await f.run();
       f.backend.windows.mockResolvedValueOnce(windows);
       const request = {
-        action: "demo" as const,
+        action: "act" as const,
+        callId: "moved-window",
         inputId: "input-1",
-        step: { observationId: "obs-1", description: "click", x: 10, y: 10 },
+        step: {
+          observationId: "obs-1",
+          description: "click",
+          action: { kind: "click" as const, x: 10, y: 10 },
+        },
       };
       await expect(f.broker.run("s", f.token(), request)).rejects.toThrow(
         "COMPUTER_STALE_OBSERVATION",
       );
-      await expect(f.broker.run("s", f.token(), request)).rejects.toThrow(
-        windows.length ? "COMPUTER_STALE_OBSERVATION" : "COMPUTER_AUTHORITY",
-      );
-      if (windows.length) expect(f.broker.snapshot("s")?.steps).toEqual([]);
-      else expect(f.broker.snapshot("s")).toBeNull();
+      await expect(
+        f.broker.run("s", f.token(), { ...request, callId: "moved-window-new" }),
+      ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+      expect(f.backend.act).not.toHaveBeenCalled();
+      expect(f.broker.snapshot("s")?.steps).toEqual([]);
     }
   });
 
   it("rechecks freshness after slow native work and serializes parallel tool calls", async () => {
-    const f = fixture();
+    const f = fixture("write");
     await f.begin();
     f.input();
     await f.run();
     const result = deferred<ComputerWindow[]>();
     f.backend.windows.mockReturnValueOnce(result.promise);
-    const demo = f.broker.run("s", f.token(), {
-      action: "demo",
+    const pendingAction = f.broker.run("s", f.token(), {
+      action: "act",
+      callId: "slow-action",
       inputId: "input-1",
-      step: { observationId: "obs-1", description: "click" },
+      step: {
+        observationId: "obs-1",
+        description: "click",
+        action: { kind: "click", elementId: "element-1" },
+      },
     });
     await expect(f.run()).rejects.toThrow("COMPUTER_BUSY");
     f.advance(COMPUTER_TASK_LIMITS.observationMs + 1);
     result.resolve([window]);
-    await expect(demo).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    await expect(pendingAction).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
   });
 
-  it("bounds capture count and task lifetime instead of accumulating a screen stream", async () => {
+  it("continues beyond forty observations and ten minutes with bounded recent steps", async () => {
     const f = fixture();
     await f.begin();
     f.input();
-    for (let i = 0; i < COMPUTER_TASK_LIMITS.observations; i++) await f.run();
-    await expect(f.run()).rejects.toThrow("COMPUTER_BUDGET");
-    expect(f.backend.observe).toHaveBeenCalledTimes(COMPUTER_TASK_LIMITS.observations);
-    await f.begin();
-    f.input();
-    f.advance(COMPUTER_TASK_LIMITS.taskMs);
-    await expect(f.run()).rejects.toThrow("COMPUTER_EXPIRED");
+    for (let i = 0; i < 80; i++) await f.run();
+    expect(f.backend.observe).toHaveBeenCalledTimes(80);
+    f.advance(60 * 60_000);
+    await expect(f.run()).resolves.toMatchObject({ kind: "observation" });
+    expect(f.broker.snapshot("s")?.observations).toBe(81);
   });
 
   it("a pending picker cannot reopen sharing after stop, new input or Runtime replacement", async () => {

@@ -10,6 +10,7 @@ import {
 } from "../../shared/voice";
 import { encodeVoiceWav } from "../../shared/voiceWav";
 import { decodeVoiceWav, validateVoiceAudio } from "./audio";
+import { CUDA_RUNTIME_ARCHIVES } from "./cudaCatalog";
 import { transcribeLocalWhisper } from "./localWhisper";
 import { VOICE_MODEL_CATALOG } from "./modelCatalog";
 import { offlineRecognizerConfig } from "./offlineConfig";
@@ -75,7 +76,8 @@ describe("offline speech contracts", () => {
     for (const model of VOICE_MODELS) {
       const manifest = VOICE_MODEL_CATALOG[model.id];
       expect(manifest.revision).toMatch(/^[a-f0-9]{40}$/);
-      expect(manifest.files.reduce((n, f) => n + f.bytes, 0)).toBe(model.bytes);
+      const files = [...manifest.files, ...(manifest.cuda ? CUDA_RUNTIME_ARCHIVES : [])];
+      expect(files.reduce((n, f) => n + f.bytes, 0)).toBe(model.bytes);
       for (const file of manifest.files) {
         expect(file.sha256).toMatch(/^[a-f0-9]{64}$/);
         expect(file.url).toContain(`/resolve/${manifest.revision}/`);
@@ -91,6 +93,25 @@ describe("offline speech contracts", () => {
     expect(offlineRecognizerConfig("whisper:turbo", process.cwd(), "zh").modelConfig).toMatchObject(
       { whisper: { task: "transcribe", language: "zh" }, provider: "cpu" },
     );
+    expect(DEFAULT_VOICE_SETTINGS.localModel).toBe("whisper:small");
+    const gpu = offlineRecognizerConfig("whisper:small-cuda", process.cwd(), "zh").modelConfig;
+    expect(gpu.provider).toMatch(/^cuda:/);
+    expect(gpu).toMatchObject({
+      whisper: { encoder: expect.stringMatching(/small-encoder[.]onnx$/), language: "zh" },
+    });
+    const fallback = offlineRecognizerConfig("whisper:small-cuda", process.cwd(), "zh", true);
+    expect(fallback.modelConfig).toEqual({ ...gpu, provider: "cpu" });
+    for (const archive of CUDA_RUNTIME_ARCHIVES) {
+      expect(new URL(archive.url).protocol).toBe("https:");
+      expect(archive.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(archive.members.length).toBeGreaterThan(0);
+      for (const file of archive.members) {
+        expect(file.sha256).toMatch(/^[a-f0-9]{64}$/);
+        expect(file.name).toMatch(/^[a-zA-Z0-9_.-]+[.]dll$/);
+        expect(file.member.split("/")).toHaveLength(3);
+        expect(file.member).not.toContain("..");
+      }
+    }
   });
 
   it("encodes real PCM16 samples with correct metadata and bounds", () => {

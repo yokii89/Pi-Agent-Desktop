@@ -38,6 +38,7 @@ import {
   imageCapabilityHint,
   imageCapabilityToast,
 } from "../../utils/imageCapability";
+import { ComputerSessionTask } from "../ComputerUse/ComputerSessionTask";
 import { Button } from "../ui/Button";
 import glideStyles from "../ui/GlideList.module.css";
 import { SessionContinuousVoice } from "../Voice/ContinuousVoiceStatus";
@@ -931,6 +932,7 @@ export function TaskInput({
         )}
 
         <div className={styles.surface}>
+          <ComputerSessionTask />
           <SessionContinuousVoice />
           <ImageAttachStrip
             images={imageAttachments}

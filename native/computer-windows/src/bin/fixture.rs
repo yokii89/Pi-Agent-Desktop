@@ -19,14 +19,6 @@ mod background;
 #[cfg(windows)]
 #[path = "fixture/background_monitor.rs"]
 mod background_monitor;
-#[cfg(windows)]
-#[path = "fixture/guide_probe.rs"]
-mod guide_probe;
-
-#[cfg(windows)]
-#[path = "fixture/guide_browser.rs"]
-mod guide_browser;
-
 #[cfg(not(windows))]
 fn main() {
     eprintln!("pidesk-computer-fixture is a Win32 app; it runs on Windows only");
@@ -35,23 +27,10 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
-    if std::env::args().any(|a| a == "--guide-browser-launch") {
-        if let Err(e) = guide_browser::run() {
-            eprintln!("fixture browser: {e}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if let Some(probe) = std::env::args().nth(1).filter(|s| {
-        matches!(
-            s.as_str(),
-            "--pointer-probe"
-                | "--escape-probe"
-                | "--guide-snapshot"
-                | "--guide-click-probe"
-                | "--guide-key-probe"
-        )
-    }) {
+    if let Some(probe) = std::env::args()
+        .nth(1)
+        .filter(|s| matches!(s.as_str(), "--pointer-probe" | "--escape-probe"))
+    {
         if let Err(e) = app::probe(&probe) {
             eprintln!("fixture probe: {e}");
             std::process::exit(1);
@@ -114,30 +93,16 @@ mod app {
             let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
                 windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             );
-            let guide = kind.starts_with("--guide-");
-            let h = if guide {
-                let raw: isize = std::env::args()
-                    .nth(2)
-                    .and_then(|s| s.parse().ok())
-                    .ok_or_else(windows::core::Error::from_thread)?;
-                HWND(raw as *mut _)
-            } else {
-                GetForegroundWindow()
-            };
+            let h = GetForegroundWindow();
             let mut name = [0u16; 128];
             let count = GetClassNameW(h, &mut name);
             let class = String::from_utf16_lossy(&name[..count.max(0) as usize]);
-            if class != "PiDeskComputerFixture" && !(guide && class == "PiDeskBackgroundUiaFixture")
-            {
+            if class != "PiDeskComputerFixture" {
                 return Err(windows::core::Error::from_thread());
             }
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
-            if guide && std::env::args().nth(3).and_then(|s| s.parse::<u32>().ok()) != Some(pid) {
-                let _ = CloseHandle(process);
-                return Err(windows::core::Error::from_thread());
-            }
             let mut path = [0u16; 4096];
             let mut count = path.len() as u32;
             let read = QueryFullProcessImageNameW(
@@ -157,34 +122,6 @@ mod app {
                     .map_err(|_| windows::core::Error::from_thread())?
             {
                 return Err(windows::core::Error::from_thread());
-            }
-            if guide {
-                if kind == "--guide-snapshot" {
-                    println!("guide-probe={}", super::guide_probe::snapshot(h));
-                } else {
-                    let activated = SetForegroundWindow(h).as_bool();
-                    if activated {
-                        // Activation across input queues completes asynchronously. Wait for
-                        // that single request before injecting once into this exact fixture.
-                        let deadline =
-                            std::time::Instant::now() + std::time::Duration::from_secs(1);
-                        while GetForegroundWindow() != h && std::time::Instant::now() < deadline {
-                            std::thread::sleep(std::time::Duration::from_millis(10));
-                        }
-                    }
-                    let sent = super::guide_probe::input(h, kind == "--guide-click-probe");
-                    println!("guide-probe={{\"sent\":{sent}}}");
-                    if sent != 2 {
-                        eprintln!(
-                            "guide input refused: activated={activated} foreground={} target={} button={}",
-                            GetForegroundWindow().0 as isize,
-                            h.0 as isize,
-                            GetDlgItem(Some(h), 3).is_ok(),
-                        );
-                        return Err(windows::core::Error::from_thread());
-                    }
-                }
-                return Ok(());
             }
             let records = if kind == "--pointer-probe" {
                 vec![INPUT {
@@ -311,7 +248,11 @@ mod app {
             let command = if std::env::args().any(|a| a == "--background-app") {
                 "fixture --medium-child --background-app"
             } else if std::env::args().any(|a| a == "--background") {
-                "fixture --medium-child --background"
+                if std::env::args().any(|a| a == "--long-task") {
+                    "fixture --medium-child --background --long-task"
+                } else {
+                    "fixture --medium-child --background"
+                }
             } else if std::env::args().any(|a| a == "--reconciliation") {
                 "fixture --medium-child --reconciliation"
             } else if std::env::args().any(|a| a == "--matrix") {

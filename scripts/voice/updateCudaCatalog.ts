@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+// Explicitly downloaded official archives only. No discovery or download at application startup.
+const definitions = [
+  {
+    name: "sherpa-cuda12.tar.bz2",
+    bytes: 607010805,
+    sha256: "86a80e72f1decb73cd287c811d95c9bacbd604c3957eefa51f53346484ec42e3",
+    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2",
+    prefix: "sherpa-onnx-v2.0.4-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda/lib",
+    names: [
+      "onnxruntime.dll",
+      "onnxruntime_providers_cuda.dll",
+      "onnxruntime_providers_shared.dll",
+      "sherpa-onnx-c-api.dll",
+    ],
+  },
+  {
+    name: "cuda_cudart.zip",
+    bytes: 3037735,
+    sha256: "4a39058fd8519444a81cfc7ae055d136f48d1a31ffa41ae255b35b2edd61e13b",
+    url: "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.8.90-archive.zip",
+    prefix: "cuda_cudart-windows-x86_64-12.8.90-archive/bin",
+    names: ["cudart64_12.dll"],
+  },
+  {
+    name: "libcublas.zip",
+    bytes: 563660944,
+    sha256: "57a470112cec7e112c95253dde8b3c7184d795dbd92b0bde77a4cb7f8c94c8aa",
+    url: "https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/libcublas-windows-x86_64-12.8.4.1-archive.zip",
+    prefix: "libcublas-windows-x86_64-12.8.4.1-archive/bin",
+    names: ["cublas64_12.dll", "cublasLt64_12.dll"],
+  },
+  {
+    name: "libcufft.zip",
+    bytes: 190568498,
+    sha256: "cc6e0ba958cf23387b462017a24464c72bd901549046133f3d1ebcc3d7444c90",
+    url: "https://developer.download.nvidia.com/compute/cuda/redist/libcufft/windows-x86_64/libcufft-windows-x86_64-11.3.3.83-archive.zip",
+    prefix: "libcufft-windows-x86_64-11.3.3.83-archive/bin",
+    names: ["cufft64_11.dll"],
+  },
+  {
+    name: "cudnn.zip",
+    bytes: 675349654,
+    sha256: "d8a23705e3884b137b7e05449fb2b61bfa524e7cfc3fda80743d633f423c6ce4",
+    url: "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/windows-x86_64/cudnn-windows-x86_64-9.8.0.87_cuda12-archive.zip",
+    prefix: "cudnn-windows-x86_64-9.8.0.87_cuda12-archive/bin",
+    names: [
+      "cudnn64_9.dll",
+      "cudnn_adv64_9.dll",
+      "cudnn_cnn64_9.dll",
+      "cudnn_engines_precompiled64_9.dll",
+      "cudnn_engines_runtime_compiled64_9.dll",
+      "cudnn_graph64_9.dll",
+      "cudnn_heuristic64_9.dll",
+      "cudnn_ops64_9.dll",
+    ],
+  },
+] as const;
+const directory = path.resolve(process.argv[2] ?? "temp/voice-gpu-probe");
+const staging = await mkdtemp(path.join(os.tmpdir(), "pidesk-cuda-catalog-"));
+const tar = path.join(process.env.SystemRoot ?? "C:/Windows", "System32/tar.exe");
+async function digest(file: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+try {
+  const archives = [];
+  const notices = [];
+  for (const { prefix, names, ...artifact } of definitions) {
+    const filename = path.join(directory, artifact.name);
+    assert.equal((await stat(filename)).size, artifact.bytes);
+    assert.equal(await digest(filename), artifact.sha256);
+    await promisify(execFile)(
+      tar,
+      [
+        "-xf",
+        filename,
+        "-C",
+        staging,
+        "--strip-components=2",
+        ...names.map((name) => `${prefix}/${name}`),
+      ],
+      { windowsHide: true },
+    );
+    const members = [];
+    for (const name of names) {
+      const file = path.join(staging, name);
+      members.push({
+        name,
+        member: `${prefix}/${name}`,
+        bytes: (await stat(file)).size,
+        sha256: await digest(file),
+      });
+    }
+    archives.push({ ...artifact, members });
+    // Preserve NVIDIA's unmodified redistribution terms from each pinned archive.
+    if (artifact.name.endsWith(".zip")) {
+      const member = `${prefix.slice(0, prefix.lastIndexOf("/"))}/LICENSE`;
+      const { stdout } = await promisify(execFile)(tar, ["-xOf", filename, member], {
+        encoding: "buffer",
+        windowsHide: true,
+      });
+      const file = `NVIDIA-${artifact.name.slice(0, -4)}-LICENSE.txt`;
+      await writeFile(new URL(`../../assets/voice/${file}`, import.meta.url), stdout);
+      notices.push({
+        file,
+        url: artifact.url,
+        member,
+        sha256: createHash("sha256").update(stdout).digest("hex"),
+      });
+    }
+  }
+  await writeFile(
+    new URL("../../assets/voice/CUDA-SOURCES.json", import.meta.url),
+    `${JSON.stringify(notices, null, 2)}\n`,
+  );
+  const target = new URL("../../src/main/voice/cudaCatalog.ts", import.meta.url);
+  await writeFile(
+    target,
+    `// Generated by scripts/voice/updateCudaCatalog.ts; pinned official archives and extracted DLLs.
+import type { VoiceModelFile } from "./modelCatalog";
+export interface CudaFile { name: string; bytes: number; sha256: string; }
+export interface CudaArchive extends VoiceModelFile { members: readonly (CudaFile & { member: string })[]; }
+export const CUDA_RUNTIME_ARCHIVES: readonly CudaArchive[] = ${JSON.stringify(archives, null, 2)};
+export const CUDA_ADAPTER: CudaFile = { name: "sherpa-onnx.node", bytes: 760320, sha256: "8501a425761496a0938d9cb53ee4f012dc69b1dfc4ea26c8fabac1dbf5d785fd" };
+`,
+  );
+  console.log("Pinned CUDA archives, extracted DLLs and NVIDIA notices updated.");
+} finally {
+  assert.equal(path.dirname(staging), os.tmpdir());
+  assert.ok(path.basename(staging).startsWith("pidesk-cuda-catalog-"));
+  await rm(staging, { recursive: true, force: true });
+}

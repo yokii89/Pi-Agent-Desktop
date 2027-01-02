@@ -326,7 +326,7 @@ export class ComposerDraftHandle {
   enqueue(edit: ComposerDraftEdit): void {
     if (edit.kind === "undoVoice") {
       if (!edit.voiceId) return;
-    } else if (!edit.text.trim()) return;
+    } else if (edit.kind !== "focus" && !edit.text.trim()) return;
     this.update((draft) => ({ ...draft, edits: [...draft.edits, edit] }));
   }
 

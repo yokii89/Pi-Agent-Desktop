@@ -10,7 +10,9 @@ export const VOICE_VAD_MODEL = {
 
 /** Fixed application asset, verified before native loading; never downloaded during listening. */
 export async function ensureVoiceVadModel(appPath: string): Promise<string> {
-  const file = path.join(appPath, "assets/voice/vad", VOICE_VAD_MODEL.file);
+  // Native ORT does not use Electron's patched fs API. Return an actual unpacked file.
+  const assetRoot = appPath.endsWith(".asar") ? `${appPath}.unpacked` : appPath;
+  const file = path.join(assetRoot, "assets/voice/vad", VOICE_VAD_MODEL.file);
   const bytes = await readFile(file);
   if (
     bytes.length !== VOICE_VAD_MODEL.bytes ||
